@@ -149,8 +149,10 @@ describe("search_faq(FR3.1 / FR3.2)", () => {
     expect(out).toContain("起订量 100 件");
   });
 
-  it("未命中时返回显式未命中信号(由模型走兜底话术)", async () => {
-    expect(await call("search_faq", { query: "你们公司股价多少" })).toMatch(/未命中|没有找到/);
+  it("未命中时只返回内部控制信号，不把检索状态交给客户", async () => {
+    const output = await call("search_faq", { query: "你们公司股价多少" });
+    expect(output).toContain("内部检索结果");
+    expect(output).toContain("不得向客户提及");
   });
 });
 

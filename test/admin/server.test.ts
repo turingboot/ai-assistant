@@ -80,6 +80,22 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
     const html = await (await get("/admin/products")).text();
     expect(html).toContain("SKU-X");
     expect(html).toContain("列表测试品");
+    expect(html).toContain("/admin/products/edit?code=SKU-X");
+  });
+
+  it("产品编辑页预填产品信息和价格档位", async () => {
+    upsertProduct(db, {
+      code: "SKU-EDIT",
+      name: "编辑测试品",
+      description: "描述",
+      spec: "规格",
+      imageUrl: "https://example.com/image.png",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 990, currency: "CNY", moq: 1 }],
+    });
+    const html = await (await get("/admin/products/edit?code=SKU-EDIT")).text();
+    expect(html).toContain("编辑测试品");
+    expect(html).toContain("1||9.90|CNY|1");
+    expect(html).toContain('action="/admin/products"');
   });
 
   it("规则非法时返回错误页而不是写入脏数据", async () => {
@@ -123,6 +139,29 @@ describe("AC8:改价即时生效,无需重启", () => {
 });
 
 describe("FAQ 管理(FR3.1)", () => {
+  it("列表与编辑器并列显示并支持分页", async () => {
+    for (let index = 1; index <= 9; index += 1) {
+      await form(app(), "/admin/faqs", { question: `问题 ${index}`, answer: `答案 ${index}` });
+    }
+
+    const firstPage = await (await get("/admin/faqs")).text();
+    expect(firstPage).toContain("faq-layout");
+    expect(firstPage).toContain("faq-editor-panel");
+    expect(firstPage).toContain("faq-actions");
+    expect(firstPage).toContain("edit-action");
+    expect(firstPage).toContain("delete-action");
+    expect(firstPage).toContain("问题 1");
+    expect(firstPage).not.toContain("问题 9");
+    expect(firstPage).toContain("下一页");
+
+    const secondPage = await (await get("/admin/faqs?page=2")).text();
+    expect(secondPage).toContain("问题 9");
+
+    const editingPage = await (await get("/admin/faqs?edit=1")).text();
+    expect(editingPage).toContain('name="question" value="问题 1"');
+    expect(editingPage).toContain("取消编辑");
+  });
+
   it("新增与列表", async () => {
     await form(app(), "/admin/faqs", { question: "支持定制吗", answer: "支持,起订 100 件。" });
     expect(listFaqs(db)).toHaveLength(1);
@@ -134,6 +173,19 @@ describe("FAQ 管理(FR3.1)", () => {
     const id = listFaqs(db)[0]!.id;
     await form(app(), "/admin/faqs/delete", { id: String(id) });
     expect(listFaqs(db)).toEqual([]);
+  });
+
+  it("编辑已有 FAQ", async () => {
+    await form(app(), "/admin/faqs", { question: "旧问题", answer: "旧答案" });
+    const id = listFaqs(db)[0]!.id;
+    const res = await form(app(), "/admin/faqs", {
+      id: String(id),
+      question: "新问题",
+      answer: "新答案",
+    });
+
+    expect(res.status).toBe(302);
+    expect(listFaqs(db)).toEqual([{ id, question: "新问题", answer: "新答案" }]);
   });
 
   it("问或答为空被拒", async () => {
@@ -175,6 +227,15 @@ describe("设置(FR3.3 可配置)", () => {
   it("非法延迟区间被拒", async () => {
     const res = await form(app(), "/admin/settings", { delayMinMs: "-5", delayMaxMs: "1000" });
     expect(res.status).toBe(400);
+  });
+
+  it("保存设置时通知运行时刷新热配置", async () => {
+    let updated = 0;
+    const instance = createAdminApp({ db, password: PASSWORD, onSettingsUpdated: () => updated++ });
+    const res = await form(instance, "/admin/settings", { delayMinMs: "1000", delayMaxMs: "4000" });
+
+    expect(res.status).toBe(200);
+    expect(updated).toBe(1);
   });
 });
 

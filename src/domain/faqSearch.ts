@@ -40,9 +40,13 @@ export interface SearchOptions {
   limit?: number;
 }
 
+export function normalizeText(text: string): string {
+  return text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+}
+
 /** 单字 + 二元组。中文靠单字保住内容词,二元组保住词组与语序信息。 */
-function tokenize(text: string): string[] {
-  const normalized = text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+export function tokenizeForSearch(text: string): string[] {
+  const normalized = normalizeText(text);
   if (normalized.length === 0) return [];
 
   const tokens: string[] = [...normalized];
@@ -115,8 +119,8 @@ function cosine(a: Map<string, number>, b: Map<string, number>): number {
 
 /** 无语料上下文时的两段文本相似度(Dice 系数,调试与单测用) */
 export function similarity(a: string, b: string): number {
-  const tokensA = tokenize(a);
-  const tokensB = tokenize(b);
+  const tokensA = tokenizeForSearch(a);
+  const tokensB = tokenizeForSearch(b);
   if (tokensA.length === 0 || tokensB.length === 0) return 0;
 
   // 无语料时退化为无权重的 Dice 系数:两段文本共享多少 token
@@ -141,20 +145,22 @@ export function searchFaqsScored(
   const terms = searchTerms.map((t) => t.trim()).filter((t) => t.length > 0);
   if (terms.length === 0) return [];
 
-  const rows = db.prepare("SELECT id, question, answer FROM faqs").all() as Faq[];
+  const rows = db
+    .prepare("SELECT id, question, answer, updated_at AS updatedAt FROM faqs")
+    .all() as Array<Faq & { updatedAt: number }>;
   if (rows.length === 0) return [];
 
   // IDF 基于问题语料统计——答案通常更长,混进来会稀释区分度
-  const questionTokens = rows.map((faq) => tokenize(faq.question));
+  const questionTokens = rows.map((faq) => tokenizeForSearch(faq.question));
   const idf = buildIdf(questionTokens);
   const fallbackIdf = Math.log((rows.length + 1) / 0.5);
 
-  const termVectors = terms.map((term) => weightedVector(tokenize(term), idf, fallbackIdf));
+  const termVectors = terms.map((term) => weightedVector(tokenizeForSearch(term), idf, fallbackIdf));
 
-  return rows
+  const ranked = rows
     .map((faq, index) => {
       const questionVector = weightedVector(questionTokens[index]!, idf, fallbackIdf);
-      const answerVector = weightedVector(tokenize(faq.answer), idf, fallbackIdf);
+      const answerVector = weightedVector(tokenizeForSearch(faq.answer), idf, fallbackIdf);
       const score = Math.max(
         ...termVectors.map((termVector) =>
           Math.max(
@@ -166,6 +172,21 @@ export function searchFaqsScored(
       return { ...faq, score };
     })
     .filter((faq) => faq.score >= threshold)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+    .sort((a, b) => {
+      const scoreDelta = b.score - a.score;
+      // Identical questions can differ by machine precision after cosine math.
+      if (Math.abs(scoreDelta) > Number.EPSILON * 10) return scoreDelta;
+      return b.updatedAt - a.updatedAt || b.id - a.id;
+    });
+
+  const seenQuestions = new Set<string>();
+  const results: ScoredFaq[] = [];
+  for (const { updatedAt: _updatedAt, ...faq } of ranked) {
+    const key = normalizeText(faq.question);
+    if (seenQuestions.has(key)) continue;
+    seenQuestions.add(key);
+    results.push(faq);
+    if (results.length >= limit) break;
+  }
+  return results;
 }

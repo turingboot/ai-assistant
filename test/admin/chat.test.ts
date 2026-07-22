@@ -7,6 +7,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createDb, type Db } from "../../src/db/client.js";
 import { upsertProduct } from "../../src/domain/products.js";
+import { upsertFaq } from "../../src/domain/faqs.js";
 import { createRuntime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
@@ -63,6 +64,14 @@ describe("调试对话页", () => {
     expect(html).toContain("还没有对话");
   });
 
+  it("调试对话表单会锁定重复提交", async () => {
+    const app = makeApp((f) => f.setScript([f.text("hi")]));
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain('id="chat-form"');
+    expect(html).toContain("chatSubmitting");
+    expect(html).toContain("chatSubmit.disabled = true");
+  });
+
   it("发一条消息后,客户与机器人的话都显示出来", async () => {
     const app = makeApp((f) =>
       f.setScript([
@@ -109,6 +118,21 @@ describe("调试对话页", () => {
     expect(html).toContain("第二轮");
   });
 
+  it("FAQ 修改后，同一调试会话的下一条消息直接使用新答案", async () => {
+    const app = makeApp((f) => f.setScript([f.text("你好，有什么可以帮您？")]));
+    const faqId = upsertFaq(db, { question: "支持退换货吗", answer: "支持，签收后 7 天内可申请。" });
+
+    await ask(app, "你好");
+    await ask(app, "支持退换货吗");
+
+    upsertFaq(db, { id: faqId, question: "支持退换货吗", answer: "暂不支持退换货。" });
+    await ask(app, "支持退换货吗");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("支持，签收后 7 天内可申请。");
+    expect(html).toContain("暂不支持退换货。");
+  });
+
   it("清空后对话记录消失", async () => {
     const app = makeApp((f) => f.setScript([f.text("hi")]));
     await ask(app, "你好");
@@ -143,6 +167,14 @@ describe("调试对话页", () => {
     const html = await res.text();
     // 错误原因要显示出来,否则用户不知道该去配什么
     expect(html).toContain("No API key found for deepseek");
+  });
+
+  it("供应商在会话内返回错误时显示具体原因,不伪装成空回复", async () => {
+    const app = makeApp((f) => f.setScript([f.error("invalid x-api-key")]));
+
+    const res = await ask(app, "你好");
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("invalid x-api-key");
   });
 
   it("HTML 转义,防止消息内容破坏页面", async () => {

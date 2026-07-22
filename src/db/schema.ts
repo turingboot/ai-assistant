@@ -80,4 +80,60 @@ CREATE TABLE IF NOT EXISTS import_logs (
   errors_json TEXT NOT NULL,
   created_at  INTEGER NOT NULL
 );
+
+-- Imported reference material is separate from quoteable product data.
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope      TEXT NOT NULL CHECK (scope IN ('product', 'faq')),
+  title      TEXT NOT NULL,
+  content    TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_documents_scope_status
+  ON knowledge_documents(scope, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+  chunk_index INTEGER NOT NULL,
+  content     TEXT NOT NULL,
+  UNIQUE(document_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_document ON knowledge_chunks(document_id);
+
+-- Per-chunk character n-grams make Chinese coarse recall deterministic without
+-- relying on SQLite's word-oriented default FTS tokenizer.
+CREATE TABLE IF NOT EXISTS knowledge_chunk_terms (
+  chunk_id INTEGER NOT NULL REFERENCES knowledge_chunks(id) ON DELETE CASCADE,
+  term     TEXT NOT NULL,
+  PRIMARY KEY (chunk_id, term)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunk_terms_term ON knowledge_chunk_terms(term);
+
+-- Prices extracted from documents are staged until an operator confirms the
+-- complete product tier set. They are not visible to the quote engine.
+CREATE TABLE IF NOT EXISTS price_review_batches (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  filename   TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'applied', 'rejected')),
+  created_at INTEGER NOT NULL,
+  applied_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS price_review_candidates (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id         INTEGER NOT NULL REFERENCES price_review_batches(id) ON DELETE CASCADE,
+  product_code     TEXT NOT NULL,
+  product_name     TEXT,
+  min_qty          INTEGER NOT NULL,
+  max_qty          INTEGER,
+  unit_price_minor INTEGER NOT NULL,
+  currency         TEXT NOT NULL,
+  moq              INTEGER,
+  status           TEXT NOT NULL CHECK (status IN ('ready', 'needs_product', 'invalid')),
+  reason           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_price_review_candidates_batch ON price_review_candidates(batch_id);
 `;

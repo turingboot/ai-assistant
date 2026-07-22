@@ -236,4 +236,29 @@ describe("searchFaqsScored — 即时生效(FR4)", () => {
     upsertFaq(db, { question: "会员积分怎么用", answer: "积分可在下单时抵扣,100 积分抵 1 元。" });
     expect(searchFaqsScored(db, ["会员积分怎么用"])[0]?.answer).toContain("100 积分");
   });
+
+  it("历史重复问题只返回最近更新的答案", () => {
+    const newest = Date.now() + 1_000;
+    db.prepare(
+      "INSERT INTO faqs (question, answer, created_at, updated_at) VALUES (?, ?, ?, ?)",
+    ).run("支持退换货吗", "旧答案", newest - 1, newest - 1);
+    db.prepare(
+      "INSERT INTO faqs (question, answer, created_at, updated_at) VALUES (?, ?, ?, ?)",
+    ).run("支持退换货吗", "最新答案", newest, newest);
+
+    const matches = searchFaqsScored(db, ["支持退换货吗"]);
+    expect(matches.filter((faq) => faq.question === "支持退换货吗")).toEqual([
+      expect.objectContaining({ answer: "最新答案" }),
+    ]);
+  });
+
+  it("新增同名 FAQ 时更新现有记录而不是制造重复项", () => {
+    const firstId = upsertFaq(db, { question: "售后政策", answer: "旧答案" });
+    const secondId = upsertFaq(db, { question: "售 后 政 策？", answer: "新答案" });
+
+    expect(secondId).toBe(firstId);
+    expect(
+      db.prepare("SELECT question, answer FROM faqs WHERE id = ?").get(firstId),
+    ).toEqual({ question: "售 后 政 策？", answer: "新答案" });
+  });
 });

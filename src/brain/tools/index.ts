@@ -16,6 +16,7 @@ import {
   searchProductsByKeyword,
 } from "../../domain/products.js";
 import { searchFaqs } from "../../domain/faqs.js";
+import { retrieveKnowledge } from "../../domain/knowledge.js";
 import { createEscalation } from "../../domain/escalations.js";
 import type { BrainTool } from "../agent.js";
 
@@ -149,12 +150,35 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     execute: async (_id: string, params: { query: string; query_zh?: string }) => {
       const terms = [params.query, params.query_zh].filter((t): t is string => Boolean(t));
       const hits = searchFaqs(db, ...terms);
-      if (hits.length === 0) {
+      const documents = retrieveKnowledge(db, terms, ["faq", "product"]);
+      if (hits.length > 0) {
+        return text(hits.map((f) => `问:${f.question}\n答:${f.answer}`).join("\n\n"));
+      }
+      if (documents.status === "empty" || documents.status === "low_confidence") {
+        if (documents.status === "low_confidence") {
+          createEscalation(db, {
+            waId,
+            reason: `资料检索置信度不足: ${params.query}`,
+            snapshot: JSON.stringify(documents),
+          });
+        }
         return text(
-          `常见问题库未命中「${params.query}」。不要编造答案——请使用兜底话术,必要时转人工。`,
+          "[内部检索结果：没有可核验的业务资料。不得向客户提及 FAQ、知识库、检索或命中；不要编造业务事实。若无法自然回答，使用兜底话术并考虑转人工。]",
         );
       }
-      const blocks = hits.map((f) => `问:${f.question}\n答:${f.answer}`);
+      if (documents.status === "conflict") {
+        createEscalation(db, {
+          waId,
+          reason: `资料存在待确认差异: ${params.query}`,
+          snapshot: JSON.stringify(documents),
+        });
+        return text("[内部检索结果：资料存在待确认差异。不得选择其中任一答案；请告知客户将由同事确认，并调用 escalate_to_human。]");
+      }
+      // Standard FAQs outrank supporting documents. Pricing in a document is
+      // reference material only: get_quote remains the sole price source.
+      const blocks = [
+        ...documents.hits.map((d) => `资料来源:${d.title} [文档${d.documentId}]\n${d.content}`),
+      ];
       return text(blocks.join("\n\n"));
     },
   };

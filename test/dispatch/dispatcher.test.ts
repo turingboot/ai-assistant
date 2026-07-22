@@ -310,6 +310,27 @@ describe("会话复用", () => {
 
     expect(seen.sort()).toEqual(["A", "B"]);
   });
+
+  it("重置会话后，下一条消息会创建新的大脑实例", async () => {
+    let created = 0;
+    const d = createDispatcher({
+      brainFor: async () => {
+        created++;
+        return { async prompt(text: string) { return `ok:${text}`; }, async followUp() {}, dispose() {} };
+      },
+      send: async () => {},
+      typing: async () => {},
+      settings: { debounceMs: 5, maxConcurrentTurns: 5, ...NO_DELAY },
+    });
+
+    d.enqueue({ waId: "A", text: "第一条" });
+    await d.drain();
+    d.resetSessions();
+    d.enqueue({ waId: "A", text: "第二条" });
+    await d.drain();
+
+    expect(created).toBe(2);
+  });
 });
 
 describe("空回复处理", () => {

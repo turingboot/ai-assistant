@@ -29,6 +29,8 @@ import {
   recordOutbound,
 } from "./domain/conversations.js";
 import { createEscalation } from "./domain/escalations.js";
+import { findDirectFaqMatch } from "./domain/faqs.js";
+import { getSetting, getSettingNumber } from "./domain/settings.js";
 
 export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
   debounceMs: 2500,
@@ -38,6 +40,10 @@ export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
   delayPerCharMs: 20,
   delayCapMs: 15000,
 };
+
+function isSimpleGreeting(text: string): boolean {
+  return /^(你好|您好|嗨|哈喽|hello|hi|hey)[!！。,.，\s]*$/iu.test(text.trim());
+}
 
 export interface RuntimeOptions {
   config: AppConfig;
@@ -75,10 +81,27 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   const log = createLogger(config.logLevel);
 
   const settings: DispatcherSettings = { ...DEFAULT_DISPATCH_SETTINGS, ...settingsOverride };
-  const systemPrompt = buildSystemPrompt({
-    shopName,
-    fallbackScript: fallbackScript ?? DEFAULT_FALLBACK_SCRIPT,
-  });
+
+  function refreshRuntimeSettings(): void {
+    settings.delayMinMs = getSettingNumber(db, "delayMinMs", settingsOverride?.delayMinMs ?? DEFAULT_DISPATCH_SETTINGS.delayMinMs);
+    settings.delayMaxMs = getSettingNumber(db, "delayMaxMs", settingsOverride?.delayMaxMs ?? DEFAULT_DISPATCH_SETTINGS.delayMaxMs);
+    settings.delayPerCharMs = getSettingNumber(db, "delayPerCharMs", settingsOverride?.delayPerCharMs ?? DEFAULT_DISPATCH_SETTINGS.delayPerCharMs);
+    settings.delayCapMs = getSettingNumber(db, "delayCapMs", settingsOverride?.delayCapMs ?? DEFAULT_DISPATCH_SETTINGS.delayCapMs);
+    settings.debounceMs = getSettingNumber(db, "debounceMs", settingsOverride?.debounceMs ?? DEFAULT_DISPATCH_SETTINGS.debounceMs);
+  }
+
+  function currentSystemPrompt(): string {
+    return buildSystemPrompt({
+      shopName: getSetting(db, "shopName", shopName),
+      fallbackScript: currentFallbackScript(),
+    });
+  }
+
+  function currentFallbackScript(): string {
+    return getSetting(db, "fallbackScript", fallbackScript ?? DEFAULT_FALLBACK_SCRIPT);
+  }
+
+  refreshRuntimeSettings();
 
   const sender = createSender({
     graph,
@@ -94,16 +117,34 @@ export function createRuntime(options: RuntimeOptions): Runtime {
         waId,
         model,
         modelRuntime,
-        systemPrompt,
+        systemPrompt: currentSystemPrompt(),
         tools: createCustomerTools({ db, waId }),
       });
       return {
         async prompt(text: string): Promise<string> {
+          if (isSimpleGreeting(text)) return "您好，请问有什么可以帮您？";
+          // FAQ answers are operational data, not model knowledge. Resolve a
+          // clear match before the LLM can answer from stale assumptions.
+          const faq = findDirectFaqMatch(db, text);
+          if (faq) return faq.answer;
+
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
 
           const messages = brain.session.agent.state.messages;
-          const reply = lastAssistantText(messages);
+          const outcome = lastAssistantOutcome(messages.slice(before));
+          let reply = outcome.text;
+
+          if (!reply) {
+            const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
+            log.error({ waId, reason }, "模型回复不可用,已转人工");
+            createEscalation(db, {
+              waId,
+              reason: `系统转人工: ${reason}`,
+            });
+            // 向客户只发送运营配置的兜底话术,不暴露供应商或认证错误。
+            reply = currentFallbackScript();
+          }
 
           // 第三道价格防线:回复里的金额必须是本轮 get_quote 给过的。
           // 前两道(价格只从工具出、工具白名单)是结构性的;这道是运行时兜底。
@@ -162,8 +203,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
         db,
         password: adminPassword,
         modelLabel: modelLabel ?? `${config.modelProvider}/${config.model}`,
+        onSettingsUpdated: () => {
+          refreshRuntimeSettings();
+          dispatcher.resetSessions();
+        },
         // 调试对话:与真实客户走同一套提示与工具,只是绕开通道与延迟
-        chat: createDebugChat({ db, shopName, systemPrompt, modelFor }),
+        chat: createDebugChat({ db, shopName, systemPrompt: currentSystemPrompt(), modelFor }),
       }),
     );
   }
@@ -201,20 +246,22 @@ function createDebugChat(deps: {
 
   return {
     async send(sessionId, text) {
+      const started = Date.now();
+      const faq = findDirectFaqMatch(deps.db, text);
+      if (faq) return { reply: faq.answer, tools: [], ms: Date.now() - started };
+
       const brain = await sessionFor(sessionId);
       const tools: string[] = [];
       const unsubscribe = brain.session.subscribe((event: { type: string; toolName?: string }) => {
         if (event.type === "tool_execution_start" && event.toolName) tools.push(event.toolName);
       });
 
-      const started = Date.now();
       try {
+        const before = brain.session.agent.state.messages.length;
         await brain.session.prompt(text);
-        return {
-          reply: lastAssistantText(brain.session.agent.state.messages),
-          tools,
-          ms: Date.now() - started,
-        };
+        const outcome = lastAssistantOutcome(brain.session.agent.state.messages.slice(before));
+        if (outcome.errorMessage) throw new Error(outcome.errorMessage);
+        return { reply: outcome.text || "(模型没有返回文本)", tools, ms: Date.now() - started };
       } finally {
         unsubscribe();
       }
@@ -251,13 +298,25 @@ function toolOutputsSince(messages: readonly unknown[], fromIndex: number): stri
   return outputs;
 }
 
-/** 从会话历史里取最后一条助手文本作为要发送的回复 */
-function lastAssistantText(messages: readonly unknown[]): string {
+/**
+ * 只读取当前 turn 新增的 assistant 消息,避免模型报错时重发上一轮的旧回答。
+ * pi SDK 会把供应商失败作为 stopReason=error 的 assistant 消息保存,不抛出异常。
+ */
+function lastAssistantOutcome(messages: readonly unknown[]): { text: string; errorMessage?: string } {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i] as { role?: string; content?: unknown };
+    const message = messages[i] as {
+      role?: string;
+      content?: unknown;
+      stopReason?: string;
+      errorMessage?: unknown;
+    };
     if (message?.role !== "assistant") continue;
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      const detail = typeof message.errorMessage === "string" ? message.errorMessage : "供应商未返回可用结果";
+      return { text: "", errorMessage: `模型请求失败: ${detail}` };
+    }
     const content = message.content;
-    if (typeof content === "string") return content;
+    if (typeof content === "string" && content.trim().length > 0) return { text: content };
     if (Array.isArray(content)) {
       const text = content
         .filter((block): block is { type: string; text: string } => {
@@ -266,8 +325,8 @@ function lastAssistantText(messages: readonly unknown[]): string {
         })
         .map((block) => block.text)
         .join("");
-      if (text.trim().length > 0) return text;
+      if (text.trim().length > 0) return { text };
     }
   }
-  return "";
+  return { text: "" };
 }

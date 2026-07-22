@@ -61,6 +61,7 @@ export interface Dispatcher {
   enqueue(message: InboundMessage): void;
   /** 等待所有在途工作结束(测试与优雅退出用) */
   drain(): Promise<void>;
+  resetSessions(): void;
   shutdown(): void;
 }
 
@@ -181,6 +182,10 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
         await queue.onIdle();
         await Promise.allSettled([...pending]);
       }
+    },
+
+    resetSessions(): void {
+      sessions.clear();
     },
 
     shutdown(): void {

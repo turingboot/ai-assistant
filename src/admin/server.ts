@@ -16,10 +16,19 @@ import {
   listProducts,
   upsertProduct,
 } from "../domain/products.js";
-import { deleteFaq, listFaqs, upsertFaq } from "../domain/faqs.js";
+import { countFaqs, deleteFaq, listFaqs, upsertFaq } from "../domain/faqs.js";
+import {
+  importKnowledgeDocument,
+  listKnowledgeDocuments,
+  setKnowledgeDocumentStatus,
+  type KnowledgeScope,
+} from "../domain/knowledge.js";
 import { listEscalations, markEscalationHandled } from "../domain/escalations.js";
 import { getAllSettings, setSetting, type SettingKey } from "../domain/settings.js";
 import { importProductRows, parseWorkbook } from "./import.js";
+import { extractDocumentText, extractPricesFromRows, extractPricesFromText } from "./documentImport.js";
+import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch } from "../domain/priceReview.js";
+import type { ExtractedPrice } from "../domain/priceReview.js";
 import { errorBox, escapeHtml, layout, okBox } from "./views.js";
 import { createChatRoutes, type ChatBackend } from "./chat.js";
 
@@ -31,6 +40,7 @@ export interface AdminOptions {
   chat?: ChatBackend;
   /** 显示在调试页上的模型标识 */
   modelLabel?: string;
+  onSettingsUpdated?(): void;
 }
 
 /** 价格规则的文本格式:每行 `下限|上限|单价元|币种|起订量`,上限留空= 不封顶 */
@@ -88,7 +98,7 @@ function rulesToText(rules: PriceRule[]): string {
 }
 
 export function createAdminApp(options: AdminOptions): Hono {
-  const { db, password, username = "admin", chat, modelLabel = "未配置" } = options;
+  const { db, password, username = "admin", chat, modelLabel = "未配置", onSettingsUpdated } = options;
   const app = new Hono();
 
   app.use("/admin/*", basicAuth({ username, password }));
@@ -118,12 +128,13 @@ export function createAdminApp(options: AdminOptions): Hono {
           <td><code>${escapeHtml(p.code)}</code></td>
           <td>${escapeHtml(p.name)}<div class="hint">${escapeHtml(p.spec ?? "")}</div></td>
           <td>${priceCell}</td>
-          <td>
+          <td><div class="product-actions">
+            <a class="faq-action edit-action" href="/admin/products/edit?code=${encodeURIComponent(p.code)}">编辑</a>
             <form method="post" action="/admin/products/delete">
               <input type="hidden" name="code" value="${escapeHtml(p.code)}">
-              <button class="danger" type="submit">删除</button>
+              <button class="faq-action delete-action" type="submit">删除</button>
             </form>
-          </td>
+          </div></td>
         </tr>`;
       })
       .join("");
@@ -161,6 +172,36 @@ export function createAdminApp(options: AdminOptions): Hono {
 
   app.get("/admin/products", (c) => c.html(productsPage()));
 
+  app.get("/admin/products/edit", (c) => {
+    const code = c.req.query("code") ?? "";
+    const product = getProductByCode(db, code);
+    if (!product) return c.text("Product not found", 404);
+
+    const rules = rulesToText(getPriceRules(db, product.id));
+    return c.html(
+      layout(
+        "编辑产品",
+        "/admin/products",
+        `<div class="card product-edit-card">
+          <div class="product-edit-heading"><div><div class="eyebrow">产品管理 / 编辑</div><h2>编辑产品信息</h2></div><a class="cancel-link" href="/admin/products">返回产品列表</a></div>
+          <div class="product-edit-divider"></div>
+          <form method="post" action="/admin/products" class="product-edit-form">
+            <div class="form-grid">
+            <div class="form-field"><label>产品编码</label><input name="code" value="${escapeHtml(product.code)}" required></div>
+            <div class="form-field"><label>产品名称</label><input name="name" value="${escapeHtml(product.name)}" required></div>
+            <div class="form-field"><label>描述</label><input name="description" value="${escapeHtml(product.description ?? "")}"></div>
+            <div class="form-field"><label>规格</label><input name="spec" value="${escapeHtml(product.spec ?? "")}"></div>
+            <div class="form-field form-field-wide"><label>图片链接</label><input name="imageUrl" value="${escapeHtml(product.imageUrl ?? "")}"></div>
+            <div class="form-field form-field-wide"><label>价格档位</label><textarea name="rules" required>${escapeHtml(rules)}</textarea></div>
+            <div class="hint form-field-wide">每行一个档位:<code>数量下限|数量上限|单价(元)|币种|起订量</code>。保存后旧价格档位会整体替换。</div>
+            </div>
+            <div class="form-actions"><button type="submit">保存修改</button><a class="cancel-link" href="/admin/products">取消</a></div>
+          </form>
+        </div>`,
+      ),
+    );
+  });
+
   app.post("/admin/products", async (c) => {
     const body = await c.req.parseBody();
     const rulesText = String(body.rules ?? "");
@@ -193,41 +234,76 @@ export function createAdminApp(options: AdminOptions): Hono {
   });
 
   // ── FAQ ────────────────────────────────────────────────────
-  const faqsPage = (errors: string[] = []): string => {
-    const rows = listFaqs(db)
+  const faqsPage = (errors: string[] = [], page = 1, editingFaq?: ReturnType<typeof listFaqs>[number]): string => {
+    const pageSize = 8;
+    const total = countFaqs(db);
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    const currentPage = Math.min(Math.max(1, page), pageCount);
+    const rows = listFaqs(db, { limit: pageSize, offset: (currentPage - 1) * pageSize })
       .map(
-        (f) => `<tr>
+        (f) => `<tr${editingFaq?.id === f.id ? ' class="selected-row"' : ""}>
           <td>${escapeHtml(f.question)}</td>
-          <td>${escapeHtml(f.answer)}</td>
-          <td><form method="post" action="/admin/faqs/delete">
-            <input type="hidden" name="id" value="${f.id}">
-            <button class="danger" type="submit">删除</button>
-          </form></td>
+          <td class="faq-answer-cell">${escapeHtml(f.answer)}</td>
+          <td><div class="faq-actions">
+            <a class="faq-action edit-action" href="/admin/faqs?edit=${f.id}&page=${currentPage}">编辑</a>
+            <form method="post" action="/admin/faqs/delete">
+              <input type="hidden" name="id" value="${f.id}">
+              <button class="faq-action delete-action" type="submit">删除</button>
+            </form>
+          </div></td>
         </tr>`,
       )
       .join("");
+
+    const pagination = pageCount <= 1
+      ? ""
+      : `<div class="pagination" aria-label="FAQ 分页">
+          ${currentPage > 1 ? `<a class="page-button" href="/admin/faqs?page=${currentPage - 1}">上一页</a>` : '<span class="page-button disabled">上一页</span>'}
+          <span class="page-count">第 ${currentPage} / ${pageCount} 页</span>
+          ${currentPage < pageCount ? `<a class="page-button" href="/admin/faqs?page=${currentPage + 1}">下一页</a>` : '<span class="page-button disabled">下一页</span>'}
+        </div>`;
+
+    const editor = editingFaq
+      ? `<h2>编辑问题</h2><div class="hint editor-state">正在编辑第 ${editingFaq.id} 条问题，保存后返回当前列表。</div>`
+      : `<h2>新增问题</h2><div class="hint editor-state">新增内容会立即进入问答检索。</div>`;
 
     return layout(
       "常见问题",
       "/admin/faqs",
       `${errorBox(errors)}
-      <div class="card"><table>
+      <div class="faq-layout">
+      <section class="card faq-panel faq-list-panel"><div class="faq-panel-heading"><h2>问题列表</h2><span class="faq-total">共 ${total} 条</span></div><div class="table-scroll"><table>
         <tr><th>问题</th><th>标准答案</th><th></th></tr>
         ${rows || '<tr><td colspan="3" class="empty">还没有常见问题。</td></tr>'}
-      </table></div>
-      <div class="card">
-        <h2>新增</h2>
+      </table></div>${pagination}</section>
+      <section class="card faq-panel faq-editor-panel">
+        ${editor}
         <form method="post" action="/admin/faqs">
-          <label>问题</label><input name="question" required>
-          <label>标准答案</label><textarea name="answer" required></textarea>
+          ${editingFaq ? `<input type="hidden" name="id" value="${editingFaq.id}">` : ""}
+          <label>问题</label><input name="question" value="${editingFaq ? escapeHtml(editingFaq.question) : ""}" required>
+          <label>标准答案</label><textarea name="answer" required>${editingFaq ? escapeHtml(editingFaq.answer) : ""}</textarea>
           <div class="hint">机器人命中时会以这里的答案为准转述,并按客户语言改写措辞,但不会改变其中的事实与数字。</div>
-          <button type="submit">保存</button>
+          <button type="submit">${editingFaq ? "保存修改" : "保存问题"}</button>
+          ${editingFaq ? '<a class="cancel-link" href="/admin/faqs">取消编辑</a>' : ""}
         </form>
-      </div>`,
+      </section></div>`,
     );
   };
 
-  app.get("/admin/faqs", (c) => c.html(faqsPage()));
+  app.get("/admin/faqs", (c) => {
+    const page = Number(c.req.query("page") ?? "1");
+    const editId = Number(c.req.query("edit") ?? "");
+    const editingFaq = Number.isInteger(editId) && editId > 0 ? listFaqs(db).find((item) => item.id === editId) : undefined;
+    return c.html(faqsPage([], Number.isFinite(page) ? page : 1, editingFaq));
+  });
+
+  app.get("/admin/faqs/edit", (c) => {
+    const id = Number(c.req.query("id"));
+    const faq = listFaqs(db).find((item) => item.id === id);
+    if (!faq) return c.text("FAQ not found", 404);
+
+    return c.redirect(`/admin/faqs?edit=${faq.id}`, 302);
+  });
 
   app.post("/admin/faqs", async (c) => {
     const body = await c.req.parseBody();
@@ -236,7 +312,12 @@ export function createAdminApp(options: AdminOptions): Hono {
     if (!question || !answer) {
       return c.html(faqsPage(["问题与答案都不能为空"]), 400);
     }
-    upsertFaq(db, { question, answer });
+    const rawId = String(body.id ?? "").trim();
+    const id = rawId === "" ? undefined : Number(rawId);
+    if (id !== undefined && (!Number.isInteger(id) || id <= 0)) {
+      return c.html(faqsPage(["FAQ ID 无效"]), 400);
+    }
+    upsertFaq(db, { ...(id === undefined ? {} : { id }), question, answer });
     return c.redirect("/admin/faqs", 302);
   });
 
@@ -332,7 +413,86 @@ export function createAdminApp(options: AdminOptions): Hono {
         setSetting(db, key, String(body[key]));
       }
     }
+    onSettingsUpdated?.();
     return c.html(settingsPage([], "已保存,立即生效(无需重启)"));
+  });
+
+  function knowledgePage(scope: KnowledgeScope, title: string, current: string, notice = "", errors: string[] = []): string {
+    const rows = listKnowledgeDocuments(db, scope).map((document) => `<tr>
+      <td>${escapeHtml(document.title)}</td>
+      <td><span class="status ${document.status === "active" ? "success" : "muted"}">${document.status === "active" ? "可以使用" : "已停用"}</span></td>
+      <td>${new Date(document.updatedAt).toLocaleString("zh-CN")}</td>
+      <td><form method="post" action="${current}/status"><input type="hidden" name="id" value="${document.id}"><input type="hidden" name="status" value="${document.status === "active" ? "disabled" : "active"}"><button class="secondary" type="submit">${document.status === "active" ? "停用" : "启用"}</button></form></td>
+    </tr>`).join("");
+    return layout(title, current, `${errorBox(errors)}${okBox(notice)}
+      <div class="card"><table><tr><th>资料名称</th><th>状态</th><th>最近更新</th><th></th></tr>${rows || '<tr><td colspan="4" class="empty">还没有导入资料。</td></tr>'}</table></div>
+      <div class="card"><h2>导入资料</h2><form method="post" action="${current}" enctype="multipart/form-data">
+        <label>资料名称</label><input name="title" placeholder="例如：2026 退换货政策" required>
+        <label>选择文件</label><input type="file" name="file" accept=".txt,.md,.csv,.xlsx,.xls,.pdf,.docx">
+        <div class="hint">支持 PDF、Word、TXT、Markdown、CSV 和 Excel。产品资料中的清晰价格表可生成待确认报价，确认前不会影响客户报价。</div>
+        <label>或直接粘贴资料内容</label><textarea name="content" placeholder="粘贴政策、产品说明或售后资料"></textarea>
+        <button type="submit">导入并立即生效</button>
+      </form></div>`);
+  }
+
+  for (const [scope, route, title] of [
+    ["product", "/admin/products/knowledge", "产品资料导入"],
+    ["faq", "/admin/faqs/import", "知识库导入"],
+  ] as const) {
+    app.get(route, (c) => c.html(knowledgePage(scope, title, route)));
+    app.post(route, async (c) => {
+      const body = await c.req.parseBody();
+      const file = body.file instanceof File ? body.file : undefined;
+      let content = String(body.content ?? "").trim();
+      let extractedPrices: ExtractedPrice[] = [];
+      if (!content && file) {
+        const extension = file.name.split(".").pop()?.toLowerCase();
+        if (["xlsx", "xls", "csv"].includes(extension ?? "")) {
+          const rows = parseWorkbook(Buffer.from(await file.arrayBuffer()), file.name);
+          content = rows.map((row) => Object.entries(row.raw).map(([key, value]) => `${key}: ${value}`).join("; ")).join("\n");
+          extractedPrices = extractPricesFromRows(rows);
+        } else {
+          content = await extractDocumentText(Buffer.from(await file.arrayBuffer()), file.name);
+          extractedPrices = extractPricesFromText(content);
+        }
+      }
+      try {
+        importKnowledgeDocument(db, { scope, title: String(body.title ?? ""), content });
+      } catch (error) {
+        return c.html(knowledgePage(scope, title, route, "", [error instanceof Error ? error.message : "导入失败"]), 400);
+      }
+      if (scope === "product" && extractedPrices.length > 0 && file) {
+        const batchId = createPriceReviewBatch(db, file.name, extractedPrices);
+        return c.redirect(`/admin/products/price-review?id=${batchId}`, 302);
+      }
+      return c.html(knowledgePage(scope, title, route, "资料已生效，下一条客户消息会使用最新资料。"));
+    });
+    app.post(`${route}/status`, async (c) => {
+      const body = await c.req.parseBody();
+      setKnowledgeDocumentStatus(db, Number(body.id), body.status === "disabled" ? "disabled" : "active");
+      return c.redirect(route, 302);
+    });
+  }
+
+  app.get("/admin/products/import", (c) => c.redirect("/admin/import", 302));
+
+  const priceReviewPage = (batchId: number, errors: string[] = [], notice = ""): string => {
+    const batch = getPriceReviewBatch(db, batchId);
+    if (!batch) return layout("待确认报价", "/admin/products/knowledge", errorBox(["未找到该报价批次"]));
+    const rows = batch.candidates.map((candidate) => `<tr>
+      <td><code>${escapeHtml(candidate.productCode)}</code></td><td>${candidate.minQty} - ${candidate.maxQty ?? "不限"}</td>
+      <td>${formatMinor(candidate.unitPriceMinor)} ${escapeHtml(candidate.currency)}</td>
+      <td>${candidate.status === "ready" ? "可确认" : escapeHtml(candidate.reason ?? "需处理")}</td></tr>`).join("");
+    return layout("待确认报价", "/admin/products/knowledge", `${errorBox(errors)}${okBox(notice)}
+      <div class="card"><p>文件：<code>${escapeHtml(batch.filename)}</code></p><table><tr><th>产品编码</th><th>数量档位</th><th>单价</th><th>检查结果</th></tr>${rows}</table></div>
+      ${batch.status === "pending" ? `<form method="post" action="/admin/products/price-review/confirm"><input type="hidden" name="id" value="${batch.id}"><button type="submit">确认并启用报价</button></form>` : ""}`);
+  };
+  app.get("/admin/products/price-review", (c) => c.html(priceReviewPage(Number(c.req.query("id")))));
+  app.post("/admin/products/price-review/confirm", async (c) => {
+    const body = await c.req.parseBody();
+    const id = Number(body.id);
+    const result = applyPriceReviewBatch(db, id);
+    return c.html(result.ok ? priceReviewPage(id, [], "报价规则已启用，下一条客户询价会使用新价格。") : priceReviewPage(id, result.errors));
   });
 
   if (chat) {

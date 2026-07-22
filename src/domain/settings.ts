@@ -18,16 +18,16 @@ export const SETTING_DEFAULTS = {
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;
 
-export function getSetting(db: Db, key: SettingKey): string {
+export function getSetting(db: Db, key: SettingKey, fallback?: string): string {
   const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as
     | { value: string }
     | undefined;
-  return row?.value ?? SETTING_DEFAULTS[key];
+  return row?.value ?? fallback ?? SETTING_DEFAULTS[key];
 }
 
-export function getSettingNumber(db: Db, key: SettingKey): number {
-  const n = Number(getSetting(db, key));
-  return Number.isFinite(n) ? n : Number(SETTING_DEFAULTS[key]);
+export function getSettingNumber(db: Db, key: SettingKey, fallback?: number): number {
+  const n = Number(getSetting(db, key, fallback?.toString()));
+  return Number.isFinite(n) ? n : (fallback ?? Number(SETTING_DEFAULTS[key]));
 }
 
 export function setSetting(db: Db, key: SettingKey, value: string): void {

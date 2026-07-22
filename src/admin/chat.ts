@@ -72,9 +72,9 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
       <div class="chat" id="chat">${
         bubbles || '<div class="empty">还没有对话。在下面输入一条客户消息试试。</div>'
       }</div>
-      <form method="post" action="/admin/chat" class="row">
-        <input name="message" placeholder="以客户身份发一条消息…" autofocus autocomplete="off" required>
-        <button type="submit">发送</button>
+      <form method="post" action="/admin/chat" class="row" id="chat-form">
+        <input name="message" id="chat-message" placeholder="以客户身份发一条消息…" autofocus autocomplete="off" required>
+        <button type="submit" id="chat-submit">发送</button>
       </form>
       <div class="samples" style="margin-top:12px">
         ${[
@@ -102,6 +102,22 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
       <script>
         const box = document.getElementById("chat");
         if (box) box.scrollTop = box.scrollHeight;
+        const chatForm = document.getElementById("chat-form");
+        const chatMessage = document.getElementById("chat-message");
+        const chatSubmit = document.getElementById("chat-submit");
+        let chatSubmitting = false;
+        if (chatForm && chatMessage && chatSubmit) {
+          chatForm.addEventListener("submit", (event) => {
+            if (chatSubmitting) {
+              event.preventDefault();
+              return;
+            }
+            chatSubmitting = true;
+            chatMessage.disabled = true;
+            chatSubmit.disabled = true;
+            chatSubmit.textContent = "发送中...";
+          });
+        }
       </script>`,
     );
   };
@@ -124,12 +140,23 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
     }
   };
 
+  let processing = false;
+  const busyMessage = "上一条消息正在处理中，请等待回复完成后再发送。";
+
   app.post("/admin/chat", async (c) => {
     const body = await c.req.parseBody();
     const message = String(body.message ?? "").trim();
     if (!message) return c.redirect("/admin/chat", 302);
 
-    const error = await runTurn(message);
+    if (processing) return c.html(render(busyMessage), 429);
+
+    processing = true;
+    let error: string | undefined;
+    try {
+      error = await runTurn(message);
+    } finally {
+      processing = false;
+    }
     return error ? c.html(render(error), 500) : c.redirect("/admin/chat", 302);
   });
 
@@ -138,7 +165,15 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
     const message = (c.req.query("q") ?? "").trim();
     if (!message) return c.redirect("/admin/chat", 302);
 
-    const error = await runTurn(message);
+    if (processing) return c.html(render(busyMessage), 429);
+
+    processing = true;
+    let error: string | undefined;
+    try {
+      error = await runTurn(message);
+    } finally {
+      processing = false;
+    }
     return error ? c.html(render(error), 500) : c.redirect("/admin/chat", 302);
   });
 
