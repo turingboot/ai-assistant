@@ -1,0 +1,68 @@
+/**
+ * 演示数据种子:建一份可直接对话的产品库与 FAQ,供培训演示与验收使用。
+ *
+ *   npx tsx scripts/seed.ts [数据库路径]
+ */
+import { createDb } from "../src/db/client.js";
+import { upsertProduct } from "../src/domain/products.js";
+import { upsertFaq } from "../src/domain/faqs.js";
+
+const dbPath = process.argv[2] ?? process.env.DB_PATH ?? "data/app.sqlite";
+const db = createDb(dbPath);
+
+const products = [
+  {
+    code: "MUG-350",
+    name: "陶瓷马克杯",
+    description: "白色亚光釉,可定制 logo,适合企业礼品",
+    spec: "350ml / 高 9.5cm / 单个净重 320g",
+    imageUrl: "https://example.com/mug-350.jpg",
+    priceRules: [
+      { minQty: 1, maxQty: 99, unitPriceMinor: 1200, currency: "CNY", moq: 10 },
+      { minQty: 100, maxQty: 499, unitPriceMinor: 1000, currency: "CNY", moq: 10 },
+      { minQty: 500, maxQty: null, unitPriceMinor: 850, currency: "CNY", moq: 10 },
+    ],
+  },
+  {
+    code: "BTL-500",
+    name: "不锈钢保温杯",
+    description: "304 不锈钢双层真空,24 小时保温",
+    spec: "500ml / 高 21cm",
+    imageUrl: "https://example.com/btl-500.jpg",
+    priceRules: [
+      { minQty: 1, maxQty: 49, unitPriceMinor: 3500, currency: "CNY", moq: 5 },
+      { minQty: 50, maxQty: null, unitPriceMinor: 2980, currency: "CNY", moq: 5 },
+    ],
+  },
+  {
+    code: "GLS-280",
+    name: "双层玻璃杯",
+    description: "高硼硅玻璃,耐热差 150℃",
+    spec: "280ml",
+    imageUrl: null,
+    priceRules: [{ minQty: 20, maxQty: null, unitPriceMinor: 1800, currency: "CNY", moq: 20 }],
+  },
+];
+
+const faqs: Array<[string, string]> = [
+  ["支持定制 logo 吗", "支持,起订量 100 件,需提供矢量图文件(AI 或 PDF 格式)。"],
+  ["发货时间是多久", "现货 48 小时内发出,定制款 7–10 个工作日。"],
+  ["可以先寄样品吗", "可以,样品费 50 元,正式下单后从货款中抵扣。"],
+  ["支持哪些付款方式", "支持银行转账、支付宝、PayPal。大额订单付款方式可议。"],
+  ["能开发票吗", "可以开增值税普通发票和专用发票,下单时备注抬头与税号。"],
+  ["运费怎么算", "满 2000 元包邮,未满按实际重量收取快递费。"],
+  ["支持退换货吗", "非定制产品 7 天内无理由退换,定制款不支持退货。"],
+  ["最小起订量是多少", "现货 10 件起订,定制款 100 件起订。"],
+  ["产品材质是什么", "陶瓷杯身为高白泥,釉面为食品级无铅釉;保温杯为 304 不锈钢。"],
+  ["有质检报告吗", "有 SGS 和 FDA 食品接触材料检测报告,可提供电子版。"],
+];
+
+for (const product of products) {
+  const result = upsertProduct(db, product);
+  console.log(result.ok ? `✓ 产品 ${product.code}` : `✗ 产品 ${product.code}:${result.errors.join(";")}`);
+}
+for (const [question, answer] of faqs) {
+  upsertFaq(db, { question, answer });
+}
+console.log(`✓ ${faqs.length} 条常见问题`);
+console.log(`\n完成。数据库:${dbPath}`);

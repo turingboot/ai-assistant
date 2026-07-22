@@ -1,0 +1,88 @@
+/**
+ * T10:出站价格护栏(SPEC FR1.1 / AC3)。
+ *
+ * 第三道防线。前两道是结构性的(价格只从 get_quote 出、工具白名单),
+ * 这一道是运行时的:如果模型不知怎么说出了一个本轮工具没给过的价格,
+ * 拦下来记日志并标记转人工,而不是发给客户。
+ *
+ * 设计取舍:宁可漏报也不能误报。规格、数量、日期里都是数字,
+ * 把它们当成价格会把正常回复全拦下来——那比偶尔漏一个假价格更糟。
+ */
+import { describe, expect, it } from "vitest";
+import { lintOutboundPrices } from "../../src/dispatch/priceLint.js";
+
+describe("lintOutboundPrices — 放行正常回复", () => {
+  it("回复里的价格与工具给的一致 → 放行", () => {
+    const result = lintOutboundPrices("100 个的话是 10.00 元一个,总共 1000.00 元。", ["10.00", "1000.00"]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("模型省略小数位(10.00 说成 10 元)→ 放行", () => {
+    expect(lintOutboundPrices("单价 10 元", ["10.00"]).ok).toBe(true);
+  });
+
+  it("模型加了千位分隔符 → 放行", () => {
+    expect(lintOutboundPrices("总价 1,350.00 元", ["1350.00"]).ok).toBe(true);
+  });
+
+  it("本轮没调用报价工具、回复里也没有价格 → 放行", () => {
+    expect(lintOutboundPrices("您好,请问需要什么产品?", []).ok).toBe(true);
+  });
+
+  it("数量、规格、日期等非价格数字不误伤", () => {
+    const text = "这款是 350ml 的,现货 48 小时内发出,起订量 10 件,7–10 个工作日。";
+    expect(lintOutboundPrices(text, []).ok).toBe(true);
+  });
+
+  it("百分比不误伤", () => {
+    expect(lintOutboundPrices("加急需要加收 20% 的费用。", []).ok).toBe(true);
+  });
+
+  it("产品编码里的数字不误伤", () => {
+    expect(lintOutboundPrices("推荐 MUG-350 和 BTL-500 两款。", []).ok).toBe(true);
+  });
+});
+
+describe("lintOutboundPrices — 拦截可疑价格", () => {
+  it("说出工具没给过的带币种价格 → 拦截", () => {
+    const result = lintOutboundPrices("给您按 6.00 元一个吧", ["10.00"]);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.suspicious).toContain("6.00");
+  });
+
+  it("本轮完全没调报价工具却说出价格 → 拦截", () => {
+    const result = lintOutboundPrices("这款 12.50 元一个", []);
+    expect(result.ok).toBe(false);
+  });
+
+  it("多个可疑数字全部列出,便于排查", () => {
+    const result = lintOutboundPrices("单价 6.00 元,总价 600.00 元", ["10.00"]);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.suspicious).toEqual(expect.arrayContaining(["6.00", "600.00"]));
+  });
+
+  it("部分匹配时仍拦截(只要有一个对不上)", () => {
+    const result = lintOutboundPrices("单价 10.00 元,总价 900.00 元", ["10.00", "1000.00"]);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.suspicious).toContain("900.00");
+  });
+});
+
+describe("lintOutboundPrices — 边界情况", () => {
+  it("空文本放行", () => {
+    expect(lintOutboundPrices("", ["10.00"]).ok).toBe(true);
+  });
+
+  it("整数金额带币种也能识别", () => {
+    expect(lintOutboundPrices("单价 10 元", ["10.00"]).ok).toBe(true);
+    expect(lintOutboundPrices("单价 66 元", ["10.00"]).ok).toBe(false);
+  });
+
+  it("英文币种表述同样识别", () => {
+    expect(lintOutboundPrices("The unit price is 10.00 CNY", ["10.00"]).ok).toBe(true);
+    expect(lintOutboundPrices("The unit price is 6.00 CNY", ["10.00"]).ok).toBe(false);
+  });
+});

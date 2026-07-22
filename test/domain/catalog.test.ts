@@ -1,0 +1,172 @@
+/**
+ * T4:产品/价格规则仓储层 —— 覆盖 FR5(产品管理)与 FR4(改完即时生效)。
+ *
+ * FR4 的「即时生效」不是靠缓存失效机制,而是结构性的:工具每次调用都查库,
+ * 进程里不存在产品/价格的缓存副本。这里断言这一点。
+ */
+import { beforeEach, describe, expect, it } from "vitest";
+import { createDb, type Db } from "../../src/db/client.js";
+import {
+  getProductByCode,
+  getPriceRules,
+  listProducts,
+  quoteForProduct,
+  searchProductsByKeyword,
+  upsertProduct,
+} from "../../src/domain/products.js";
+
+let db: Db;
+
+beforeEach(() => {
+  db = createDb(":memory:");
+});
+
+const sampleProduct = {
+  code: "SKU-001",
+  name: "陶瓷马克杯",
+  description: "白色亚光釉,可定制 logo",
+  spec: "350ml / 高 9.5cm",
+  imageUrl: "https://example.com/mug.jpg",
+  priceRules: [
+    { minQty: 1, maxQty: 99, unitPriceMinor: 1200, currency: "CNY", moq: 10 },
+    { minQty: 100, maxQty: null, unitPriceMinor: 900, currency: "CNY", moq: 10 },
+  ],
+};
+
+describe("upsertProduct — 幂等写入(FR5.4)", () => {
+  it("首次写入创建产品与价格规则", () => {
+    const result = upsertProduct(db, sampleProduct);
+    expect(result.ok).toBe(true);
+
+    const product = getProductByCode(db, "SKU-001");
+    expect(product).toMatchObject({ code: "SKU-001", name: "陶瓷马克杯" });
+    expect(getPriceRules(db, product!.id)).toHaveLength(2);
+  });
+
+  it("同一 code 重复写入是更新而非新增(幂等)", () => {
+    upsertProduct(db, sampleProduct);
+    upsertProduct(db, sampleProduct);
+    upsertProduct(db, sampleProduct);
+
+    expect(listProducts(db)).toHaveLength(1);
+    expect(getPriceRules(db, getProductByCode(db, "SKU-001")!.id)).toHaveLength(2);
+  });
+
+  it("重复写入时字段被更新为新值", () => {
+    upsertProduct(db, sampleProduct);
+    upsertProduct(db, { ...sampleProduct, name: "陶瓷马克杯(改版)" });
+
+    expect(getProductByCode(db, "SKU-001")).toMatchObject({ name: "陶瓷马克杯(改版)" });
+    expect(listProducts(db)).toHaveLength(1);
+  });
+
+  it("价格规则按产品整组替换,不残留旧档位", () => {
+    upsertProduct(db, sampleProduct);
+    upsertProduct(db, {
+      ...sampleProduct,
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 800, currency: "CNY", moq: null }],
+    });
+
+    const rules = getPriceRules(db, getProductByCode(db, "SKU-001")!.id);
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toMatchObject({ unitPriceMinor: 800 });
+  });
+
+  it("规则非法时整条产品写入被拒绝,且不留半截数据", () => {
+    const result = upsertProduct(db, {
+      ...sampleProduct,
+      priceRules: [
+        { minQty: 1, maxQty: 100, unitPriceMinor: 500, currency: "CNY", moq: null },
+        { minQty: 50, maxQty: 200, unitPriceMinor: 400, currency: "CNY", moq: null },
+      ],
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.join()).toMatch(/重叠/);
+    expect(getProductByCode(db, "SKU-001")).toBeUndefined();
+  });
+
+  it("缺少必填字段被拒绝", () => {
+    const result = upsertProduct(db, { ...sampleProduct, code: "", name: "" });
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe("quoteForProduct — 报价查库路径(FR1 / FR4)", () => {
+  it("按产品编码与数量给出规则内报价", () => {
+    upsertProduct(db, sampleProduct);
+    const r = quoteForProduct(db, "SKU-001", 150);
+    expect(r).toMatchObject({ status: "ok", unitPriceMinor: 900, totalMinor: 135000 });
+  });
+
+  it("产品不存在 → product_not_found,不猜价(AC3)", () => {
+    expect(quoteForProduct(db, "SKU-NOPE", 10)).toMatchObject({ status: "product_not_found" });
+  });
+
+  it("产品存在但无价格规则 → no_rule", () => {
+    upsertProduct(db, { ...sampleProduct, priceRules: [] });
+    expect(quoteForProduct(db, "SKU-001", 10)).toMatchObject({ status: "no_rule" });
+  });
+
+  it("后台改价后,下一次报价立刻用新价(FR4 / AC8)", () => {
+    upsertProduct(db, sampleProduct);
+    expect(quoteForProduct(db, "SKU-001", 150)).toMatchObject({ unitPriceMinor: 900 });
+
+    // 模拟运营在后台改价——没有任何缓存失效调用
+    upsertProduct(db, {
+      ...sampleProduct,
+      priceRules: [
+        { minQty: 1, maxQty: 99, unitPriceMinor: 1200, currency: "CNY", moq: 10 },
+        { minQty: 100, maxQty: null, unitPriceMinor: 777, currency: "CNY", moq: 10 },
+      ],
+    });
+
+    expect(quoteForProduct(db, "SKU-001", 150)).toMatchObject({ unitPriceMinor: 777 });
+  });
+});
+
+describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
+  beforeEach(() => {
+    upsertProduct(db, sampleProduct);
+    upsertProduct(db, {
+      code: "SKU-002",
+      name: "不锈钢保温杯",
+      description: "双层真空,24 小时保温",
+      spec: "500ml",
+      imageUrl: null,
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 3500, currency: "CNY", moq: 1 }],
+    });
+  });
+
+  it("按名称关键词命中", () => {
+    const hits = searchProductsByKeyword(db, "马克杯");
+    expect(hits.map((p) => p.code)).toEqual(["SKU-001"]);
+  });
+
+  it("按描述关键词命中", () => {
+    expect(searchProductsByKeyword(db, "保温").map((p) => p.code)).toEqual(["SKU-002"]);
+  });
+
+  it("按产品编码命中", () => {
+    expect(searchProductsByKeyword(db, "SKU-002").map((p) => p.code)).toEqual(["SKU-002"]);
+  });
+
+  it("无命中时返回空数组,不抛错", () => {
+    expect(searchProductsByKeyword(db, "完全不相干的东西")).toEqual([]);
+  });
+
+  it("检索结果条数受限,避免塞爆模型上下文", () => {
+    for (let i = 0; i < 50; i++) {
+      upsertProduct(db, {
+        code: `BULK-${i}`,
+        name: `批量测试杯 ${i}`,
+        description: "杯子",
+        spec: null,
+        imageUrl: null,
+        priceRules: [],
+      });
+    }
+    expect(searchProductsByKeyword(db, "杯").length).toBeLessThanOrEqual(10);
+  });
+});

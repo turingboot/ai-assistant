@@ -1,0 +1,4 @@
+# 把 your-domain.com 换成实际域名。Caddy 会自动申请与续期 Let's Encrypt 证书。
+your-domain.com {
+	reverse_proxy assistant:3000
+}

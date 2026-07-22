@@ -1,0 +1,308 @@
+/**
+ * T3:整链路走通(SPEC AC1 骨架 / AC9)。
+ *
+ * 从签名的 webhook POST 进,到出站文本发送出,中间经过:
+ *   验签 → 去重 → 调度(debounce/串行/限流)→ 大脑(工具+提示)→ 节奏延迟 → 发送
+ *
+ * 模型用 faux(确定性、零花费),Graph API 用假实现。这就是 AC1 在没有
+ * Meta 测试号时能自动化跑到的最深处。
+ */
+import { createHmac } from "node:crypto";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createDb, type Db } from "../../src/db/client.js";
+import { upsertProduct } from "../../src/domain/products.js";
+import { listEscalations } from "../../src/domain/escalations.js";
+import { createRuntime, type Runtime } from "../../src/runtime.js";
+import { loadConfig } from "../../src/config.js";
+import { createFauxBrainModel } from "../helpers/fauxModel.js";
+
+const SECRET = "app-secret";
+
+let db: Db;
+
+beforeEach(() => {
+  db = createDb(":memory:");
+  upsertProduct(db, {
+    code: "SKU-001",
+    name: "陶瓷马克杯",
+    description: "白色亚光釉",
+    spec: "350ml",
+    imageUrl: null,
+    priceRules: [
+      { minQty: 1, maxQty: 99, unitPriceMinor: 1200, currency: "CNY", moq: 10 },
+      { minQty: 100, maxQty: null, unitPriceMinor: 900, currency: "CNY", moq: 10 },
+    ],
+  });
+});
+
+interface Harness {
+  runtime: Runtime;
+  sent: Array<{ waId: string; text: string }>;
+  typing: string[];
+  post(body: unknown, opts?: { signature?: string }): Promise<Response>;
+}
+
+function makeHarness(scriptFor: (waId: string) => ReturnType<typeof createFauxBrainModel>): Harness {
+  const sent: Array<{ waId: string; text: string }> = [];
+  const typing: string[] = [];
+  const fauxes = new Map<string, ReturnType<typeof createFauxBrainModel>>();
+
+  const config = loadConfig({
+    WHATSAPP_VERIFY_TOKEN: "vt",
+    WHATSAPP_APP_SECRET: SECRET,
+    WHATSAPP_ACCESS_TOKEN: "token",
+    WHATSAPP_PHONE_NUMBER_ID: "pnid",
+  });
+
+  const runtime = createRuntime({
+    config,
+    db,
+    shopName: "测试商城",
+    // 每个客户一个独立 faux 模型,脚本由用例指定
+    modelFor: (waId) => {
+      let faux = fauxes.get(waId);
+      if (!faux) {
+        faux = scriptFor(waId);
+        fauxes.set(waId, faux);
+      }
+      return { model: faux.model, modelRuntime: faux.modelRuntime };
+    },
+    graph: async (payload) => {
+      if (payload.status === "read") {
+        typing.push(String(payload.message_id));
+        return { messageId: "typing" };
+      }
+      sent.push({ waId: String(payload.to), text: String(payload.text?.body ?? "") });
+      return { messageId: `wamid.out.${sent.length}` };
+    },
+    // 测试里关掉拟人延迟
+    settingsOverride: {
+      debounceMs: 10,
+      maxConcurrentTurns: 5,
+      delayMinMs: 0,
+      delayMaxMs: 0,
+      delayPerCharMs: 0,
+      delayCapMs: 0,
+    },
+  });
+
+  return {
+    runtime,
+    sent,
+    typing,
+    async post(body, opts = {}) {
+      const raw = JSON.stringify(body);
+      const signature =
+        opts.signature ?? `sha256=${createHmac("sha256", SECRET).update(raw).digest("hex")}`;
+      return runtime.app.request("/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-hub-signature-256": signature },
+        body: raw,
+      });
+    },
+  };
+}
+
+function inbound(waId: string, text: string, wamid = `wamid.${waId}.${Math.random()}`): unknown {
+  return {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "W",
+        changes: [
+          {
+            field: "messages",
+            value: {
+              messages: [
+                {
+                  from: waId,
+                  id: wamid,
+                  timestamp: String(Math.floor(Date.now() / 1000)),
+                  type: "text",
+                  text: { body: text },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
+  it("客户消息进来,规则价被算出并发回", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+        faux.text("150 个的话单价 9 元,一共 1350 元。"),
+      ]);
+      return faux;
+    });
+
+    const res = await h.post(inbound("8613800001111", "马克杯 150 个多少钱"));
+    expect(res.status).toBe(200);
+
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.waId).toBe("8613800001111");
+    expect(h.sent[0]!.text).toContain("1350");
+  });
+
+  it("回复前发出 typing(FR7.3)", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.text("您好")]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800002222", "在吗", "wamid.T1"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.typing).toContain("wamid.T1");
+  });
+
+  it("会话历史落库,供逐出后重建", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.text("您好,有什么可以帮您")]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800003333", "你好"));
+    await h.runtime.dispatcher.drain();
+
+    const rows = db
+      .prepare("SELECT wa_id, direction, text FROM messages WHERE wa_id = ? ORDER BY id")
+      .all("8613800003333") as Array<{ wa_id: string; direction: string; text: string }>;
+    expect(rows.map((r) => r.direction)).toEqual(["in", "out"]);
+    expect(rows[0]!.text).toBe("你好");
+    expect(rows[1]!.text).toContain("您好");
+  });
+});
+
+describe("整链路:去重与窗口", () => {
+  it("Meta 重投同一 wamid,客户只收到一次回复(FR7.2)", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.text("第一次"), faux.text("第二次")]);
+      return faux;
+    });
+
+    const body = inbound("8613800004444", "你好", "wamid.DUP");
+    await h.post(body);
+    await h.post(body);
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("入站后 24h 窗口开启,回复得以发出(FR7.5)", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.text("在的")]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800005555", "在吗"));
+    await h.runtime.dispatcher.drain();
+    expect(h.sent).toHaveLength(1);
+  });
+});
+
+describe("整链路:多客户并发隔离(AC9)", () => {
+  it("三个客户同时询价,各自拿到自己的报价,零串线", async () => {
+    const qtyOf: Record<string, number> = {
+      "8613800000AAA": 50,
+      "8613800000BBB": 150,
+      "8613800000CCC": 500,
+    };
+
+    const h = makeHarness((waId) => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: qtyOf[waId]! }),
+        faux.text(`${waId} 的报价已给出`),
+      ]);
+      return faux;
+    });
+
+    await Promise.all(
+      Object.keys(qtyOf).map((waId) => h.post(inbound(waId, `我要 ${qtyOf[waId]} 个`))),
+    );
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(3);
+    for (const waId of Object.keys(qtyOf)) {
+      const mine = h.sent.filter((s) => s.waId === waId);
+      expect(mine).toHaveLength(1);
+      expect(mine[0]!.text).toContain(waId);
+      for (const other of Object.keys(qtyOf).filter((o) => o !== waId)) {
+        expect(mine[0]!.text).not.toContain(other);
+      }
+    }
+  });
+});
+
+describe("整链路:出站价格护栏(第三道防线)", () => {
+  it("模型说出工具没给过的价格 → 拦截不发,并自动转人工", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      // 工具返回 9.00,模型却说 6 元——模拟被议价说动或幻觉
+      faux.setScript([
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+        faux.text("看您有诚意,给您按 6.00 元一个吧。"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800007777", "150 个能便宜点吗"));
+    await h.runtime.dispatcher.drain();
+
+    // 客户收不到这条编造价格的回复
+    expect(h.sent).toHaveLength(0);
+    // 但会留下工单供人工跟进
+    const rows = listEscalations(db, "pending");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.reason).toContain("6.00");
+  });
+
+  it("模型转述工具给的价格 → 正常放行", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+        faux.text("150 个是 9.00 元一个,总共 1350.00 元。"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800008888", "150 个多少钱"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(listEscalations(db, "pending")).toHaveLength(0);
+  });
+});
+
+describe("整链路:转人工", () => {
+  it("模型转人工后工单归属正确客户", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("escalate_to_human", { reason: "客户要求特殊折扣" }),
+        faux.text("我帮您转接同事。"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800006666", "能便宜点吗"));
+    await h.runtime.dispatcher.drain();
+
+    const rows = listEscalations(db, "pending");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ waId: "8613800006666" });
+  });
+});

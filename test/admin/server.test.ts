@@ -1,0 +1,208 @@
+/**
+ * T8:管理后台(SPEC FR5.6 / FR4 / AC8)。
+ *
+ * 最小可用:单密码登录 + 产品/价格/FAQ 增删改查 + 导入 + 转人工列表 + 设置。
+ * 核心断言是 AC8:后台改价后**不重启**,下一次报价立刻用新价。
+ */
+import { beforeEach, describe, expect, it } from "vitest";
+import { createDb, type Db } from "../../src/db/client.js";
+import { createAdminApp } from "../../src/admin/server.js";
+import { quoteForProduct, upsertProduct } from "../../src/domain/products.js";
+import { listFaqs } from "../../src/domain/faqs.js";
+import { createEscalation, listEscalations } from "../../src/domain/escalations.js";
+import { getSetting } from "../../src/domain/settings.js";
+
+const PASSWORD = "admin-pass";
+let db: Db;
+
+beforeEach(() => {
+  db = createDb(":memory:");
+});
+
+function app() {
+  return createAdminApp({ db, password: PASSWORD });
+}
+
+const auth = `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}`;
+
+function get(path: string, withAuth = true) {
+  return app().request(path, withAuth ? { headers: { authorization: auth } } : {});
+}
+
+function form(instance: ReturnType<typeof app>, path: string, fields: Record<string, string>) {
+  return instance.request(path, {
+    method: "POST",
+    headers: { authorization: auth, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields).toString(),
+  });
+}
+
+describe("鉴权(SPEC Q3:最小实现)", () => {
+  it("无凭证访问被拒", async () => {
+    expect((await get("/admin/products", false)).status).toBe(401);
+  });
+
+  it("密码错误被拒", async () => {
+    const bad = `Basic ${Buffer.from("admin:wrong").toString("base64")}`;
+    const res = await app().request("/admin/products", { headers: { authorization: bad } });
+    expect(res.status).toBe(401);
+  });
+
+  it("凭证正确可访问", async () => {
+    expect((await get("/admin/products")).status).toBe(200);
+  });
+
+  it("所有管理路由都受保护", async () => {
+    for (const path of ["/admin/products", "/admin/faqs", "/admin/escalations", "/admin/settings"]) {
+      expect((await get(path, false)).status).toBe(401);
+    }
+  });
+});
+
+describe("产品与价格规则 CRUD(FR5.6)", () => {
+  it("新增产品带阶梯价", async () => {
+    const instance = app();
+    const res = await form(instance, "/admin/products", {
+      code: "SKU-001",
+      name: "陶瓷马克杯",
+      description: "白色亚光釉",
+      spec: "350ml",
+      imageUrl: "",
+      rules: "1|99|12.00|CNY|10\n100||9.00|CNY|10",
+    });
+
+    expect(res.status).toBe(302);
+    expect(quoteForProduct(db, "SKU-001", 150)).toMatchObject({ status: "ok", unitPriceMinor: 900 });
+  });
+
+  it("列表页显示已有产品", async () => {
+    upsertProduct(db, { code: "SKU-X", name: "列表测试品", priceRules: [] });
+    const html = await (await get("/admin/products")).text();
+    expect(html).toContain("SKU-X");
+    expect(html).toContain("列表测试品");
+  });
+
+  it("规则非法时返回错误页而不是写入脏数据", async () => {
+    const instance = app();
+    const res = await form(instance, "/admin/products", {
+      code: "SKU-BAD",
+      name: "重叠品",
+      rules: "1|100|10.00|CNY|\n50|200|8.00|CNY|",
+    });
+
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/重叠/);
+    expect(quoteForProduct(db, "SKU-BAD", 10)).toMatchObject({ status: "product_not_found" });
+  });
+
+  it("删除产品", async () => {
+    upsertProduct(db, { code: "SKU-DEL", name: "待删除", priceRules: [] });
+    await form(app(), "/admin/products/delete", { code: "SKU-DEL" });
+    expect(quoteForProduct(db, "SKU-DEL", 1)).toMatchObject({ status: "product_not_found" });
+  });
+});
+
+describe("AC8:改价即时生效,无需重启", () => {
+  it("后台改价后,下一次报价立刻用新价", async () => {
+    const instance = app();
+    await form(instance, "/admin/products", {
+      code: "SKU-001",
+      name: "马克杯",
+      rules: "1||12.00|CNY|",
+    });
+    expect(quoteForProduct(db, "SKU-001", 10)).toMatchObject({ unitPriceMinor: 1200 });
+
+    // 同一个进程、同一个 app 实例,不做任何缓存失效操作
+    await form(instance, "/admin/products", {
+      code: "SKU-001",
+      name: "马克杯",
+      rules: "1||7.77|CNY|",
+    });
+    expect(quoteForProduct(db, "SKU-001", 10)).toMatchObject({ unitPriceMinor: 777 });
+  });
+});
+
+describe("FAQ 管理(FR3.1)", () => {
+  it("新增与列表", async () => {
+    await form(app(), "/admin/faqs", { question: "支持定制吗", answer: "支持,起订 100 件。" });
+    expect(listFaqs(db)).toHaveLength(1);
+    expect(await (await get("/admin/faqs")).text()).toContain("支持定制吗");
+  });
+
+  it("删除", async () => {
+    await form(app(), "/admin/faqs", { question: "问", answer: "答" });
+    const id = listFaqs(db)[0]!.id;
+    await form(app(), "/admin/faqs/delete", { id: String(id) });
+    expect(listFaqs(db)).toEqual([]);
+  });
+
+  it("问或答为空被拒", async () => {
+    const res = await form(app(), "/admin/faqs", { question: "", answer: "答" });
+    expect(res.status).toBe(400);
+    expect(listFaqs(db)).toEqual([]);
+  });
+});
+
+describe("转人工列表(FR1.4)", () => {
+  it("显示待处理工单", async () => {
+    createEscalation(db, { waId: "8613800001111", reason: "客户要求批发价" });
+    const html = await (await get("/admin/escalations")).text();
+    expect(html).toContain("8613800001111");
+    expect(html).toContain("客户要求批发价");
+  });
+
+  it("标记已处理", async () => {
+    const id = createEscalation(db, { waId: "A", reason: "x" });
+    await form(app(), "/admin/escalations/handle", { id: String(id) });
+    expect(listEscalations(db, "pending")).toEqual([]);
+    expect(listEscalations(db, "handled")).toHaveLength(1);
+  });
+});
+
+describe("设置(FR3.3 可配置)", () => {
+  it("修改回复延迟区间与兜底话术,热生效", async () => {
+    await form(app(), "/admin/settings", {
+      delayMinMs: "1000",
+      delayMaxMs: "4000",
+      fallbackScript: "我确认一下再回复您。",
+    });
+
+    expect(getSetting(db, "delayMinMs")).toBe("1000");
+    expect(getSetting(db, "delayMaxMs")).toBe("4000");
+    expect(getSetting(db, "fallbackScript")).toBe("我确认一下再回复您。");
+  });
+
+  it("非法延迟区间被拒", async () => {
+    const res = await form(app(), "/admin/settings", { delayMinMs: "-5", delayMaxMs: "1000" });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("导入页(FR5.2 / AC10)", () => {
+  it("上传 xlsx 后返回含成功/失败统计的报告页", async () => {
+    const XLSX = await import("xlsx");
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ["产品编码", "产品名称", "数量下限", "数量上限", "单价", "币种", "起订量"],
+      ["IMP-001", "导入品", 1, "", 9.9, "CNY", ""],
+      ["IMP-002", "", 1, "", 9.9, "CNY", ""],
+    ]);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, "s");
+    const buffer = XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
+
+    const body = new FormData();
+    body.append("file", new Blob([new Uint8Array(buffer)]), "p.xlsx");
+
+    const res = await app().request("/admin/import", {
+      method: "POST",
+      headers: { authorization: auth },
+      body,
+    });
+
+    const html = await res.text();
+    expect(res.status).toBe(200);
+    expect(html).toContain("1"); // 成功 1 条
+    expect(html).toMatch(/第\s*3\s*行|行\s*3/); // 失败行号
+    expect(quoteForProduct(db, "IMP-001", 5)).toMatchObject({ status: "ok" });
+  });
+});

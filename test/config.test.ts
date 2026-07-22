@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.js";
+
+const minimalEnv = {
+  WHATSAPP_VERIFY_TOKEN: "verify-me",
+};
+
+describe("loadConfig", () => {
+  it("throws a clear error when WHATSAPP_VERIFY_TOKEN is missing", () => {
+    expect(() => loadConfig({})).toThrow(/WHATSAPP_VERIFY_TOKEN/);
+  });
+
+  it("applies defaults: port 3000, model claude-opus-4-8, log level info", () => {
+    const config = loadConfig(minimalEnv);
+    expect(config.port).toBe(3000);
+    expect(config.model).toBe("claude-opus-4-8");
+    expect(config.logLevel).toBe("info");
+  });
+
+  it("parses PORT as a number and rejects non-numeric values", () => {
+    expect(loadConfig({ ...minimalEnv, PORT: "8080" }).port).toBe(8080);
+    expect(() => loadConfig({ ...minimalEnv, PORT: "not-a-port" })).toThrow(/PORT/);
+  });
+
+  it("passes through optional WhatsApp credentials when present", () => {
+    const config = loadConfig({
+      ...minimalEnv,
+      WHATSAPP_ACCESS_TOKEN: "token-1",
+      WHATSAPP_PHONE_NUMBER_ID: "12345",
+      WHATSAPP_APP_SECRET: "secret-1",
+    });
+    expect(config.whatsapp.accessToken).toBe("token-1");
+    expect(config.whatsapp.phoneNumberId).toBe("12345");
+    expect(config.whatsapp.appSecret).toBe("secret-1");
+  });
+
+  it("leaves optional credentials undefined when absent (T0: handshake only)", () => {
+    const config = loadConfig(minimalEnv);
+    expect(config.whatsapp.accessToken).toBeUndefined();
+    expect(config.whatsapp.appSecret).toBeUndefined();
+  });
+});
