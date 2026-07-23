@@ -96,7 +96,7 @@ describe("系统提示接入", () => {
     brain.dispose();
   });
 
-  it("五个业务工具全部挂上,且无内建工具", async () => {
+  it("受限业务工具全部挂上,且无内建工具", async () => {
     const faux = createFauxBrainModel();
     const brain = await brainFor("8613800005555", faux);
 
@@ -104,6 +104,8 @@ describe("系统提示接入", () => {
       "escalate_to_human",
       "get_product_details",
       "get_quote",
+      "lookup_product_facts",
+      "lookup_quality_report",
       "search_faq",
       "search_products",
     ]);

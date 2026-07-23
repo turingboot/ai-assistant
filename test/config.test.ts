@@ -39,4 +39,16 @@ describe("loadConfig", () => {
     expect(config.whatsapp.accessToken).toBeUndefined();
     expect(config.whatsapp.appSecret).toBeUndefined();
   });
+
+  it("enables semantic indexing only with a complete embedding configuration", () => {
+    const config = loadConfig({
+      ...minimalEnv,
+      EMBEDDING_API_URL: "https://embedding.example/v1/embeddings",
+      EMBEDDING_API_KEY: "key",
+      EMBEDDING_MODEL: "text-embedding-3-small",
+      EMBEDDING_DIMENSION: "1536",
+    });
+    expect(config.embedding).toMatchObject({ model: "text-embedding-3-small", dimension: 1536 });
+    expect(() => loadConfig({ ...minimalEnv, EMBEDDING_API_URL: "https://embedding.example/v1/embeddings" })).toThrow(/EMBEDDING/);
+  });
 });

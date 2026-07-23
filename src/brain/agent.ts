@@ -16,9 +16,11 @@ import {
   SettingsManager,
   type AgentSession,
   type ToolDefinition,
+  loadSkillsFromDir,
 } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
 
 export type BrainTool = ToolDefinition;
 
@@ -45,6 +47,10 @@ export async function createBrainSession(
   options: CreateBrainSessionOptions,
 ): Promise<BrainSession> {
   const { waId, model, modelRuntime, systemPrompt, tools, thinkingLevel = "off" } = options;
+  const runtimeSkills = loadSkillsFromDir({
+    dir: fileURLToPath(new URL("./skills", import.meta.url)),
+    source: "customer-runtime",
+  });
 
   const settingsManager = SettingsManager.inMemory({
     // 压缩由我们自己在 T7 按历史轮数控制,避免两套机制打架
@@ -59,7 +65,7 @@ export async function createBrainSession(
     agentDir: getAgentDir(),
     settingsManager,
     systemPromptOverride: () => systemPrompt,
-    skillsOverride: (current) => ({ skills: [], diagnostics: current.diagnostics }),
+    skillsOverride: (current) => ({ skills: runtimeSkills.skills, diagnostics: [...current.diagnostics, ...runtimeSkills.diagnostics] }),
     promptsOverride: (current) => ({ prompts: [], diagnostics: current.diagnostics }),
     agentsFilesOverride: () => ({ agentsFiles: [] }),
   });

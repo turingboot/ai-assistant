@@ -59,10 +59,16 @@ describe("资料库检索", () => {
     expect(result.hits[0]?.title).toBe("退换货政策");
   });
 
-  it("相近资料给出不同数字条件时标记为待确认差异", () => {
-    importKnowledgeDocument(db, { scope: "faq", title: "退换货政策 A", content: "非定制产品可在 7 天内申请退货。" });
-    importKnowledgeDocument(db, { scope: "faq", title: "退换货政策 B", content: "非定制产品可在 15 天内申请退货。" });
+  it("从英文 COA 文档中召回中文的质检报告查询", () => {
+    importKnowledgeDocument(db, {
+      scope: "product",
+      title: "RET-26032001 COA",
+      content: "Certificate of Analysis\nProduct Retatrutide\nPurity: 99.8%",
+    });
 
-    expect(retrieveKnowledge(db, ["非定制产品退货"], ["faq"])).toMatchObject({ status: "conflict" });
+    expect(retrieveKnowledge(db, ["质检报告"], ["product"])).toMatchObject({
+      status: "ok",
+      hits: [expect.objectContaining({ title: "RET-26032001 COA" })],
+    });
   });
 });

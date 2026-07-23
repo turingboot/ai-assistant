@@ -17,6 +17,10 @@ import {
 } from "../../domain/products.js";
 import { searchFaqs } from "../../domain/faqs.js";
 import { retrieveKnowledge } from "../../domain/knowledge.js";
+import { answerableDocumentIds, listDocumentFacts } from "../../domain/documentFacts.js";
+import { findConfirmedDocumentLinks } from "../../domain/documentLinks.js";
+import type { EmbeddingProvider } from "../../domain/embeddings.js";
+import type { SemanticIndex } from "../../domain/semanticIndex.js";
 import { createEscalation } from "../../domain/escalations.js";
 import type { BrainTool } from "../agent.js";
 
@@ -24,6 +28,10 @@ export interface CustomerToolContext {
   db: Db;
   /** 服务端注入,模型不可见、不可改 */
   waId: string;
+  semanticSearch?: {
+    index: SemanticIndex;
+    provider: EmbeddingProvider;
+  };
 }
 
 const text = (body: string) => ({
@@ -36,71 +44,62 @@ function describeTier(minQty: number, maxQty: number | null): string {
 }
 
 export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
-  const { db, waId } = ctx;
+  const { db, waId, semanticSearch } = ctx;
 
-  const searchProducts: BrainTool = {
-    name: "search_products",
-    label: "检索产品",
+  const searchAndQuote: BrainTool = {
+    name: "search_and_quote",
+    label: "搜索产品并报价",
     description:
-      "根据客户描述的关键词在产品库中查找产品,返回产品编码与名称。要报价或看详情时,先用本工具拿到产品编码。",
+      "按关键词搜索产品，如果客户给了数量就直接返回报价。一次调用完成搜产品和报价两步。" +
+      "客户问价格/询价时，优先使用本工具而不是分别调用其他工具。",
     parameters: Type.Object({
-      query: Type.String({ description: "客户描述的产品关键词,如「马克杯」「保温杯」" }),
+      query: Type.String({ description: "产品关键词，例如产品名称、编码或型号" }),
+      quantity: Type.Optional(Type.Number({ description: "客户想要的数量（可选）。如果已知数量请传入；如果客户没给数量则不传" })),
     }),
-    execute: async (_id: string, params: { query: string }) => {
+    execute: async (_id: string, params: { query: string; quantity?: number }) => {
       const hits = searchProductsByKeyword(db, params.query);
       if (hits.length === 0) {
         return text(`没有找到与「${params.query}」匹配的产品。`);
       }
-      const lines = hits.map((p) => `- ${p.code} ${p.name}${p.spec ? `(${p.spec})` : ""}`);
-      return text(`找到 ${hits.length} 个产品:\n${lines.join("\n")}`);
-    },
-  };
-
-  const getQuote: BrainTool = {
-    name: "get_quote",
-    label: "查询报价",
-    description:
-      "按产品编码与采购数量查询报价。这是获取价格的唯一途径——你绝不能自行计算、估算或协商价格。" +
-      "本工具未返回价格时,必须如实告知客户无法报价。",
-    parameters: Type.Object({
-      product_code: Type.String({ description: "产品编码,来自 search_products 的结果" }),
-      quantity: Type.Number({ description: "客户的采购数量" }),
-    }),
-    execute: async (_id: string, params: { product_code: string; quantity: number }) => {
-      const result = quoteForProduct(db, params.product_code, params.quantity);
-      switch (result.status) {
-        case "ok": {
-          const lines = [
-            `产品编码:${params.product_code}`,
-            `数量:${result.qty} 件(档位 ${describeTier(result.tier.minQty, result.tier.maxQty)})`,
-            `单价:${formatMinor(result.unitPriceMinor)} ${result.currency}`,
-            `总价:${formatMinor(result.totalMinor)} ${result.currency}`,
-          ];
-          if (result.moq !== null) lines.push(`起订量:${result.moq} 件`);
-          return text(lines.join("\n"));
+      // If quantity is given, try to quote the best-matching product
+      if (params.quantity && params.quantity > 0) {
+        const code = hits[0]!.code;
+        const result = quoteForProduct(db, code, params.quantity);
+        switch (result.status) {
+          case "ok": {
+            const lines = [
+              `产品:${hits[0]!.name} (${code})`,
+              `数量:${result.qty} 件`,
+              `单价:${formatMinor(result.unitPriceMinor)} ${result.currency}`,
+              `总价:${formatMinor(result.totalMinor)} ${result.currency}`,
+            ];
+            if (result.moq !== null) lines.push(`起订量:${result.moq} 件`);
+            return text(lines.join("\n"));
+          }
+          case "product_not_found":
+            return text(`未找到编码为 ${result.code} 的产品，无法报价。`);
+          case "below_moq":
+            return text(`该产品起订量为 ${result.moq} 件，当前数量低于起订量，请询问客户是否愿意调整数量。`);
+          case "no_rule":
+            return text(`价格规则未覆盖 ${result.qty} 件这一数量，无法报价。`);
+          case "invalid_qty":
+            return text(`数量不合法，请向客户确认具体件数。`);
         }
-        case "product_not_found":
-          return text(`未找到编码为 ${result.code} 的产品,无法报价。请先用 search_products 确认产品编码。`);
-        case "below_moq":
-          return text(
-            `该产品起订量为 ${result.moq} 件,客户要的 ${result.qty} 件低于起订量,无法按此数量报价。` +
-              `请告知客户起订量,并询问是否愿意调整数量。`,
-          );
-        case "no_rule":
-          return text(
-            `价格规则未覆盖 ${result.qty} 件这一数量,无法报价。` +
-              `请如实告知客户当前无法给出该数量的价格,并使用 escalate_to_human 转人工跟进。`,
-          );
-        case "invalid_qty":
-          return text(`数量 ${result.qty} 不是有效的采购数量,无法报价。请向客户确认具体件数。`);
       }
+      // No quantity: return product list with unit prices
+      const lines = hits.map((p) => {
+        const rules = getPriceRules(db, p.id);
+        const price = rules.length > 0 ? `$${formatMinor(rules[0]!.unitPriceMinor)}/件` : "价格未配置";
+        return `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""} — ${price}`;
+      });
+      return text(`找到 ${hits.length} 个产品，请告诉我要哪个、要多少件：\n${lines.join("\n")}`);
     },
   };
 
   const getProductDetails: BrainTool = {
     name: "get_product_details",
     label: "产品详情",
-    description: "按产品编码返回该产品的完整资料:名称、描述、规格、图片链接与全部价格档位。",
+    description: "按产品编码返回该产品的产品资料:名称、描述、规格与图片链接。涉及价格、数量档位或总价时，必须改用 get_quote。",
     parameters: Type.Object({
       product_code: Type.String({ description: "产品编码" }),
     }),
@@ -109,7 +108,6 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       if (!product) {
         return text(`未找到编码为 ${params.product_code} 的产品。`);
       }
-      const rules = getPriceRules(db, product.id);
       const lines = [
         `编码:${product.code}`,
         `名称:${product.name}`,
@@ -118,28 +116,64 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         product.imageUrl ? `图片:${product.imageUrl}` : null,
       ].filter((l): l is string => l !== null);
 
-      if (rules.length === 0) {
-        lines.push("价格:暂无价格规则,无法报价。");
-      } else {
-        lines.push("价格档位:");
-        for (const r of rules) {
-          lines.push(
-            `- ${describeTier(r.minQty, r.maxQty)}:${formatMinor(r.unitPriceMinor)} ${r.currency}/件`,
-          );
-        }
-        const moq = rules.find((r) => r.moq !== null)?.moq;
-        if (moq !== undefined && moq !== null) lines.push(`起订量:${moq} 件`);
-      }
       return text(lines.join("\n"));
+    },
+  };
+
+  const lookupProductFacts: BrainTool = {
+    name: "lookup_product_facts",
+    label: "查询已确认产品资料",
+    description: "查询已经确认的产品规格和资料字段。产品编码或名称必须明确；只返回带来源证据的已确认字段。价格必须使用 get_quote。",
+    parameters: Type.Object({
+      product: Type.String({ description: "产品编码或完整产品名称" }),
+      field: Type.Optional(Type.String({ description: "可选字段，例如 specification、product_name" })),
+    }),
+    execute: async (_id: string, params: { product: string; field?: string }) => {
+      const facts = listDocumentFacts(db, { product: params.product, factType: "product" })
+        .filter((fact) => !params.field || fact.field === params.field);
+      if (!facts.length) return text("[内部精确资料结果：未找到已确认的对应产品资料；请勿据此编造事实，应使用 search_faq 补充检索或向客户追问产品编码/规格。]");
+      return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
+    },
+  };
+
+  const lookupQualityReport: BrainTool = {
+    name: "lookup_quality_report",
+    label: "查询已确认检测报告",
+    description: "按产品和可选批号查询已确认 COA/检测报告字段，例如 CAS、批号、纯度、生产日期。没有精确结果时不得用其他产品或批次的报告代替。",
+    parameters: Type.Object({
+      product: Type.String({ description: "产品编码或完整产品名称" }),
+      batch_no: Type.Optional(Type.String({ description: "客户提供的批号；有批号时必须传入" })),
+      field: Type.Optional(Type.String({ description: "可选字段，例如 cas_number、purity" })),
+    }),
+    execute: async (_id: string, params: { product: string; batch_no?: string; field?: string }) => {
+      const facts = listDocumentFacts(db, { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}), factType: "quality_report" })
+        .filter((fact) => !params.field || fact.field === params.field);
+      if (!facts.length) return text("[内部精确检测结果：未找到已确认的对应产品/批次报告。不得用相近产品资料代替；请向客户确认产品或批号，必要时转人工。]");
+      return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n批号:${fact.batchNo ?? "未记录"}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
+    },
+  };
+
+  const lookupQualityReportLink: BrainTool = {
+    name: "lookup_quality_report_link",
+    label: "查询已确认检测报告链接",
+    description: "仅返回管理员确认、且明确关联到该产品的外部检测报告链接。链接本身不是纯度、合格或检测数值的证据，不能据此作出质量结论。",
+    parameters: Type.Object({
+      product: Type.String({ description: "明确的产品编码或完整产品名称" }),
+    }),
+    execute: async (_id: string, params: { product: string }) => {
+      const links = findConfirmedDocumentLinks(db, params.product);
+      if (!links.length) return text("[内部检测报告链接结果：未找到该产品已确认的报告链接。不得用相似产品链接替代，也不得声称产品没有问题或检测合格。]");
+      return text(links.map((link) => `产品:${link.productName ?? link.productCode ?? params.product}\n规格:${link.specification ?? "未记录"}\n检测报告链接:${link.url}\n说明: 此链接仅表示已确认的外部报告入口，不包含可直接转述的检测数值。`).join("\n\n"));
     },
   };
 
   const searchFaq: BrainTool = {
     name: "search_faq",
-    label: "查询常见问题",
+    label: "查询常见问题与产品资料",
     description:
-      "在常见问题库中查找标准答案。命中时必须以库内答案为准转述,不得自行编造业务事实。" +
-      "常见问题库以中文维护,所以客户用外语或口语提问时,请同时给出 query_zh:" +
+      "在知识库中查找常见问题答案、产品介绍、规格参数、质检报告等资料。**所有业务咨询的第一步都应该调用本工具**。" +
+      "包括:产品有什么规格、产品介绍、使用方法、成分、质检报告、售后政策、运费、发货时间等。命中时必须以库内答案为准转述,不得自行编造。" +
+      "知识库以中文维护,所以客户用外语或口语提问时,请同时给出 query_zh:" +
       "把客户问题归纳成简短的中文关键词(如「运费」「退换货」「最小起订量」),这能显著提高命中率。",
     parameters: Type.Object({
       query: Type.String({ description: "客户的原话" }),
@@ -150,7 +184,22 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     execute: async (_id: string, params: { query: string; query_zh?: string }) => {
       const terms = [params.query, params.query_zh].filter((t): t is string => Boolean(t));
       const hits = searchFaqs(db, ...terms);
-      const documents = retrieveKnowledge(db, terms, ["faq", "product"]);
+      let documents;
+      if (semanticSearch) {
+        try {
+          const queryEmbeddings = await semanticSearch.provider.embed(terms);
+          documents = retrieveKnowledge(db, terms, ["faq", "product"], semanticSearch.index, queryEmbeddings);
+        } catch {
+          documents = retrieveKnowledge(db, terms, ["faq", "product"]);
+        }
+      } else {
+        documents = retrieveKnowledge(db, terms, ["faq", "product"]);
+      }
+      const answerable = answerableDocumentIds(db, documents.hits.map((document) => document.documentId));
+      documents = { ...documents, hits: documents.hits.filter((document) => answerable.has(document.documentId)) };
+      if (documents.hits.length === 0 && documents.status === "ok") {
+        documents = { status: "empty", hits: [] };
+      }
       if (hits.length > 0) {
         return text(hits.map((f) => `问:${f.question}\n答:${f.answer}`).join("\n\n"));
       }
@@ -176,10 +225,14 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       }
       // Standard FAQs outrank supporting documents. Pricing in a document is
       // reference material only: get_quote remains the sole price source.
+      // Warn the model that prices in documents are reference-only.
+      const priceWarning = documents.hits.some((d) => /\$\s*\d+(?:\.\d+)?/u.test(d.content))
+        ? "\n[注意:以上资料中的价格仅作参考，实际报价必须使用 get_quote 工具，不得直接引用文档中的价格。]"
+        : "";
       const blocks = [
         ...documents.hits.map((d) => `资料来源:${d.title} [文档${d.documentId}]\n${d.content}`),
       ];
-      return text(blocks.join("\n\n"));
+      return text(blocks.join("\n\n") + priceWarning);
     },
   };
 
@@ -198,5 +251,5 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     },
   };
 
-  return [searchProducts, getQuote, getProductDetails, searchFaq, escalateToHuman];
+  return [searchAndQuote, getProductDetails, lookupProductFacts, lookupQualityReport, lookupQualityReportLink, searchFaq, escalateToHuman];
 }

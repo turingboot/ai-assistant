@@ -31,6 +31,17 @@ import {
 import { createEscalation } from "./domain/escalations.js";
 import { findDirectFaqMatch } from "./domain/faqs.js";
 import { getSetting, getSettingNumber } from "./domain/settings.js";
+import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
+import { SqliteVecSemanticIndex, type SemanticIndex } from "./domain/semanticIndex.js";
+import { backfillDocumentAnalyses } from "./domain/documentFacts.js";
+import {
+  indexActiveKnowledgeDocuments,
+  indexKnowledgeDocument,
+  enqueueDocumentIndex,
+  listIndexQueue,
+  clearIndexQueueEntry,
+  startIndexScheduler,
+} from "./domain/knowledge.js";
 
 export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
   debounceMs: 2500,
@@ -66,6 +77,11 @@ export interface Runtime {
   dispatcher: Dispatcher;
 }
 
+interface RuntimeSemanticSearch {
+  index: SemanticIndex;
+  provider: EmbeddingProvider;
+}
+
 export function createRuntime(options: RuntimeOptions): Runtime {
   const {
     config,
@@ -79,6 +95,20 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     modelLabel,
   } = options;
   const log = createLogger(config.logLevel);
+  const backfilledDocuments = backfillDocumentAnalyses(db);
+  if (backfilledDocuments > 0) log.info({ documents: backfilledDocuments }, "backfilled document analysis");
+  const semanticSearch: RuntimeSemanticSearch | undefined = config.embedding
+    ? {
+      index: new SqliteVecSemanticIndex(db, config.embedding.dimension, config.embedding.model),
+      provider: new OpenAiCompatibleEmbeddingProvider(config.embedding),
+    }
+    : undefined;
+  if (semanticSearch) {
+    void indexActiveKnowledgeDocuments(db, semanticSearch.provider, semanticSearch.index)
+      .catch((error: unknown) => log.warn({ err: error }, "semantic knowledge reindex deferred"));
+    startIndexScheduler(db, semanticSearch.provider, semanticSearch.index, 30_000,
+      (msg) => log.info({}, msg));
+  }
 
   const settings: DispatcherSettings = { ...DEFAULT_DISPATCH_SETTINGS, ...settingsOverride };
 
@@ -118,7 +148,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
         model,
         modelRuntime,
         systemPrompt: currentSystemPrompt(),
-        tools: createCustomerTools({ db, waId }),
+        tools: createCustomerTools({ db, waId, ...(semanticSearch ? { semanticSearch } : {}) }),
       });
       return {
         async prompt(text: string): Promise<string> {
@@ -126,7 +156,16 @@ export function createRuntime(options: RuntimeOptions): Runtime {
           // FAQ answers are operational data, not model knowledge. Resolve a
           // clear match before the LLM can answer from stale assumptions.
           const faq = findDirectFaqMatch(db, text);
-          if (faq) return faq.answer;
+          if (faq) {
+            const lint = lintOutboundPrices(faq.answer, []);
+            if (lint.ok) return faq.answer;
+            createEscalation(db, {
+              waId,
+              reason: `系统拦截: FAQ 含未配置报价 ${lint.suspicious.join("、")}`,
+              snapshot: faq.answer,
+            });
+            return currentFallbackScript();
+          }
 
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
@@ -148,7 +187,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
           // 第三道价格防线:回复里的金额必须是本轮 get_quote 给过的。
           // 前两道(价格只从工具出、工具白名单)是结构性的;这道是运行时兜底。
-          const quoted = extractQuotedAmounts(toolOutputsSince(messages, before));
+          const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
           const lint = lintOutboundPrices(reply, quoted);
           if (!lint.ok) {
             log.error(
@@ -207,8 +246,19 @@ export function createRuntime(options: RuntimeOptions): Runtime {
           refreshRuntimeSettings();
           dispatcher.resetSessions();
         },
+        ...(semanticSearch ? {
+          knowledgeIndex: {
+            semanticIndex: semanticSearch.index,
+            indexDocument: (documentId: number) => indexKnowledgeDocument(db, documentId, semanticSearch.provider, semanticSearch.index),
+            queue: {
+              list: () => listIndexQueue(db),
+              enqueue: (documentId: number, error?: string) => enqueueDocumentIndex(db, documentId, error),
+              clear: (documentId: number) => clearIndexQueueEntry(db, documentId),
+            },
+          },
+        } : {}),
         // 调试对话:与真实客户走同一套提示与工具,只是绕开通道与延迟
-        chat: createDebugChat({ db, shopName, systemPrompt: currentSystemPrompt(), modelFor }),
+        chat: createDebugChat({ db, shopName, systemPrompt: currentSystemPrompt(), modelFor, ...(semanticSearch ? { semanticSearch } : {}) }),
       }),
     );
   }
@@ -225,6 +275,7 @@ function createDebugChat(deps: {
   shopName: string;
   systemPrompt: string;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
+  semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
   const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
 
@@ -238,7 +289,7 @@ function createDebugChat(deps: {
       model,
       modelRuntime,
       systemPrompt: deps.systemPrompt,
-      tools: createCustomerTools({ db: deps.db, waId: sessionId }),
+      tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
     });
     sessions.set(sessionId, brain);
     return brain;
@@ -273,12 +324,14 @@ function createDebugChat(deps: {
   };
 }
 
-/** 取本轮新增的工具输出文本,用于校验回复里的金额 */
-function toolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
+/** Tools whose output may contain authorized amounts. */
+const QUOTE_TOOLS = new Set(["get_quote", "search_and_quote"]);
+
+function quoteToolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
   const outputs: string[] = [];
   for (const raw of messages.slice(fromIndex)) {
-    const message = raw as { role?: string; content?: unknown };
-    if (message?.role !== "toolResult" && message?.role !== "user") continue;
+    const message = raw as { role?: string; toolName?: string; content?: unknown };
+    if (message?.role !== "toolResult" || !message.toolName || !QUOTE_TOOLS.has(message.toolName)) continue;
     const content = message.content;
     if (typeof content === "string") {
       outputs.push(content);

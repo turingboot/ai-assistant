@@ -27,6 +27,24 @@ export interface ProductInput {
   priceRules: PriceRule[];
 }
 
+export interface PricePublishContext {
+  source?: "manual" | "document_review";
+  sourceDocument?: string;
+  reason?: string;
+  effectiveAt?: number;
+}
+
+export interface PriceRuleVersion extends PriceRule {
+  id: number;
+  status: "active" | "superseded" | "disabled";
+  source: "manual" | "document_review";
+  sourceDocument: string | null;
+  reason: string | null;
+  effectiveAt: number;
+  supersededAt: number | null;
+  createdAt: number;
+}
+
 export type UpsertResult = { ok: true; productId: number } | { ok: false; errors: string[] };
 
 /** 报价结果多一种「产品不存在」——同样不允许猜价 */
@@ -49,6 +67,17 @@ interface PriceRuleRow {
   moq: number | null;
 }
 
+interface PriceRuleVersionRow extends PriceRuleRow {
+  id: number;
+  status: PriceRuleVersion["status"];
+  source: PriceRuleVersion["source"];
+  source_document: string | null;
+  reason: string | null;
+  effective_at: number;
+  superseded_at: number | null;
+  created_at: number;
+}
+
 function toProduct(row: ProductRow): Product {
   return {
     id: row.id,
@@ -60,7 +89,31 @@ function toProduct(row: ProductRow): Product {
   };
 }
 
-export function upsertProduct(db: Db, input: ProductInput): UpsertResult {
+function tierKey(rule: PriceRule): string {
+  return [rule.minQty, rule.maxQty ?? "", rule.currency, rule.moq ?? ""].join("|");
+}
+
+function toPriceRule(row: PriceRuleRow): PriceRule {
+  return {
+    minQty: row.min_qty,
+    maxQty: row.max_qty,
+    unitPriceMinor: row.unit_price_minor,
+    currency: row.currency,
+    moq: row.moq,
+  };
+}
+
+function samePrice(left: PriceRule, right: PriceRule): boolean {
+  return tierKey(left) === tierKey(right) && left.unitPriceMinor === right.unitPriceMinor;
+}
+
+function overlapsTier(left: PriceRule, right: PriceRule): boolean {
+  const leftMax = left.maxQty ?? Number.POSITIVE_INFINITY;
+  const rightMax = right.maxQty ?? Number.POSITIVE_INFINITY;
+  return left.minQty <= rightMax && right.minQty <= leftMax;
+}
+
+export function upsertProduct(db: Db, input: ProductInput, publish: PricePublishContext = {}): UpsertResult {
   const errors: string[] = [];
   if (!input.code?.trim()) errors.push("产品编码不能为空");
   if (!input.name?.trim()) errors.push("产品名称不能为空");
@@ -70,6 +123,12 @@ export function upsertProduct(db: Db, input: ProductInput): UpsertResult {
   }
 
   const now = Date.now();
+  const context = {
+    source: publish.source ?? "manual" as const,
+    sourceDocument: publish.sourceDocument ?? null,
+    reason: publish.reason ?? null,
+    effectiveAt: publish.effectiveAt ?? now,
+  };
   // 事务保证「产品 + 规则」整组原子写入:校验失败或中途出错都不留半截数据
   const run = db.transaction((): number => {
     db.prepare(
@@ -104,6 +163,26 @@ export function upsertProduct(db: Db, input: ProductInput): UpsertResult {
     for (const rule of input.priceRules) {
       insertRule.run(productId, rule.minQty, rule.maxQty, rule.unitPriceMinor, rule.currency, rule.moq);
     }
+    const activeVersions = db.prepare(`SELECT id, min_qty, max_qty, unit_price_minor, currency, moq,
+      status, source, source_document, reason, effective_at, superseded_at, created_at
+      FROM price_rule_versions WHERE product_id = ? AND status = 'active'`).all(productId) as PriceRuleVersionRow[];
+    for (const version of activeVersions) {
+      const activeRule = toPriceRule(version);
+      const replacement = input.priceRules.find((rule) => tierKey(rule) === tierKey(activeRule));
+      if (!replacement || !samePrice(replacement, activeRule)) {
+        db.prepare("UPDATE price_rule_versions SET status = 'superseded', superseded_at = ? WHERE id = ?").run(now, version.id);
+      }
+    }
+    const insertVersion = db.prepare(`INSERT INTO price_rule_versions
+      (product_id, min_qty, max_qty, unit_price_minor, currency, moq, status, source, source_document, reason, effective_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`);
+    for (const rule of input.priceRules) {
+      const exists = activeVersions.some((version) => samePrice(toPriceRule(version), rule));
+      if (!exists) {
+        insertVersion.run(productId, rule.minQty, rule.maxQty, rule.unitPriceMinor, rule.currency, rule.moq,
+          context.source, context.sourceDocument, context.reason, context.effectiveAt, now);
+      }
+    }
     return productId;
   });
 
@@ -131,13 +210,40 @@ export function getPriceRules(db: Db, productId: number): PriceRule[] {
        FROM price_rules WHERE product_id = ? ORDER BY min_qty`,
     )
     .all(productId) as PriceRuleRow[];
-  return rows.map((r) => ({
-    minQty: r.min_qty,
-    maxQty: r.max_qty,
-    unitPriceMinor: r.unit_price_minor,
-    currency: r.currency,
-    moq: r.moq,
+  return rows.map(toPriceRule);
+}
+
+export function listPriceRuleVersions(db: Db, productId: number): PriceRuleVersion[] {
+  const rows = db.prepare(`SELECT id, min_qty, max_qty, unit_price_minor, currency, moq,
+    status, source, source_document, reason, effective_at, superseded_at, created_at
+    FROM price_rule_versions WHERE product_id = ? ORDER BY created_at DESC, id DESC`).all(productId) as PriceRuleVersionRow[];
+  return rows.map((row) => ({
+    id: row.id,
+    ...toPriceRule(row),
+    status: row.status,
+    source: row.source,
+    sourceDocument: row.source_document,
+    reason: row.reason,
+    effectiveAt: row.effective_at,
+    supersededAt: row.superseded_at,
+    createdAt: row.created_at,
   }));
+}
+
+/** Publish only reviewed tiers, preserving all unrelated current tiers. */
+export function publishReviewedPriceRules(
+  db: Db,
+  product: Product,
+  reviewedRules: PriceRule[],
+  context: PricePublishContext,
+): UpsertResult {
+  const current = getPriceRules(db, product.id);
+  const replacements = new Map(reviewedRules.map((rule) => [tierKey(rule), rule]));
+  const merged = [
+    ...current.filter((rule) => !replacements.has(tierKey(rule)) && !reviewedRules.some((reviewed) => overlapsTier(rule, reviewed))),
+    ...reviewedRules,
+  ].sort((left, right) => left.minQty - right.minQty);
+  return upsertProduct(db, { ...product, priceRules: merged }, context);
 }
 
 /** 报价入口:查库 → 交给确定性引擎。价格数字只可能来自这条路径。 */

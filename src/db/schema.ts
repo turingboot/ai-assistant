@@ -29,6 +29,27 @@ CREATE TABLE IF NOT EXISTS price_rules (
 );
 CREATE INDEX IF NOT EXISTS idx_price_rules_product ON price_rules(product_id);
 
+-- Immutable audit trail for every published price. price_rules remains the
+-- compact, current-only projection used by the deterministic quote engine.
+CREATE TABLE IF NOT EXISTS price_rule_versions (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id       INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  min_qty          INTEGER NOT NULL,
+  max_qty          INTEGER,
+  unit_price_minor INTEGER NOT NULL,
+  currency         TEXT NOT NULL,
+  moq              INTEGER,
+  status           TEXT NOT NULL CHECK (status IN ('active', 'superseded', 'disabled')),
+  source           TEXT NOT NULL CHECK (source IN ('manual', 'document_review')),
+  source_document  TEXT,
+  reason           TEXT,
+  effective_at     INTEGER NOT NULL,
+  superseded_at    INTEGER,
+  created_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_price_rule_versions_current
+  ON price_rule_versions(product_id, status, effective_at);
+
 CREATE TABLE IF NOT EXISTS faqs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   question   TEXT NOT NULL,
@@ -112,6 +133,67 @@ CREATE TABLE IF NOT EXISTS knowledge_chunk_terms (
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_chunk_terms_term ON knowledge_chunk_terms(term);
 
+-- Product codes and models are high-confidence retrieval signals. They boost
+-- matching but never become a hard filter, so descriptive customer questions
+-- can still use lexical and semantic recall.
+CREATE TABLE IF NOT EXISTS knowledge_chunk_tags (
+  chunk_id  INTEGER NOT NULL REFERENCES knowledge_chunks(id) ON DELETE CASCADE,
+  tag_type  TEXT NOT NULL CHECK (tag_type IN ('sku', 'model')),
+  tag_value TEXT NOT NULL,
+  PRIMARY KEY (chunk_id, tag_type, tag_value)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunk_tags_value ON knowledge_chunk_tags(tag_type, tag_value);
+
+-- Parsed facts remain independently reviewable and always retain their
+-- document evidence. They are the source for exact product/quality answers.
+CREATE TABLE IF NOT EXISTS knowledge_document_analysis (
+  document_id       INTEGER PRIMARY KEY REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+  document_type     TEXT NOT NULL CHECK (document_type IN ('catalog', 'coa', 'hplc', 'general')),
+  extraction_status TEXT NOT NULL CHECK (extraction_status IN ('ready', 'needs_review', 'failed')),
+  source_filename   TEXT,
+  summary           TEXT NOT NULL DEFAULT '',
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_document_facts (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id   INTEGER NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+  fact_type     TEXT NOT NULL CHECK (fact_type IN ('product', 'quality_report', 'quality_result', 'document_note')),
+  product_code  TEXT,
+  product_name  TEXT,
+  batch_no      TEXT,
+  field         TEXT NOT NULL,
+  value         TEXT NOT NULL,
+  evidence      TEXT NOT NULL,
+  page_number   INTEGER,
+  confidence    REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+  status        TEXT NOT NULL CHECK (status IN ('confirmed', 'needs_review', 'disabled')),
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_document_facts_lookup
+  ON knowledge_document_facts(product_code, product_name, batch_no, fact_type, status);
+
+-- External report links are stored separately from extracted text. A URL is
+-- never inferred from visible label text; it must be an actual PDF annotation.
+CREATE TABLE IF NOT EXISTS knowledge_document_links (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id   INTEGER NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+  page_number   INTEGER NOT NULL,
+  label         TEXT,
+  url           TEXT NOT NULL,
+  product_code  TEXT,
+  product_name  TEXT,
+  specification TEXT,
+  status        TEXT NOT NULL DEFAULT 'needs_review' CHECK (status IN ('confirmed', 'needs_review', 'disabled')),
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  UNIQUE(document_id, page_number, url)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_document_links_lookup
+  ON knowledge_document_links(document_id, product_code, product_name, specification, status);
+
 -- Prices extracted from documents are staged until an operator confirms the
 -- complete product tier set. They are not visible to the quote engine.
 CREATE TABLE IF NOT EXISTS price_review_batches (
@@ -136,4 +218,19 @@ CREATE TABLE IF NOT EXISTS price_review_candidates (
   reason           TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_price_review_candidates_batch ON price_review_candidates(batch_id);
+
+-- Background queue for retrying failed vector indexing.
+-- A document stays searchable via deterministic lexical recall even while pending.
+-- Retry doubles from 30s to 4h max (backoff applied inside the scheduler, not here).
+CREATE TABLE IF NOT EXISTS knowledge_index_queue (
+  document_id   INTEGER NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+  retry_count   INTEGER NOT NULL DEFAULT 0,
+  max_retries   INTEGER NOT NULL DEFAULT 10,
+  last_error    TEXT,
+  next_retry_at INTEGER NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'indexing', 'done', 'failed')),
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (document_id)
+);
 `;

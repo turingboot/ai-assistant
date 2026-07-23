@@ -1,0 +1,248 @@
+import type { Db } from "../db/client.js";
+
+export type DocumentType = "catalog" | "coa" | "hplc" | "general";
+export type ExtractionStatus = "ready" | "needs_review" | "failed";
+
+export interface ParsedDocumentFact {
+  factType: "product" | "quality_report" | "quality_result" | "document_note";
+  productCode?: string;
+  productName?: string;
+  batchNo?: string;
+  field: string;
+  value: string;
+  evidence: string;
+  pageNumber?: number | undefined;
+  confidence: number;
+  status: "confirmed" | "needs_review";
+}
+
+function pageNumberAt(text: string, offset: number): number | undefined {
+  const prefix = text.slice(0, offset);
+  const markers = [...prefix.matchAll(/--\s*(\d+)\s+of\s+\d+\s*--/giu)];
+  const last = markers.at(-1)?.[1];
+  return last ? Number(last) : undefined;
+}
+
+export interface DocumentAnalysis {
+  documentType: DocumentType;
+  extractionStatus: ExtractionStatus;
+  summary: string;
+  facts: ParsedDocumentFact[];
+}
+
+export interface DocumentFact extends Omit<ParsedDocumentFact, "pageNumber"> {
+  id: number;
+  documentId: number;
+  pageNumber: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StoredDocumentAnalysis {
+  documentId: number;
+  documentType: DocumentType;
+  extractionStatus: ExtractionStatus;
+  sourceFilename: string | null;
+  summary: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+function capturedFact(
+  text: string,
+  pattern: RegExp,
+  field: string,
+  context: Omit<ParsedDocumentFact, "field" | "value" | "evidence">,
+): ParsedDocumentFact | undefined {
+  const match = pattern.exec(text);
+  const value = match?.[1]?.replace(/\s+/gu, " ").trim();
+  if (!match || !value) return undefined;
+  return { ...context, field, value, evidence: match[0].trim(), ...(match.index === undefined ? {} : { pageNumber: pageNumberAt(text, match.index) }) };
+}
+
+function detectDocumentType(title: string, content: string): DocumentType {
+  const source = `${title}\n${content}`.toLowerCase();
+  if (/certificate\s+of\s+analysis|\bcoa\b/u.test(source)) return "coa";
+  if (/\bhplc\b|chromatogram|chromatography/u.test(source)) return "hplc";
+  if (/catalog|price\/?\$|price\/?usd|specifications/u.test(source)) return "catalog";
+  return "general";
+}
+
+function firstProduct(content: string): { name?: string; code?: string } {
+  const name = /Product\s+([A-Za-z][A-Za-z0-9() +\-/]{2,80}?)(?=\s+(?:CAS|Product\s+No|Molecular|Batch)|$)/iu.exec(content)?.[1]?.trim();
+  const code = /Product\s+No\.?\s*[:：]?\s*([A-Za-z0-9_-]{2,64})/iu.exec(content)?.[1]?.trim();
+  return { ...(name ? { name } : {}), ...(code ? { code } : {}) };
+}
+
+function coaFacts(content: string): ParsedDocumentFact[] {
+  const product = firstProduct(content);
+  const batchNo = /Batch\s+No\.?\s*[:：]?\s*([A-Za-z0-9_-]{2,64})/iu.exec(content)?.[1]?.trim();
+  const context = {
+    factType: "quality_report" as const,
+    ...(product.code ? { productCode: product.code } : {}),
+    ...(product.name ? { productName: product.name } : {}),
+    ...(batchNo ? { batchNo } : {}),
+    confidence: 0.98,
+    status: "confirmed" as const,
+  };
+  const patterns: Array<[RegExp, string]> = [
+    [/CAS\s*(?:No\.)?\s*[:：]?\s*([0-9-]{5,})/iu, "cas_number"],
+    [/Product\s+No\.?\s*[:：]?\s*([A-Za-z0-9_-]{2,64})/iu, "product_code"],
+    [/Batch\s+No\.?\s*[:：]?\s*([A-Za-z0-9_-]{2,64})/iu, "batch_number"],
+    [/Mfg\.?\s*Date\s*[:：]?\s*(.{3,80}?)(?=\s+Retest\s+Date|[\n\r【]|$)/iu, "manufacturing_date"],
+    [/Retest\s+Date\s*[:：]?\s*([^\n\r【]{3,80})/iu, "retest_date"],
+    [/Purity\s*[:：]?\s*([><=\s\d.]+%)/iu, "purity"],
+  ];
+  const facts = patterns.map(([pattern, field]) => capturedFact(content, pattern, field, context)).filter((fact): fact is ParsedDocumentFact => Boolean(fact));
+  if (product.name) {
+    const evidence = `Product ${product.name}`;
+    facts.unshift({ ...context, field: "product_name", value: product.name, evidence, ...(content.indexOf(evidence) < 0 ? {} : { pageNumber: pageNumberAt(content, content.indexOf(evidence)) }) });
+  }
+  return facts;
+}
+
+function catalogFacts(content: string): ParsedDocumentFact[] {
+  const facts: ParsedDocumentFact[] = [];
+  const matcher = /\b([A-Z]{2,}[A-Z0-9-]*\d+)\s+([A-Za-z][A-Za-z() +\-/]{2,60}?)\s+(\d+(?:\.\d+)?mg(?:\s*\*\s*\d+\s*vials?)?)/gu;
+  for (const match of content.matchAll(matcher)) {
+    const code = match[1]!;
+    const name = match[2]!.replace(/\s+/gu, " ").trim();
+    const spec = match[3]!.replace(/\s+/gu, " ").trim();
+    facts.push({ factType: "product", productCode: code, productName: name, field: "specification", value: spec,
+      evidence: match[0]!, confidence: 0.82, status: "needs_review", ...(match.index === undefined ? {} : { pageNumber: pageNumberAt(content, match.index) }) });
+  }
+  return facts;
+}
+
+export function analyzeDocument(title: string, content: string): DocumentAnalysis {
+  const documentType = detectDocumentType(title, content);
+  if (!content.trim()) return { documentType, extractionStatus: "failed", summary: "No extractable text was found.", facts: [] };
+  if (documentType === "coa") {
+    const facts = coaFacts(content);
+    return {
+      documentType,
+      extractionStatus: facts.length >= 3 ? "ready" : "needs_review",
+      summary: facts.length >= 3 ? `Extracted ${facts.length} COA fields.` : "COA fields need review.",
+      facts,
+    };
+  }
+  if (documentType === "hplc") {
+    return {
+      documentType,
+      extractionStatus: content.length < 120 ? "needs_review" : "ready",
+      summary: content.length < 120 ? "HPLC image needs OCR or manual review." : "HPLC text extracted; verify numeric results before publishing.",
+      facts: [],
+    };
+  }
+  if (documentType === "catalog") {
+    const facts = catalogFacts(content);
+    return {
+      documentType,
+      extractionStatus: facts.length ? "needs_review" : "needs_review",
+      summary: facts.length ? `Extracted ${facts.length} product specification candidates for review.` : "Catalog table needs manual review.",
+      facts,
+    };
+  }
+  return { documentType, extractionStatus: "ready", summary: "General text is searchable.", facts: [] };
+}
+
+export function saveDocumentAnalysis(db: Db, documentId: number, sourceFilename: string | undefined, analysis: DocumentAnalysis): void {
+  const now = Date.now();
+  db.transaction(() => {
+    db.prepare(`INSERT INTO knowledge_document_analysis
+      (document_id, document_type, extraction_status, source_filename, summary, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(document_id) DO UPDATE SET document_type = excluded.document_type,
+        extraction_status = excluded.extraction_status, source_filename = excluded.source_filename,
+        summary = excluded.summary, updated_at = excluded.updated_at`)
+      .run(documentId, analysis.documentType, analysis.extractionStatus, sourceFilename ?? null, analysis.summary, now, now);
+    db.prepare("DELETE FROM knowledge_document_facts WHERE document_id = ?").run(documentId);
+    const insert = db.prepare(`INSERT INTO knowledge_document_facts
+      (document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const fact of analysis.facts) {
+      insert.run(documentId, fact.factType, fact.productCode ?? null, fact.productName ?? null, fact.batchNo ?? null,
+        fact.field, fact.value, fact.evidence, fact.pageNumber ?? null, fact.confidence, fact.status, now, now);
+    }
+  })();
+}
+
+/** Add safe metadata for documents imported before structured facts existed. */
+export function backfillDocumentAnalyses(db: Db): number {
+  const documents = db.prepare(`SELECT d.id, d.title, d.content
+    FROM knowledge_documents d LEFT JOIN knowledge_document_analysis a ON a.document_id = d.id
+    WHERE a.document_id IS NULL`).all() as Array<{ id: number; title: string; content: string }>;
+  for (const document of documents) {
+    saveDocumentAnalysis(db, document.id, undefined, analyzeDocument(document.title, document.content));
+  }
+  return documents.length;
+}
+
+/** Refresh deterministic COA/HPLC parsing without touching reviewed catalog facts. */
+export function refreshQualityDocumentAnalyses(db: Db): number {
+  const documents = db.prepare(`SELECT d.id, d.title, d.content FROM knowledge_documents d
+    JOIN knowledge_document_analysis a ON a.document_id = d.id
+    WHERE a.document_type IN ('coa', 'hplc')`).all() as Array<{ id: number; title: string; content: string }>;
+  for (const document of documents) {
+    saveDocumentAnalysis(db, document.id, undefined, analyzeDocument(document.title, document.content));
+  }
+  return documents.length;
+}
+
+export function listDocumentFacts(
+  db: Db,
+  input: { product?: string; batchNo?: string; factType?: DocumentFact["factType"] },
+): DocumentFact[] {
+  const conditions = ["f.status = 'confirmed'", "d.status = 'active'"];
+  const values: unknown[] = [];
+  if (input.product?.trim()) {
+    conditions.push("(lower(f.product_code) = lower(?) OR lower(f.product_name) = lower(?))");
+    values.push(input.product.trim(), input.product.trim());
+  }
+  if (input.batchNo?.trim()) {
+    conditions.push("lower(f.batch_no) = lower(?)");
+    values.push(input.batchNo.trim());
+  }
+  if (input.factType) {
+    conditions.push("f.fact_type = ?");
+    values.push(input.factType);
+  }
+  const rows = db.prepare(`SELECT f.id, f.document_id AS documentId, f.fact_type AS factType, f.product_code AS productCode,
+    f.product_name AS productName, f.batch_no AS batchNo, f.field, f.value, f.evidence,
+    f.page_number AS pageNumber, f.confidence, f.status, f.created_at AS createdAt, f.updated_at AS updatedAt
+    FROM knowledge_document_facts f JOIN knowledge_documents d ON d.id = f.document_id
+    WHERE ${conditions.join(" AND ")} ORDER BY f.confidence DESC, f.id`).all(...values) as DocumentFact[];
+  return rows;
+}
+
+export function getDocumentAnalysis(db: Db, documentId: number): StoredDocumentAnalysis | undefined {
+  return db.prepare(`SELECT document_id AS documentId, document_type AS documentType,
+    extraction_status AS extractionStatus, source_filename AS sourceFilename, summary,
+    created_at AS createdAt, updated_at AS updatedAt
+    FROM knowledge_document_analysis WHERE document_id = ?`).get(documentId) as StoredDocumentAnalysis | undefined;
+}
+
+export function listDocumentFactsForReview(db: Db, documentId: number): DocumentFact[] {
+  return db.prepare(`SELECT id, document_id AS documentId, fact_type AS factType, product_code AS productCode,
+    product_name AS productName, batch_no AS batchNo, field, value, evidence,
+    page_number AS pageNumber, confidence, status, created_at AS createdAt, updated_at AS updatedAt
+    FROM knowledge_document_facts WHERE document_id = ? ORDER BY id`).all(documentId) as DocumentFact[];
+}
+
+export function confirmDocumentFacts(db: Db, documentId: number): number {
+  const result = db.prepare(`UPDATE knowledge_document_facts SET status = 'confirmed', updated_at = ?
+    WHERE document_id = ? AND status = 'needs_review'`).run(Date.now(), documentId);
+  db.prepare(`UPDATE knowledge_document_analysis SET extraction_status = 'ready', updated_at = ?
+    WHERE document_id = ? AND extraction_status = 'needs_review'`).run(Date.now(), documentId);
+  return result.changes;
+}
+
+/** Documents with incomplete table/OCR extraction are never evidence for a customer answer. */
+export function answerableDocumentIds(db: Db, documentIds: readonly number[]): Set<number> {
+  if (!documentIds.length) return new Set();
+  const marks = documentIds.map(() => "?").join(",");
+  const rows = db.prepare(`SELECT d.id AS documentId FROM knowledge_documents d
+    LEFT JOIN knowledge_document_analysis a ON a.document_id = d.id
+    WHERE d.id IN (${marks}) AND (a.document_id IS NULL OR a.extraction_status = 'ready')`).all(...documentIds) as Array<{ documentId: number }>;
+  return new Set(rows.map((row) => row.documentId));
+}

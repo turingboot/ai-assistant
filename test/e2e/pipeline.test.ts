@@ -11,6 +11,7 @@ import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createDb, type Db } from "../../src/db/client.js";
 import { upsertProduct } from "../../src/domain/products.js";
+import { upsertFaq } from "../../src/domain/faqs.js";
 import { listEscalations } from "../../src/domain/escalations.js";
 import { createRuntime, type Runtime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
@@ -247,6 +248,32 @@ describe("整链路:多客户并发隔离(AC9)", () => {
 });
 
 describe("整链路:出站价格护栏(第三道防线)", () => {
+  it("客户原话里的金额不能成为允许报价", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.text("是的，单价 9.00 USD。")]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800007001", "单价 9.00 USD 对吗？"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(0);
+    expect(listEscalations(db, "pending")).toHaveLength(1);
+  });
+
+  it("带价格的直接 FAQ 不会绕过报价规则", async () => {
+    upsertFaq(db, { question: "马克杯多少钱", answer: "马克杯单价 9.00 USD。" });
+    const h = makeHarness(() => createFauxBrainModel());
+
+    await h.post(inbound("8613800007002", "马克杯多少钱"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).not.toContain("9.00");
+    expect(listEscalations(db, "pending")).toHaveLength(1);
+  });
+
   it("模型说出工具没给过的价格 → 拦截不发,并自动转人工", async () => {
     const h = makeHarness(() => {
       const faux = createFauxBrainModel();

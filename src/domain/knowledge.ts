@@ -1,5 +1,7 @@
 import type { Db } from "../db/client.js";
 import { normalizeText, tokenizeForSearch } from "./faqSearch.js";
+import type { EmbeddingProvider } from "./embeddings.js";
+import type { SemanticIndex } from "./semanticIndex.js";
 
 export type KnowledgeScope = "product" | "faq";
 
@@ -7,6 +9,17 @@ const COARSE_LIMIT = 60;
 const RESULT_LIMIT = 3;
 const MIN_CONFIDENCE = 0.12;
 const RRF_K = 60;
+const SEMANTIC_SCORE_WEIGHT = 0.14;
+
+const KNOWLEDGE_SEARCH_ALIASES: ReadonlyArray<{
+  pattern: RegExp;
+  terms: readonly string[];
+}> = [
+  {
+    pattern: /(?:质检|检测报告|检验报告|分析证书|\bcoa\b|\bhplc\b)/iu,
+    terms: ["COA", "Certificate of Analysis", "Test Report"],
+  },
+];
 
 export interface KnowledgeDocument {
   id: number;
@@ -38,6 +51,11 @@ interface ChunkRow {
   content: string;
 }
 
+interface KnowledgeChunk {
+  content: string;
+  tags: Array<{ type: "sku" | "model"; value: string }>;
+}
+
 function splitLongText(text: string, prefix: string): string[] {
   if (text.length <= 800) return [`${prefix}${text}`.trim()];
   const sentences = text.split(/(?<=[。！？.!?])\s*/u).filter(Boolean);
@@ -56,7 +74,19 @@ function splitLongText(text: string, prefix: string): string[] {
 }
 
 /** Preserve headings, numbered clauses, and table-like rows before using a size window. */
-function buildChunks(content: string): string[] {
+function extractTags(content: string): KnowledgeChunk["tags"] {
+  const tags = new Map<string, { type: "sku" | "model"; value: string }>();
+  const matcher = /(?:SKU|产品编码|货号|型号)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/giu;
+  for (const match of content.matchAll(matcher)) {
+    const value = match[1]?.toUpperCase();
+    if (!value) continue;
+    const type = /^SKU/iu.test(match[0] ?? "") || /产品编码|货号/u.test(match[0] ?? "") ? "sku" : "model";
+    tags.set(`${type}:${value}`, { type, value });
+  }
+  return [...tags.values()];
+}
+
+function buildChunks(content: string): KnowledgeChunk[] {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const chunks: string[] = [];
   let heading = "";
@@ -86,7 +116,8 @@ function buildChunks(content: string): string[] {
     }
   }
   flush();
-  return chunks.length > 0 ? chunks : [content.trim()];
+  const parts = chunks.length > 0 ? chunks : [content.trim()];
+  return parts.map((part) => ({ content: part, tags: extractTags(part) }));
 }
 
 function cosine(a: Map<string, number>, b: Map<string, number>): number {
@@ -111,11 +142,39 @@ function rankRrf(target: Map<number, number>, ids: number[]): void {
   ids.forEach((id, index) => target.set(id, (target.get(id) ?? 0) + 1 / (RRF_K + index + 1)));
 }
 
-function numbers(text: string): string[] {
-  return text.match(/\b\d+(?:\.\d+)?\b/gu) ?? [];
+function expandKnowledgeSearchTerms(searchTerms: readonly string[]): string[] {
+  const terms = searchTerms.map((term) => term.trim()).filter(Boolean);
+  const expanded = new Set(terms);
+  for (const term of terms) {
+    for (const alias of KNOWLEDGE_SEARCH_ALIASES) {
+      if (alias.pattern.test(term)) {
+        alias.terms.forEach((value) => expanded.add(value));
+      }
+    }
+  }
+  return [...expanded];
 }
 
-export function importKnowledgeDocument(db: Db, input: { scope: KnowledgeScope; title: string; content: string }): number {
+function normalizeQueryEmbeddings(
+  queryEmbeddings: readonly number[] | readonly (readonly number[])[] | undefined,
+): readonly (readonly number[])[] {
+  if (!queryEmbeddings?.length) return [];
+  return typeof queryEmbeddings[0] === "number"
+    ? [queryEmbeddings as readonly number[]]
+    : queryEmbeddings as readonly (readonly number[])[];
+}
+
+function semanticSimilarity(distance: number): number {
+  // sqlite-vec returns a non-negative distance. This bounded transform keeps
+  // the score comparable with lexical cosine similarity across vector metrics.
+  return 1 / (1 + Math.max(0, distance));
+}
+
+export function importKnowledgeDocument(
+  db: Db,
+  input: { scope: KnowledgeScope; title: string; content: string },
+  semanticIndex?: SemanticIndex,
+): number {
   const title = input.title.trim();
   const content = input.content.trim();
   if (!title || !content) throw new Error("资料名称和内容不能为空");
@@ -123,16 +182,179 @@ export function importKnowledgeDocument(db: Db, input: { scope: KnowledgeScope; 
   const existing = db.prepare("SELECT id FROM knowledge_documents WHERE scope = ? AND title = ?").get(input.scope, title) as { id: number } | undefined;
   const id = existing?.id ?? Number(db.prepare("INSERT INTO knowledge_documents (scope, title, content, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)").run(input.scope, title, content, now, now).lastInsertRowid);
   if (existing) {
+    semanticIndex?.removeByDocument(id);
     db.prepare("UPDATE knowledge_documents SET content = ?, status = 'active', updated_at = ? WHERE id = ?").run(content, now, id);
     db.prepare("DELETE FROM knowledge_chunks WHERE document_id = ?").run(id);
   }
   const insertChunk = db.prepare("INSERT INTO knowledge_chunks (document_id, chunk_index, content) VALUES (?, ?, ?)");
   const insertTerm = db.prepare("INSERT OR IGNORE INTO knowledge_chunk_terms (chunk_id, term) VALUES (?, ?)");
+  const insertTag = db.prepare("INSERT OR IGNORE INTO knowledge_chunk_tags (chunk_id, tag_type, tag_value) VALUES (?, ?, ?)");
   buildChunks(content).forEach((chunk, index) => {
-    const chunkId = Number(insertChunk.run(id, index, chunk).lastInsertRowid);
-    for (const term of new Set(tokenizeForSearch(chunk))) insertTerm.run(chunkId, term);
+    const chunkId = Number(insertChunk.run(id, index, chunk.content).lastInsertRowid);
+    for (const term of new Set([...tokenizeForSearch(title), ...tokenizeForSearch(chunk.content)])) insertTerm.run(chunkId, term);
+    for (const tag of chunk.tags) insertTag.run(chunkId, tag.type, tag.value);
   });
   return id;
+}
+
+/** Generate vectors after import. A failed embedding call leaves lexical search usable. */
+export async function indexKnowledgeDocument(
+  db: Db,
+  documentId: number,
+  provider: EmbeddingProvider,
+  index: SemanticIndex,
+): Promise<void> {
+  const chunks = db.prepare("SELECT id, content FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index").all(documentId) as Array<{ id: number; content: string }>;
+  const embeddings = await provider.embed(chunks.map((chunk) => chunk.content));
+  if (embeddings.length !== chunks.length) throw new Error("Embedding count does not match knowledge chunks");
+  db.transaction(() => {
+    index.removeByDocument(documentId);
+    for (let position = 0; position < chunks.length; position++) {
+      const chunk = chunks[position]!;
+      const embedding = embeddings[position]!;
+      index.upsert(chunk.id, embedding);
+    }
+  })();
+}
+
+/** Rebuild active vectors after enabling a new embedding model or restoring a backup. */
+export async function indexActiveKnowledgeDocuments(
+  db: Db,
+  provider: EmbeddingProvider,
+  index: SemanticIndex,
+): Promise<void> {
+  const documents = db.prepare("SELECT id FROM knowledge_documents WHERE status = 'active' ORDER BY id").all() as Array<{ id: number }>;
+  for (const document of documents) {
+    try {
+      await indexKnowledgeDocument(db, document.id, provider, index);
+    } catch {
+      enqueueDocumentIndex(db, document.id);
+    }
+  }
+}
+
+/** ── Background index retry queue ──────────────────────────────────────── */
+
+const RETRY_BASE_MS = 30_000;
+const RETRY_CAP_MS = 4 * 3_600_000;
+
+/** Insert or reset a queue entry so the background scheduler will retry it. */
+export function enqueueDocumentIndex(db: Db, documentId: number, error?: string): void {
+  const now = Date.now();
+  db.prepare(`INSERT INTO knowledge_index_queue (document_id, retry_count, max_retries, last_error, next_retry_at, status, created_at, updated_at)
+    VALUES (?, 0, 10, ?, ?, 'pending', ?, ?)
+    ON CONFLICT(document_id) DO UPDATE SET
+      retry_count = 0,
+      last_error = excluded.last_error,
+      next_retry_at = excluded.next_retry_at,
+      status = 'pending',
+      updated_at = excluded.updated_at`)
+    .run(documentId, error ?? null, now, now, now);
+}
+
+export interface IndexQueueEntry {
+  documentId: number;
+  title: string;
+  retryCount: number;
+  maxRetries: number;
+  lastError: string | null;
+  status: string;
+}
+
+/** List all pending/failed queue entries (for admin display). */
+export function listIndexQueue(db: Db): Map<number, IndexQueueEntry> {
+  const rows = db.prepare(`SELECT q.document_id AS documentId, COALESCE(d.title, '(已删除)') AS title,
+    q.retry_count AS retryCount, q.max_retries AS maxRetries, q.last_error AS lastError, q.status
+    FROM knowledge_index_queue q LEFT JOIN knowledge_documents d ON d.id = q.document_id
+    WHERE q.status IN ('pending', 'failed')
+    ORDER BY q.next_retry_at`).all() as IndexQueueEntry[];
+  return new Map(rows.map((r) => [r.documentId, r]));
+}
+
+/** Mark a document's vector index as done (e.g. after a manual re-index trigger). */
+export function clearIndexQueueEntry(db: Db, documentId: number): void {
+  db.prepare("DELETE FROM knowledge_index_queue WHERE document_id = ?").run(documentId);
+}
+
+/**
+ * Process all queue entries whose scheduled time has arrived. Returns counts
+ * so the scheduler can log them. Errors in individual documents are caught and
+ * the queue entry is updated with exponential backoff.
+ */
+export async function processIndexQueue(
+  db: Db,
+  provider: EmbeddingProvider,
+  index: SemanticIndex,
+): Promise<{ processed: number; succeeded: number; failed: number }> {
+  const now = Date.now();
+  const entries = db.prepare(
+    `SELECT document_id, retry_count, max_retries
+     FROM knowledge_index_queue
+     WHERE status = 'pending' AND next_retry_at <= ?
+     ORDER BY next_retry_at LIMIT 20`,
+  ).all(now) as Array<{ document_id: number; retry_count: number; max_retries: number }>;
+
+  let succeeded = 0;
+  let failed = 0;
+
+  for (const entry of entries) {
+    const ts = Date.now();
+    db.prepare("UPDATE knowledge_index_queue SET status = 'indexing', updated_at = ? WHERE document_id = ?").run(ts, entry.document_id);
+    try {
+      await indexKnowledgeDocument(db, entry.document_id, provider, index);
+      db.prepare("UPDATE knowledge_index_queue SET status = 'done', updated_at = ? WHERE document_id = ?").run(Date.now(), entry.document_id);
+      succeeded++;
+    } catch (error) {
+      const retryCount = entry.retry_count + 1;
+      const maxRetries = entry.max_retries;
+      const nextRetry = retryCount >= maxRetries ? 0 : Date.now() + Math.min(RETRY_BASE_MS * Math.pow(2, retryCount), RETRY_CAP_MS);
+      const newStatus = retryCount >= maxRetries ? "failed" : "pending";
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      db.prepare(
+        `UPDATE knowledge_index_queue SET retry_count = ?, last_error = ?, next_retry_at = ?, status = ?, updated_at = ? WHERE document_id = ?`,
+      ).run(retryCount, errorMsg, nextRetry, newStatus, Date.now(), entry.document_id);
+      failed++;
+    }
+  }
+
+  return { processed: entries.length, succeeded, failed };
+}
+
+/**
+ * Launch a background polling loop. Returns a dispose function.
+ * In-flight API calls are allowed to finish before the next tick.
+ */
+export function startIndexScheduler(
+  db: Db,
+  provider: EmbeddingProvider,
+  index: SemanticIndex,
+  pollIntervalMs = 30_000,
+  log?: (msg: string) => void,
+): () => void {
+  let running = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  async function tick() {
+    if (!running) return;
+    try {
+      const result = await processIndexQueue(db, provider, index);
+      if (result.processed > 0 && log) {
+        log(`index queue: ${result.succeeded} ok, ${result.failed} failed`);
+      }
+    } catch {
+      // scheduler errors are non-fatal
+    }
+    if (running) {
+      timer = setTimeout(tick, pollIntervalMs);
+    }
+  }
+
+  timer = setTimeout(tick, pollIntervalMs);
+
+  return () => {
+    running = false;
+    if (timer) clearTimeout(timer);
+  };
 }
 
 export function listKnowledgeDocuments(db: Db, scope: KnowledgeScope): KnowledgeDocument[] {
@@ -143,9 +365,15 @@ export function setKnowledgeDocumentStatus(db: Db, id: number, status: "active" 
   db.prepare("UPDATE knowledge_documents SET status = ?, updated_at = ? WHERE id = ?").run(status, Date.now(), id);
 }
 
-/** Inverted-index coarse recall -> multi-route RRF -> TF-IDF fine ranking -> document dedupe. */
-export function retrieveKnowledge(db: Db, searchTerms: readonly string[], scopes: KnowledgeScope[]): KnowledgeSearchResult {
-  const terms = searchTerms.map((term) => term.trim()).filter(Boolean);
+/** Inverted-index recall + semantic recall -> hybrid ranking -> document dedupe. */
+export function retrieveKnowledge(
+  db: Db,
+  searchTerms: readonly string[],
+  scopes: KnowledgeScope[],
+  semanticIndex?: SemanticIndex,
+  queryEmbeddings?: readonly number[] | readonly (readonly number[])[],
+): KnowledgeSearchResult {
+  const terms = expandKnowledgeSearchTerms(searchTerms);
   if (!terms.length || !scopes.length) return { status: "empty", hits: [] };
   const queryTokens = [...new Set(terms.flatMap(tokenizeForSearch))];
   if (!queryTokens.length) return { status: "empty", hits: [] };
@@ -156,14 +384,42 @@ export function retrieveKnowledge(db: Db, searchTerms: readonly string[], scopes
     JOIN knowledge_documents d ON d.id = c.document_id
     WHERE d.status = 'active' AND d.scope IN (${scopeMarks}) AND t.term IN (${termMarks})
     GROUP BY c.id ORDER BY matched DESC, c.id DESC LIMIT ?`).all(...scopes, ...queryTokens, COARSE_LIMIT) as Array<{ chunkId: number; matched: number }>;
-  if (!coarse.length) return { status: "empty", hits: [] };
-  const coarseIds = coarse.map((row) => row.chunkId);
+  const normalizedTerms = terms.map(normalizeText).filter(Boolean);
+  const titleDocuments = db.prepare(`SELECT id, title FROM knowledge_documents
+    WHERE status = 'active' AND scope IN (${scopeMarks})`).all(...scopes) as Array<{ id: number; title: string }>;
+  const titleDocumentIds = titleDocuments
+    .filter((document) => normalizedTerms.some((term) => normalizeText(document.title).includes(term)))
+    .map((document) => document.id);
+  const titleCandidates = titleDocumentIds.flatMap((documentId) => {
+    const chunk = db.prepare("SELECT id AS chunkId FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index LIMIT 1")
+      .get(documentId) as { chunkId: number } | undefined;
+    return chunk ? [chunk] : [];
+  });
+  const semanticByChunk = new Map<number, number>();
+  if (semanticIndex) {
+    for (const embedding of normalizeQueryEmbeddings(queryEmbeddings)) {
+      for (const hit of semanticIndex.search(embedding, scopes, COARSE_LIMIT)) {
+        const previous = semanticByChunk.get(hit.chunkId);
+        if (previous === undefined || hit.distance < previous) semanticByChunk.set(hit.chunkId, hit.distance);
+      }
+    }
+  }
+  const semantic = [...semanticByChunk.entries()]
+    .map(([chunkId, distance]) => ({ chunkId, distance }))
+    .sort((a, b) => a.distance - b.distance || a.chunkId - b.chunkId);
+  if (!coarse.length && !titleCandidates.length && !semantic.length) return { status: "empty", hits: [] };
+  const coarseIds = [...new Set([
+    ...coarse.map((row) => row.chunkId),
+    ...titleCandidates.map((row) => row.chunkId),
+    ...semantic.map((row) => row.chunkId),
+  ])];
   const idMarks = coarseIds.map(() => "?").join(",");
   const rows = db.prepare(`SELECT c.id AS chunkId, d.id AS documentId, d.title, c.content
     FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id WHERE c.id IN (${idMarks})`).all(...coarseIds) as ChunkRow[];
   const rrf = new Map<number, number>();
-  rankRrf(rrf, coarseIds);
-  const normalizedTerms = terms.map(normalizeText).filter(Boolean);
+  rankRrf(rrf, coarse.map((row) => row.chunkId));
+  rankRrf(rrf, titleCandidates.map((row) => row.chunkId));
+  rankRrf(rrf, semantic.map((row) => row.chunkId));
   const titleRank = [...rows].filter((row) => normalizedTerms.some((term) => normalizeText(row.title).includes(term))).sort((a, b) => a.title.length - b.title.length).map((row) => row.chunkId);
   rankRrf(rrf, titleRank);
   const exactRank = rows.filter((row) => normalizedTerms.some((term) => normalizeText(row.content).includes(term))).map((row) => row.chunkId);
@@ -173,11 +429,19 @@ export function retrieveKnowledge(db: Db, searchTerms: readonly string[], scopes
   const idf = new Map(frequencies.map(({ term, count }) => [term, Math.log((total + 1) / (count + 0.5))]));
   const fallback = Math.log((total + 1) / 0.5);
   const queryVectors = terms.map((term) => vector(term, idf, fallback));
+  const tagValues = [...new Set(terms.flatMap((term) => [...term.matchAll(/\b[A-Za-z][A-Za-z0-9_-]{1,63}\b/gu)].map((match) => match[0]!.toUpperCase())))];
+  const tagRank = tagValues.length === 0 ? [] : db.prepare(`SELECT t.chunk_id AS chunkId
+    FROM knowledge_chunk_tags t WHERE t.tag_value IN (${tagValues.map(() => "?").join(",")})
+    AND t.chunk_id IN (${idMarks})`).all(...tagValues, ...coarseIds) as Array<{ chunkId: number }>;
+  rankRrf(rrf, tagRank.map((row) => row.chunkId));
   const ranked = rows.map((row) => {
     const body = vector(row.content, idf, fallback);
     const title = vector(row.title, idf, fallback);
     const fine = Math.max(...queryVectors.map((query) => cosine(query, body) * 0.82 + cosine(query, title) * 0.18));
-    return { ...row, score: fine + (rrf.get(row.chunkId) ?? 0) * 3 };
+    const semanticScore = semanticByChunk.has(row.chunkId)
+      ? semanticSimilarity(semanticByChunk.get(row.chunkId)!) * SEMANTIC_SCORE_WEIGHT
+      : 0;
+    return { ...row, score: fine + semanticScore + (rrf.get(row.chunkId) ?? 0) * 3 };
   }).sort((a, b) => b.score - a.score || a.chunkId - b.chunkId);
   const hits: KnowledgeHit[] = [];
   const usedDocuments = new Set<number>();
@@ -189,14 +453,6 @@ export function retrieveKnowledge(db: Db, searchTerms: readonly string[], scopes
   }
   if (!hits.length) return { status: "empty", hits: [] };
   const first = hits[0]!;
-  const second = hits[1];
-  if (second && first.score - second.score < 0.025 && first.documentId !== second.documentId) {
-    const firstNumbers = numbers(first.content);
-    const secondNumbers = numbers(second.content);
-    if (firstNumbers.length && secondNumbers.length && firstNumbers.join(",") !== secondNumbers.join(",")) {
-      return { status: "conflict", hits, reason: "两份资料给出了相近但不一致的数字条件" };
-    }
-  }
   if (first.score < MIN_CONFIDENCE) return { status: "low_confidence", hits, reason: "资料匹配度不足" };
   return { status: "ok", hits };
 }

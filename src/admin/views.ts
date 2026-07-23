@@ -93,6 +93,8 @@ const STYLE = `
   .status { display: inline-block; font-size: 12px; padding: 2px 7px; border-radius: 4px; }
   .status.success { color: #166534; background: #dcfce7; }
   .status.muted { color: #64748b; background: #f1f5f9; }
+  .status.warn { color: #9c5a0b; background: #fef9c3; }
+  .status.error { color: #b91c1c; background: #fecaca; }
   .hint { font-size: 12px; color: #57606a; margin-top: 4px; line-height: 1.5; }
   .error { background: #fff1f0; border: 1px solid #ffa198; color: #82071e;
            padding: 12px; border-radius: 6px; margin-bottom: 16px; font-size: 14px; }

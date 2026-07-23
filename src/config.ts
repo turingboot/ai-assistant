@@ -9,6 +9,12 @@ export interface AppConfig {
   shopName: string;
   adminPassword: string | undefined;
   anthropicApiKey: string | undefined;
+  embedding: {
+    apiUrl: string;
+    apiKey: string | undefined;
+    model: string;
+    dimension: number;
+  } | undefined;
   whatsapp: {
     verifyToken: string;
     accessToken: string | undefined;
@@ -45,6 +51,21 @@ export function loadConfig(env: Env): AppConfig {
     throw new Error(`PORT 必须是 1–65535 的整数,当前值: ${portRaw}`);
   }
 
+  const embeddingUrl = env.EMBEDDING_API_URL;
+  const embeddingModel = env.EMBEDDING_MODEL;
+  const embeddingDimensionRaw = env.EMBEDDING_DIMENSION;
+  let embedding: AppConfig["embedding"];
+  if (embeddingUrl || embeddingModel || embeddingDimensionRaw) {
+    if (!embeddingUrl || !embeddingModel || !embeddingDimensionRaw) {
+      throw new Error("EMBEDDING_API_URL, EMBEDDING_MODEL and EMBEDDING_DIMENSION must be configured together");
+    }
+    const dimension = Number(embeddingDimensionRaw);
+    if (!Number.isInteger(dimension) || dimension <= 0 || dimension > 8192) {
+      throw new Error("EMBEDDING_DIMENSION must be an integer between 1 and 8192");
+    }
+    embedding = { apiUrl: embeddingUrl, apiKey: env.EMBEDDING_API_KEY, model: embeddingModel, dimension };
+  }
+
   return {
     port,
     logLevel: env.LOG_LEVEL ?? "info",
@@ -53,6 +74,7 @@ export function loadConfig(env: Env): AppConfig {
     shopName: env.SHOP_NAME ?? "本店",
     adminPassword: env.ADMIN_PASSWORD,
     anthropicApiKey: env.ANTHROPIC_API_KEY,
+    embedding,
     whatsapp: {
       verifyToken: required(env, "WHATSAPP_VERIFY_TOKEN"),
       accessToken: env.WHATSAPP_ACCESS_TOKEN,

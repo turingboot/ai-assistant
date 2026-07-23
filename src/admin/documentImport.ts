@@ -1,7 +1,9 @@
 import mammoth from "mammoth";
 import { PDFParse } from "pdf-parse";
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { ImportRow } from "./import.js";
 import type { ExtractedPrice } from "../domain/priceReview.js";
+import type { ExtractedDocumentLink } from "../domain/documentLinks.js";
 
 function stringValue(value: unknown): string {
   return value === undefined || value === null ? "" : String(value).trim();
@@ -37,32 +39,252 @@ export function extractPricesFromRows(rows: ImportRow[]): ExtractedPrice[] {
   return prices;
 }
 
-/**
- * Conservative text extractor for a price sheet: a SKU/产品编码 line establishes
- * product context; following `1-99 件: 12 USD` lines become candidates.
- */
+/** Extract prices from a free-form price table. Returns candidates for review. */
 export function extractPricesFromText(text: string): ExtractedPrice[] {
   const prices: ExtractedPrice[] = [];
-  let productCode: string | undefined;
-  for (const line of text.split(/\r?\n/)) {
-    const code = line.match(/(?:SKU|产品编码|货号|型号)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]*)/iu);
-    if (code?.[1]) productCode = code[1];
-    if (!productCode) continue;
-    const tier = line.match(/(\d+)\s*(?:[-~至到]\s*(\d+)\s*)?(?:件|个|pcs?)?(?:以上)?\s*[:：]\s*([¥￥$€]?[\d,.]+)\s*(CNY|USD|EUR|RMB)?/iu);
-    if (!tier) continue;
-    const priceText = tier[3];
-    if (!priceText) continue;
-    const unitPriceMinor = moneyToMinor(priceText);
-    if (unitPriceMinor === undefined) continue;
-    prices.push({
-      productCode,
-      minQty: Number(tier[1]),
-      maxQty: tier[2] ? Number(tier[2]) : null,
-      unitPriceMinor,
-      currency: currency(`${priceText} ${tier[4] ?? ""}`),
-      moq: null,
-    });
+  const lines = text.split(/\r?\n/);
+  let activeSku: string | undefined;
+  let activeProductName: string | undefined;
+  let skuLine = -100;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    // Skip Janoshik multi-tier rows — they'll be handled by the multi-tier pass below
+    if (/janoshik/i.test(line)) continue;
+
+    // 1) Detect a SKU or model identifier (with or without prefix label).
+    const skuMatch = line.match(
+      /(?:SKU|产品编码|货号|型号)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/iu,
+    );
+    // Also accept a standalone product code pattern: 2+ uppercase letters + hyphen + digits.
+    const codeMatch = !skuMatch
+      ? line.match(/\b([A-Z]{2,}-\d{2,})\b/)
+      : null;
+    const catalogSkuMatch = line.match(/^([A-Z][A-Z0-9-]{1,31}\d+)\b/u);
+    if (skuMatch?.[1]) {
+      activeSku = skuMatch[1];
+      activeProductName = undefined;
+      skuLine = i;
+    } else if (catalogSkuMatch?.[1]) {
+      // A supplier catalog row often starts with a short code such as RT5,
+      // followed by the specification and a single USD price.
+      const nextSku = catalogSkuMatch[1];
+      const priorFamily = activeSku?.match(/^[A-Z]+/u)?.[0];
+      const nextFamily = nextSku.match(/^[A-Z]+/u)?.[0];
+      if (priorFamily && nextFamily && priorFamily !== nextFamily) activeProductName = undefined;
+      activeSku = nextSku;
+      skuLine = i;
+      const inlineName = line.match(/^[A-Z0-9][A-Z0-9-]{1,31}\d+\s+([A-Za-z][A-Za-z() +\-/]{2,60}?)\s+\d+(?:\.\d+)?\s*(?:mg|iu)\b/u)?.[1];
+      if (inlineName) activeProductName = inlineName.replace(/\s+/gu, " ").trim();
+    } else if (codeMatch?.[1]) {
+      // Only adopt standalone codes when the line looks like a product context
+      // (short, not a full sentence, no price on same line).
+      const hasPriceOnLine = /[¥￥$€]?\s*[\d,]+(?:\.\d+)?\s*(?:CNY|USD|EUR|RMB|元|美元|欧元)/iu.test(line);
+      if (!hasPriceOnLine && line.length < 80) {
+        activeSku = codeMatch[1];
+        activeProductName = undefined;
+        skuLine = i;
+      }
+    }
+
+    // Catalog PDFs commonly put the product name on its own line after the
+    // first SKU. Keep it only as display context; the SKU remains the key.
+    if (activeSku && i - skuLine <= 3 && /^[A-Za-z][A-Za-z() +\-/]{2,80}$/u.test(line) && !/\d+(?:\.\d+)?\s*(?:mg|iu)\b/iu.test(line)) {
+      activeProductName = line.replace(/\s+/gu, " ").trim();
+    }
+
+    // A packaged catalog specification is not a quantity tier. Parse it
+    // before generic tier matching so "10 vials $54" cannot become qty=10.
+    // Skip multi-tier lines (3 trailing numbers) — handled by multi-tier pass below.
+    const catalogPrice = line.match(/\b((\d+(?:\.\d+)?)\s*(?:mg|iu)\s*\*?\s*\d+\s*vials?)\b\s*\$?\s*(\d+(?:\.\d+)?)/iu);
+    if (catalogPrice?.[3] && activeSku && i - skuLine <= 3) {
+      // Skip multi-tier lines (3+ prices) — handled by multi-tier pass below
+      const trailing = line.split(/\t|\s{2,}|\s*\|\s*/).map((p) => Number(p.replace(/[$,]/gu, ""))).filter((n) => Number.isFinite(n) && n > 0 && n < 100000);
+      if (trailing.length < 3) {
+        const unitPriceMinor = moneyToMinor(catalogPrice[3]);
+        if (unitPriceMinor !== undefined) {
+          prices.push({
+            productCode: activeSku,
+            ...(activeProductName ? { productName: activeProductName } : {}),
+            specification: catalogPrice[1]!.replace(/\s+/g, " ").trim(),
+            minQty: 1,
+            maxQty: null,
+            unitPriceMinor,
+            currency: "USD",
+            moq: null,
+          });
+        }
+        continue;
+      }
+    }
+
+    // 2) Detect price tier line: "1-99 件: 12 USD", "100+ 件 10 USD", "1-99: 8.50 CNY"
+    // Requires a unit suffix, explicit colon, or currency symbol to avoid
+    // matching the product code line itself (e.g. "WT-100").
+    const tier = line.match(
+      /(\d+)\s*(?:[-~至到]\s*(\d+)\s*)?(?:\+|以上)?\s*(?:件|个|pcs?)?(?:\+|以上)?\s*[:：]?\s*([¥￥$€]?[\d,.]+)\s*(CNY|USD|EUR|RMB)?/iu,
+    );
+    if (tier?.[3]) {
+      const hasUnit = /(?:件|个|pcs?)/iu.test(tier[0]);
+      const hasColon = /[:：]/.test(tier[0]);
+      const hasSymbol = /[¥￥$€]/.test(tier[0]);
+      if (hasUnit || hasColon || hasSymbol) {
+        const priceText = tier[3];
+        const unitPriceMinor = moneyToMinor(priceText);
+        if (unitPriceMinor !== undefined && activeSku && i - skuLine <= 15) {
+          prices.push({
+            productCode: activeSku,
+            minQty: Number(tier[1]),
+            maxQty: tier[2] ? Number(tier[2]) : null,
+            unitPriceMinor,
+            currency: currency(`${priceText} ${tier[4] ?? ""}`),
+            moq: null,
+          });
+        }
+        continue; // matched a valid tier; skip single/inline
+      }
+      // Guard failed — likely the tier regex backtracked over a false
+      // positive. Fall through to single/inline checks.
+    }
+
+    // 3) Detect single unit price: "价格：12.00元/个" or "售价 12 USD each"
+    const single = line.match(
+      /(?:价格|售价|单价|price|unit\s*price)\s*[:：为]?\s*[¥￥$€]?\s*([\d,.]+)\s*(?:元|美元|欧元|港币|CNY|USD|EUR|HKD)?/iu,
+    );
+    if (single?.[1]) {
+      const unitPriceMinor = moneyToMinor(single[1]);
+      if (unitPriceMinor !== undefined && activeSku && i - skuLine <= 15) {
+        prices.push({
+          productCode: activeSku,
+          minQty: 1,
+          maxQty: null,
+          unitPriceMinor,
+          currency: currency(line),
+          moq: null,
+        });
+      }
+      continue;
+    }
+
+    // 4) Inline: "1-99pcs 12USD 100-999pcs 10USD", "1000+pcs 8USD", "100+ 件 10 美元"
+    const inlineAll = line.matchAll(
+      /(\d+)\s*(?:[-~至到]\s*(\d+)\s*)?(?:\+|以上)?\s*(?:件|个|pcs?)(?:\+|以上)?\s*[:：]?\s*([¥￥$€]?[\d,.]+)\s*(CNY|USD|EUR|RMB)?/giu,
+    );
+    let found = false;
+    for (const match of inlineAll) {
+      const priceText = match[3];
+      if (!priceText) continue;
+      const unitPriceMinor = moneyToMinor(priceText);
+      if (unitPriceMinor !== undefined && activeSku && i - skuLine <= 8) {
+        prices.push({
+          productCode: activeSku,
+          minQty: Number(match[1]),
+          maxQty: match[2] ? Number(match[2]) : null,
+          unitPriceMinor,
+          currency: currency(`${priceText} ${match[4] ?? ""}`),
+          moq: null,
+        });
+        found = true;
+      }
+    }
+    if (found) continue;
   }
+
+  // Single-price catalog rows - staged as 1+ candidates for human review.
+  const catalogRows = text.matchAll(/\b([A-Z]{2,}[A-Z0-9-]*\d+)\s+([A-Za-z][A-Za-z() +\-/]{2,60}?)\s+(\d+(?:\.\d+)?mg\s*\*\s*\d+\s*vials?)\s+\$\s*(\d+(?:\.\d+)?)/giu);
+  for (const match of catalogRows) {
+    const unitPriceMinor = moneyToMinor(match[4] ?? "");
+    if (unitPriceMinor === undefined) continue;
+    const candidate: ExtractedPrice = {
+      productCode: match[1]!,
+      productName: match[2]!.replace(/\s+/gu, " ").trim(),
+      minQty: 1,
+      maxQty: null,
+      unitPriceMinor,
+      currency: "USD",
+      moq: null,
+    };
+    if (!prices.some((price) => price.productCode === candidate.productCode && price.minQty === candidate.minQty && price.maxQty === candidate.maxQty && price.unitPriceMinor === candidate.unitPriceMinor && price.currency === candidate.currency)) {
+      prices.push(candidate);
+    }
+  }
+
+  // Multi-tier: 3-line groups + compact lines. Tracks family name per code-prefix.
+  const seenCodes = new Set(prices.map((p) => p.productCode));
+  const familyNames = new Map<string, string>(); // prefix → name
+  // Phase 1: 3-line groups (CODE / name / data-with-prices)
+  for (let i = 0; i < lines.length - 2; i++) {
+    const codeLine = lines[i]!.trim();
+    const nameLine = lines[i + 1]!.trim();
+    const dataLine = lines[i + 2]!.trim();
+    const cm = codeLine.match(/^([A-Z][A-Z0-9-]{1,31}\d+)$/u);
+    if (!cm || seenCodes.has(cm[1]!)) continue;
+    if (nameLine.length > 80 || /^https?:\/\//i.test(nameLine) || /janoshik/i.test(nameLine)) continue;
+    // Name line must NOT contain 3 trailing prices (that means it's a data line, not a name)
+    const nameTrailing = nameLine.split(/\t|\s{2,}|\s*\|\s*/).map((p) => Number(p.replace(/[$,]/gu, ""))).filter((n) => Number.isFinite(n) && n > 0 && n < 100000);
+    if (nameTrailing.length >= 3) continue;
+    const dParts = dataLine.split(/\t|\s{2,}|\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+    const dn = dParts.slice(-3).map((p) => Number(p.replace(/[$,]/gu, "")));
+    if (dn.length < 3 || dn.some((n) => !Number.isFinite(n) || n <= 0 || n >= 100000)) continue;
+    if (!dParts.some((p) => /^\d+(?:\.\d+)?\s*(?:mg|iu)\b/i.test(p))) continue;
+    const sku = cm[1]!; const bp = moneyToMinor(String(dn[0]!)); if (bp === undefined) continue;
+    const p20 = moneyToMinor(String(dn[1]!)); const p50 = moneyToMinor(String(dn[2]!));
+    const prefix = sku.match(/^[A-Z]+/u)?.[0] ?? "";
+    if (!/^[A-Z][A-Z0-9-]{1,31}\d+\s/u.test(nameLine)) familyNames.set(prefix, nameLine);
+    const name = familyNames.get(prefix) ?? nameLine;
+    const spec = dParts.find((p) => /^\d+(?:\.\d+)?\s*(?:mg|iu)\b/i.test(p)) || undefined;
+    const sf: { specification: string } | {} = spec ? { specification: spec } : {};
+    seenCodes.add(sku);
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 1, maxQty: 19, unitPriceMinor: bp, currency: "USD", moq: null });
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 20, maxQty: 49, unitPriceMinor: p20!, currency: "USD", moq: 20 });
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 50, maxQty: null, unitPriceMinor: p50!, currency: "USD", moq: 50 });
+  }
+  // Phase 2: 2-line groups (CODE / spec + Janoshik? + 3 prices)
+  for (let i = 0; i < lines.length - 1; i++) {
+    const codeLine = lines[i]!.trim();
+    const dataLine = lines[i + 1]!.trim();
+    const cm = codeLine.match(/^([A-Z][A-Z0-9-]{1,31}\d+)$/u);
+    if (!cm || seenCodes.has(cm[1]!)) continue;
+    const dParts = dataLine.split(/\t|\s{2,}|\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+    if (dParts.length < 4) continue;
+    const dn = dParts.slice(-3).map((p) => Number(p.replace(/[$,]/gu, "")));
+    if (dn.length < 3 || dn.some((n) => !Number.isFinite(n) || n <= 0 || n >= 100000)) continue;
+    if (!dParts.some((p) => /^\d+(?:\.\d+)?\s*(?:mg|iu)\b/i.test(p))) continue;
+    const sku = cm[1]!; const bp = moneyToMinor(String(dn[0]!)); if (bp === undefined) continue;
+    const p20 = moneyToMinor(String(dn[1]!)); const p50 = moneyToMinor(String(dn[2]!));
+    const prefix = sku.match(/^[A-Z]+/u)?.[0] ?? "";
+    const spec = dParts.find((p) => /^\d+(?:\.\d+)?\s*(?:mg|iu)\b/i.test(p)) || undefined;
+    const name = familyNames.get(prefix) ?? sku;
+    seenCodes.add(sku);
+    const sf: { specification: string } | {} = spec ? { specification: spec } : {};
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 1, maxQty: 19, unitPriceMinor: bp, currency: "USD", moq: null });
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 20, maxQty: 49, unitPriceMinor: p20!, currency: "USD", moq: 20 });
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 50, maxQty: null, unitPriceMinor: p50!, currency: "USD", moq: 50 });
+  }
+  // Phase 3: compact lines (CODE + spec + Janoshik? + 3 prices on same line)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    const parts = line.split(/\t|\s{2,}|\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 4) continue;
+    const cm = parts[0]!.match(/^([A-Z][A-Z0-9-]{1,31}\d+)$/u);
+    if (!cm || seenCodes.has(cm[1]!)) continue;
+    const sku = cm[1]!; const prefix = sku.match(/^[A-Z]+/u)?.[0] ?? "";
+    const endNums = parts.slice(-3).map((p) => Number(p.replace(/[$,]/gu, "")));
+    if (endNums.length < 3 || endNums.some((n) => !Number.isFinite(n) || n <= 0 || n >= 100000)) continue;
+    const bp = moneyToMinor(String(endNums[0]!)); if (bp === undefined) continue;
+    const p20 = moneyToMinor(String(endNums[1]!)); const p50 = moneyToMinor(String(endNums[2]!));
+    const middle = parts.slice(1, -3).filter((p) => !/janoshik/i.test(p));
+    const spec = middle.find((p) => /^\d+(?:\.\d+)?\s*(?:mg|iu)\b/i.test(p)) || undefined;
+    const nameParts = spec ? middle.filter((p) => p !== spec) : middle;
+    const name = nameParts.length > 0 ? nameParts.join(" ").replace(/\s+/g, " ").trim() : (familyNames.get(prefix) ?? sku);
+    seenCodes.add(sku);
+    const sf: { specification: string } | {} = spec ? { specification: spec } : {};
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 1, maxQty: 19, unitPriceMinor: bp, currency: "USD", moq: null });
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 20, maxQty: 49, unitPriceMinor: p20!, currency: "USD", moq: 20 });
+    prices.push({ productCode: sku, productName: name, ...sf, minQty: 50, maxQty: null, unitPriceMinor: p50!, currency: "USD", moq: 50 });
+  }
+
   return prices;
 }
 
@@ -79,4 +301,31 @@ export async function extractDocumentText(buffer: Buffer, filename: string): Pro
   }
   if (["txt", "md"].includes(extension ?? "")) return buffer.toString("utf8").trim();
   throw new Error("当前仅支持 PDF、Word、TXT、Markdown、CSV 和 Excel 文件");
+}
+
+export async function extractPdfLinks(buffer: Buffer, filename: string): Promise<ExtractedDocumentLink[]> {
+  if (filename.split(".").pop()?.toLowerCase() !== "pdf") return [];
+  const document = await pdfjs.getDocument({ data: new Uint8Array(buffer), useWorkerFetch: false, isEvalSupported: false }).promise;
+  const links: ExtractedDocumentLink[] = [];
+  for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
+    const page = await document.getPage(pageNumber);
+    const annotations = await page.getAnnotations();
+    const text = await page.getTextContent();
+    const pageLines = text.items
+      .filter((item): item is typeof item & { str: string; transform: number[] } => "str" in item && "transform" in item && typeof item.str === "string")
+      .map((item) => ({ text: item.str.trim(), x: item.transform[4] ?? 0, y: item.transform[5] ?? 0 }))
+      .filter((item) => item.text);
+    for (const annotation of annotations) {
+      if (annotation.subtype !== "Link" || !annotation.url || !/^https?:\/\//iu.test(annotation.url)) continue;
+      const rect = "rect" in annotation && Array.isArray(annotation.rect) ? annotation.rect : undefined;
+      const centerY = rect ? (rect[1]! + rect[3]!) / 2 : undefined;
+      const nearby = centerY === undefined ? pageLines : pageLines.filter((item) => Math.abs(item.y - centerY) < 18);
+      const context = nearby.map((item) => item.text).join(" ");
+      const productCode = /\b([A-Z]{1,}[A-Z0-9-]*\d+)\b/u.exec(context)?.[1];
+      const specification = /(\d+(?:\.\d+)?\s*(?:mg|iu)\s*\*?\s*\d+\s*vials?)/iu.exec(context)?.[1];
+      const label = nearby.map((item) => item.text).find((value) => /janoshik|report|test/iu.test(value));
+      links.push({ pageNumber, url: annotation.url, ...(label ? { label } : {}), ...(productCode ? { productCode } : {}), ...(specification ? { specification } : {}) });
+    }
+  }
+  return links;
 }
