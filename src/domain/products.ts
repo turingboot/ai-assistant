@@ -16,6 +16,7 @@ export interface Product {
   description: string | null;
   spec: string | null;
   imageUrl: string | null;
+  testReportUrl: string | null;
 }
 
 export interface ProductInput {
@@ -24,6 +25,7 @@ export interface ProductInput {
   description?: string | null;
   spec?: string | null;
   imageUrl?: string | null;
+  testReportUrl?: string | null;
   priceRules: PriceRule[];
 }
 
@@ -57,6 +59,7 @@ interface ProductRow {
   description: string | null;
   spec: string | null;
   image_url: string | null;
+  test_report_url: string | null;
 }
 
 interface PriceRuleRow {
@@ -86,6 +89,7 @@ function toProduct(row: ProductRow): Product {
     description: row.description,
     spec: row.spec,
     imageUrl: row.image_url,
+    testReportUrl: row.test_report_url,
   };
 }
 
@@ -131,14 +135,16 @@ export function upsertProduct(db: Db, input: ProductInput, publish: PricePublish
   };
   // 事务保证「产品 + 规则」整组原子写入:校验失败或中途出错都不留半截数据
   const run = db.transaction((): number => {
+    const previous = db.prepare("SELECT id, name FROM products WHERE code = ?").get(input.code.trim()) as { id: number; name: string } | undefined;
     db.prepare(
-      `INSERT INTO products (code, name, description, spec, image_url, created_at, updated_at)
-       VALUES (@code, @name, @description, @spec, @image_url, @now, @now)
+      `INSERT INTO products (code, name, description, spec, image_url, test_report_url, created_at, updated_at)
+       VALUES (@code, @name, @description, @spec, @image_url, @test_report_url, @now, @now)
        ON CONFLICT(code) DO UPDATE SET
          name = excluded.name,
          description = excluded.description,
          spec = excluded.spec,
          image_url = excluded.image_url,
+         test_report_url = excluded.test_report_url,
          updated_at = excluded.updated_at`,
     ).run({
       code: input.code.trim(),
@@ -146,6 +152,7 @@ export function upsertProduct(db: Db, input: ProductInput, publish: PricePublish
       description: input.description ?? null,
       spec: input.spec ?? null,
       image_url: input.imageUrl ?? null,
+      test_report_url: input.testReportUrl ?? null,
       now,
     });
 
@@ -153,6 +160,9 @@ export function upsertProduct(db: Db, input: ProductInput, publish: PricePublish
       | { id: number }
       | undefined;
     const productId = row!.id;
+    const insertAlias = db.prepare("INSERT OR IGNORE INTO product_aliases (product_id, alias) VALUES (?, ?)");
+    insertAlias.run(productId, input.name.trim());
+    if (previous?.name) insertAlias.run(productId, previous.name);
 
     // 价格规则按产品整组替换,避免旧档位残留造成区间重叠
     db.prepare("DELETE FROM price_rules WHERE product_id = ?").run(productId);
@@ -191,15 +201,30 @@ export function upsertProduct(db: Db, input: ProductInput, publish: PricePublish
 
 export function getProductByCode(db: Db, code: string): Product | undefined {
   const row = db
-    .prepare("SELECT id, code, name, description, spec, image_url FROM products WHERE code = ?")
+    .prepare("SELECT id, code, name, description, spec, image_url, test_report_url FROM products WHERE code = ?")
     .get(code) as ProductRow | undefined;
   return row ? toProduct(row) : undefined;
 }
 
-export function listProducts(db: Db): Product[] {
-  const rows = db
-    .prepare("SELECT id, code, name, description, spec, image_url FROM products ORDER BY code")
-    .all() as ProductRow[];
+export function countProducts(db: Db, query = ""): number {
+  const term = `%${query.trim()}%`;
+  const row = db.prepare(`SELECT COUNT(*) AS count FROM products
+    WHERE ? = '' OR code LIKE ? OR name LIKE ? OR description LIKE ? OR spec LIKE ?
+      OR id IN (SELECT product_id FROM product_aliases WHERE alias LIKE ?)`).get(
+    query.trim(), term, term, term, term, term,
+  ) as { count: number };
+  return Number(row.count);
+}
+
+export function listProducts(db: Db, options: { query?: string; limit?: number; offset?: number } = {}): Product[] {
+  const query = options.query?.trim() ?? "";
+  const term = `%${query}%`;
+  const sql = `SELECT id, code, name, description, spec, image_url, test_report_url FROM products
+    WHERE ? = '' OR code LIKE ? OR name LIKE ? OR description LIKE ? OR spec LIKE ?
+      OR id IN (SELECT product_id FROM product_aliases WHERE alias LIKE ?) ORDER BY code`;
+  const rows = (options.limit === undefined
+    ? db.prepare(sql).all(query, term, term, term, term, term)
+    : db.prepare(`${sql} LIMIT ? OFFSET ?`).all(query, term, term, term, term, term, options.limit, options.offset ?? 0)) as ProductRow[];
   return rows.map(toProduct);
 }
 
@@ -257,13 +282,54 @@ export function quoteForProduct(db: Db, code: string, qty: number): ProductQuote
 
 /** 关键词检索(T6 会在此基础上叠加向量检索) */
 export function searchProductsByKeyword(db: Db, keyword: string): Product[] {
+  // Some supplier codes contain spaces or slashes (for example "AA3 30/15").
+  // Match those complete codes inside a customer sentence before tokenizing it.
+  const embeddedCodeRows = db.prepare(`SELECT id, code, name, description, spec, image_url, test_report_url FROM products
+    WHERE instr(upper(?), upper(code)) > 0 ORDER BY length(code) DESC, code LIMIT ?`)
+    .all(keyword, SEARCH_RESULT_LIMIT) as ProductRow[];
+  if (embeddedCodeRows.length > 0) return embeddedCodeRows.map(toProduct);
+
+  // A SKU embedded in a natural-language question is authoritative. Resolve it
+  // before fuzzy name/spec matching so sibling specifications are not mixed.
+  const skuCandidates = keyword.match(/\b(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*\d)[A-Za-z0-9-]+\b/gu) ?? [];
+  for (const candidate of skuCandidates) {
+    const exact = db.prepare(`SELECT id, code, name, description, spec, image_url, test_report_url FROM products
+      WHERE UPPER(code) = UPPER(?) LIMIT 1`).get(candidate) as ProductRow | undefined;
+    if (exact) return [toProduct(exact)];
+  }
   const term = `%${keyword.trim()}%`;
   const rows = db
     .prepare(
-      `SELECT id, code, name, description, spec, image_url FROM products
+      `SELECT id, code, name, description, spec, image_url, test_report_url FROM products
        WHERE code LIKE ? OR name LIKE ? OR description LIKE ? OR spec LIKE ?
+          OR id IN (SELECT product_id FROM product_aliases WHERE alias LIKE ?)
        ORDER BY code LIMIT ?`,
     )
-    .all(term, term, term, term, SEARCH_RESULT_LIMIT) as ProductRow[];
-  return rows.map(toProduct);
+    .all(term, term, term, term, term, SEARCH_RESULT_LIMIT) as ProductRow[];
+  if (rows.length > 0) return rows.map(toProduct);
+
+  // The agent may receive a natural-language request such as "马克杯多少钱".
+  // Prefer a catalog name/code/spec embedded in that request over treating the
+  // whole sentence as a literal database search term.
+  const normalized = keyword.trim().toLowerCase();
+  const productQuery = normalized
+    .replace(/多少钱|价格|报价|怎么卖|售价|询价|多少|how\s+much|price|quote/gu, "")
+    .replace(/\d+\s*(?:个|件|只)/gu, "")
+    .replace(/\b\d+\s*(?:pcs?|units?)\b/giu, "")
+    .replace(/\b(?:this|one|for|please)\b/giu, "")
+    .trim();
+  if (!productQuery) return [];
+  const compactProductQuery = productQuery.replace(/\s+/gu, "");
+  const catalog = db.prepare("SELECT id, code, name, description, spec, image_url, test_report_url FROM products ORDER BY code LIMIT ?")
+    .all(SEARCH_RESULT_LIMIT) as ProductRow[];
+  return catalog.filter((product) => [product.code, product.name, product.spec]
+    .filter((value): value is string => Boolean(value))
+    .some((value) => {
+      const normalizedValue = value.toLowerCase();
+      const compactValue = normalizedValue.replace(/\s+/gu, "");
+      return productQuery.includes(normalizedValue)
+        || normalizedValue.includes(productQuery)
+        || compactProductQuery.includes(compactValue)
+        || compactValue.includes(compactProductQuery);
+    })).map(toProduct);
 }

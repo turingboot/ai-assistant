@@ -1,0 +1,59 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createDb, type Db } from "../../src/db/client.js";
+import { createPriceVersion, getPublishedPriceBySku, getPublishedPrices, publishPriceVersion } from "../../src/domain/priceVersions.js";
+import { getPriceRules, getProductByCode, quoteForProduct } from "../../src/domain/products.js";
+
+let db: Db;
+const item = (price = 1200) => ({ sku: "RET-5", productName: "Retatrutide", specification: "5mg", priceUsdMinor: price, priceTier20Minor: price - 100, priceTier50Minor: price - 200, testReportUrl: "https://example.test/report", sourcePage: 1, sourceRowBbox: [1, 2, 3, 4] as [number, number, number, number], parseConfidence: 0.95 });
+
+beforeEach(() => { db = createDb(":memory:"); });
+
+describe("published PDF price versions", () => {
+  it("draft price never appears in customer lookup", () => {
+    const version = createPriceVersion(db, { filename: "a.pdf", storagePath: "data/a.pdf", sha256: "a", fileSize: 1 }, "native", [item()], "test");
+    expect(getPublishedPriceBySku(db, "RET-5")).toBeUndefined();
+    expect(publishPriceVersion(db, version.versionId)).toEqual({ ok: true });
+    expect(getPublishedPriceBySku(db, "RET-5")).toMatchObject({ priceUsdMinor: 1200, priceVersionId: version.versionId });
+    expect(getProductByCode(db, "RET-5")).toMatchObject({ testReportUrl: "https://example.test/report" });
+  });
+
+  it("a newer published SKU replaces the old published price", () => {
+    const first = createPriceVersion(db, { filename: "a.pdf", storagePath: "data/a.pdf", sha256: "a", fileSize: 1 }, "native", [item(1200)], "test");
+    publishPriceVersion(db, first.versionId);
+    const second = createPriceVersion(db, { filename: "b.pdf", storagePath: "data/b.pdf", sha256: "b", fileSize: 1 }, "native", [item(1500)], "test");
+    expect(publishPriceVersion(db, second.versionId)).toEqual({ ok: true });
+    expect(getPublishedPriceBySku(db, "RET-5")).toMatchObject({ priceUsdMinor: 1500, priceVersionId: second.versionId });
+  });
+
+  it("a new catalog preserves SKUs absent from the replacement PDF", () => {
+    const first = createPriceVersion(db, { filename: "a.pdf", storagePath: "data/a.pdf", sha256: "a", fileSize: 1 }, "native", [item()], "test");
+    expect(publishPriceVersion(db, first.versionId)).toEqual({ ok: true });
+    const second = createPriceVersion(db, { filename: "b.pdf", storagePath: "data/b.pdf", sha256: "b", fileSize: 1 }, "native", [{ ...item(), sku: "NEW-1" }], "test");
+    expect(publishPriceVersion(db, second.versionId)).toEqual({ ok: true });
+    expect(getPublishedPriceBySku(db, "RET-5")).toMatchObject({ priceVersionId: first.versionId });
+    expect(getPublishedPriceBySku(db, "NEW-1")).toMatchObject({ priceVersionId: second.versionId });
+  });
+
+  it("duplicate SKU cannot be published", () => {
+    const version = createPriceVersion(db, { filename: "a.pdf", storagePath: "data/a.pdf", sha256: "a", fileSize: 1 }, "native", [item(), item()], "test");
+    expect(publishPriceVersion(db, version.versionId).ok).toBe(false);
+  });
+
+  it("matches customer SKU queries across punctuation variants", () => {
+    const version = createPriceVersion(db, { filename: "a.pdf", storagePath: "data/a.pdf", sha256: "a", fileSize: 1 }, "native", [{ ...item(), sku: "BTL500" }], "test");
+    expect(publishPriceVersion(db, version.versionId)).toEqual({ ok: true });
+    expect(getPublishedPriceBySku(db, "BTL-500")).toMatchObject({ sku: "BTL500", priceUsdMinor: 1200 });
+    expect(getPublishedPrices(db, "btl 500")).toHaveLength(1);
+  });
+
+  it("single-price PDF rows only publish the 1-19 tier so bulk quantities require human confirmation", () => {
+    const version = createPriceVersion(db, { filename: "single.pdf", storagePath: "data/single.pdf", sha256: "single", fileSize: 1 }, "native", [{ ...item(6200), sku: "MS10", productName: "不无敌", specification: "10mg*10vials", priceTier20Minor: null, priceTier50Minor: null }], "test");
+
+    expect(publishPriceVersion(db, version.versionId)).toEqual({ ok: true });
+
+    const product = getProductByCode(db, "MS10")!;
+    expect(getPriceRules(db, product.id)).toEqual([{ minQty: 1, maxQty: 19, unitPriceMinor: 6200, currency: "USD", moq: null }]);
+    expect(quoteForProduct(db, "MS10", 19)).toMatchObject({ status: "ok", unitPriceMinor: 6200 });
+    expect(quoteForProduct(db, "MS10", 20)).toMatchObject({ status: "no_rule", qty: 20 });
+  });
+});

@@ -3,7 +3,7 @@ import { normalizeText, tokenizeForSearch } from "./faqSearch.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 import type { SemanticIndex } from "./semanticIndex.js";
 
-export type KnowledgeScope = "product" | "faq";
+export type KnowledgeScope = "product" | "faq" | "general";
 
 const COARSE_LIMIT = 60;
 const RESULT_LIMIT = 3;
@@ -53,7 +53,14 @@ interface ChunkRow {
 
 interface KnowledgeChunk {
   content: string;
-  tags: Array<{ type: "sku" | "model"; value: string }>;
+  tags: KnowledgeTag[];
+}
+
+type KnowledgeTagType = "sku" | "model" | "report" | "batch" | "product" | "cas";
+
+interface KnowledgeTag {
+  type: KnowledgeTagType;
+  value: string;
 }
 
 function splitLongText(text: string, prefix: string): string[] {
@@ -75,7 +82,7 @@ function splitLongText(text: string, prefix: string): string[] {
 
 /** Preserve headings, numbered clauses, and table-like rows before using a size window. */
 function extractTags(content: string): KnowledgeChunk["tags"] {
-  const tags = new Map<string, { type: "sku" | "model"; value: string }>();
+  const tags = new Map<string, KnowledgeTag>();
   const matcher = /(?:SKU|产品编码|货号|型号)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/giu;
   for (const match of content.matchAll(matcher)) {
     const value = match[1]?.toUpperCase();
@@ -86,8 +93,50 @@ function extractTags(content: string): KnowledgeChunk["tags"] {
   return [...tags.values()];
 }
 
-function buildChunks(content: string): KnowledgeChunk[] {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
+function extractDocumentTags(title: string, content: string): KnowledgeTag[] {
+  const tags = new Map<string, KnowledgeTag>();
+  const add = (type: KnowledgeTagType, value: string | undefined) => {
+    const normalized = value?.trim().toUpperCase();
+    if (normalized) tags.set(`${type}:${normalized}`, { type, value: normalized });
+  };
+  const source = `${title}\n${content}`;
+  for (const match of source.matchAll(/\b[A-Z]{2,10}-\d{6,}(?:-\d{1,4})?\b/gu)) add("report", match[0]);
+  for (const match of source.matchAll(/(?:Batch|Lot)\s*(?:No\.?|Number)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/giu)) add("batch", match[1]);
+  for (const match of source.matchAll(/Product\s*(?:No\.?|Number)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/giu)) add("product", match[1]);
+  for (const match of source.matchAll(/^\s*Product\s+([A-Za-z][A-Za-z0-9 +%/.-]{2,80}?)(?=\s+(?:CAS|Product\s+No|Batch)|$)/gimu)) add("product", match[1]);
+  // Plain-text catalogs often identify an item as "SKU / Product name (spec)"
+  // rather than using a Markdown heading or a "Product:" label.
+  for (const match of source.matchAll(/^\s*(?:[A-Za-z0-9][A-Za-z0-9_-]{1,63}\s*\/\s*)([A-Za-z0-9][A-Za-z0-9 +%/.-]{2,80}?)(?=\s*[（(])/gmu)) add("product", match[1]);
+  for (const match of source.matchAll(/^\s*##\s+([^\n#]{3,80})\s*$/gmu)) {
+    if (!/(?:规则|业务|问答|说明|注意)/u.test(match[1] ?? "")) add("product", match[1]);
+  }
+  for (const match of source.matchAll(/CAS\s*(?:No\.?)?\s*[:：#]?\s*([0-9-]{5,})/giu)) add("cas", match[1]);
+  return [...tags.values()];
+}
+
+function mergeTags(...groups: KnowledgeTag[][]): KnowledgeTag[] {
+  const tags = new Map<string, KnowledgeTag>();
+  for (const group of groups) for (const tag of group) tags.set(`${tag.type}:${tag.value}`, tag);
+  return [...tags.values()];
+}
+
+function buildChunks(title: string, content: string): KnowledgeChunk[] {
+  const rawLines = content.replace(/\r\n/g, "\n").split("\n");
+  const lines: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!.trim();
+    if (/^(?:问题|问|Q|Question)\s*[:：]/iu.test(line)) {
+      let next = i + 1;
+      while (next < rawLines.length && !rawLines[next]!.trim()) next++;
+      const answer = rawLines[next]?.trim() ?? "";
+      if (/^(?:答案|答|A|Answer)\s*[:：]/iu.test(answer)) {
+        lines.push(`${line}\n${answer}`);
+        i = next;
+        continue;
+      }
+    }
+    lines.push(rawLines[i]!);
+  }
   const chunks: string[] = [];
   let heading = "";
   let buffer: string[] = [];
@@ -117,7 +166,13 @@ function buildChunks(content: string): KnowledgeChunk[] {
   }
   flush();
   const parts = chunks.length > 0 ? chunks : [content.trim()];
-  return parts.map((part) => ({ content: part, tags: extractTags(part) }));
+  const documentTags = extractDocumentTags(title, content);
+  const productTags = documentTags.filter((tag) => tag.type === "product");
+  const hasSingleProduct = productTags.length === 1;
+  return parts.map((part) => {
+    const tagsForPart = documentTags.filter((tag) => tag.type !== "product" || hasSingleProduct || normalizeText(part).includes(normalizeText(tag.value)));
+    return { content: part, tags: mergeTags(tagsForPart, extractTags(part)) };
+  });
 }
 
 function cosine(a: Map<string, number>, b: Map<string, number>): number {
@@ -189,12 +244,38 @@ export function importKnowledgeDocument(
   const insertChunk = db.prepare("INSERT INTO knowledge_chunks (document_id, chunk_index, content) VALUES (?, ?, ?)");
   const insertTerm = db.prepare("INSERT OR IGNORE INTO knowledge_chunk_terms (chunk_id, term) VALUES (?, ?)");
   const insertTag = db.prepare("INSERT OR IGNORE INTO knowledge_chunk_tags (chunk_id, tag_type, tag_value) VALUES (?, ?, ?)");
-  buildChunks(content).forEach((chunk, index) => {
+  buildChunks(title, content).forEach((chunk, index) => {
     const chunkId = Number(insertChunk.run(id, index, chunk.content).lastInsertRowid);
     for (const term of new Set([...tokenizeForSearch(title), ...tokenizeForSearch(chunk.content)])) insertTerm.run(chunkId, term);
     for (const tag of chunk.tags) insertTag.run(chunkId, tag.type, tag.value);
   });
   return id;
+}
+
+/** Add report identity tags to documents imported before report tagging existed. */
+export function backfillKnowledgeDocumentTags(db: Db): number {
+  const documents = db.prepare("SELECT id, title, content FROM knowledge_documents").all() as Array<{ id: number; title: string; content: string }>;
+  const clear = db.prepare("DELETE FROM knowledge_chunk_tags WHERE chunk_id IN (SELECT id FROM knowledge_chunks WHERE document_id = ?)");
+  const chunks = db.prepare("SELECT id, content FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index");
+  const insert = db.prepare("INSERT OR IGNORE INTO knowledge_chunk_tags (chunk_id, tag_type, tag_value) VALUES (?, ?, ?)");
+  db.transaction(() => {
+    for (const document of documents) {
+      clear.run(document.id);
+      const documentTags = extractDocumentTags(document.title, document.content);
+      const productTags = documentTags.filter((tag) => tag.type === "product");
+      const hasSingleProduct = productTags.length === 1;
+      for (const chunk of chunks.all(document.id) as Array<{ id: number; content: string }>) {
+        const tagsForChunk = documentTags.filter((tag) => tag.type !== "product" || hasSingleProduct || normalizeText(chunk.content).includes(normalizeText(tag.value)));
+        for (const tag of mergeTags(tagsForChunk, extractTags(chunk.content))) insert.run(chunk.id, tag.type, tag.value);
+      }
+    }
+  })();
+  return documents.length;
+}
+
+export function deleteKnowledgeDocument(db: Db, documentId: number, semanticIndex?: SemanticIndex): void {
+  semanticIndex?.removeByDocument(documentId);
+  db.prepare("DELETE FROM knowledge_documents WHERE id = ?").run(documentId);
 }
 
 /** Generate vectors after import. A failed embedding call leaves lexical search usable. */
@@ -378,19 +459,46 @@ export function retrieveKnowledge(
   const queryTokens = [...new Set(terms.flatMap(tokenizeForSearch))];
   if (!queryTokens.length) return { status: "empty", hits: [] };
   const scopeMarks = scopes.map(() => "?").join(",");
+  const reportValues = [...new Set(terms.flatMap((term) => [...term.matchAll(/\b[A-Z]{2,10}-\d{6,}(?:-\d{1,4})?\b/gu)].map((match) => match[0]!.toUpperCase())))];
+  const knownProductTags = db.prepare("SELECT DISTINCT tag_value AS value FROM knowledge_chunk_tags WHERE tag_type = 'product'").all() as Array<{ value: string }>;
+  const productValues = knownProductTags
+    .filter((tag) => tag.value.length >= 3 && terms.some((term) => normalizeText(term).includes(normalizeText(tag.value))))
+    .map((tag) => tag.value);
+  const identityValues = reportValues.length > 0 ? reportValues : [...new Set(productValues)];
+  const restrictedDocumentIds = identityValues.length === 0 ? [] : (db.prepare(`SELECT DISTINCT c.document_id AS documentId
+    FROM knowledge_chunk_tags t JOIN knowledge_chunks c ON c.id = t.chunk_id
+    JOIN knowledge_documents d ON d.id = c.document_id
+    WHERE d.status = 'active' AND d.scope IN (${scopeMarks})
+      AND t.tag_type IN ('report', 'batch', 'product') AND t.tag_value IN (${identityValues.map(() => "?").join(",")})`)
+    .all(...scopes, ...identityValues) as Array<{ documentId: number }>).map((row) => row.documentId);
+  const restrictedProductChunkIds = productValues.length === 0 ? [] : (db.prepare(`SELECT DISTINCT t.chunk_id AS chunkId
+    FROM knowledge_chunk_tags t JOIN knowledge_chunks c ON c.id = t.chunk_id
+    JOIN knowledge_documents d ON d.id = c.document_id
+    WHERE d.status = 'active' AND d.scope IN (${scopeMarks})
+      AND t.tag_type = 'product' AND t.tag_value IN (${productValues.map(() => "?").join(",")})`)
+    .all(...scopes, ...productValues) as Array<{ chunkId: number }>).map((row) => row.chunkId);
+  const restrictToReport = restrictedDocumentIds.length > 0;
+  const restrictToProductChunks = restrictedProductChunkIds.length > 0;
   const termMarks = queryTokens.map(() => "?").join(",");
-  const coarse = db.prepare(`SELECT c.id AS chunkId, COUNT(*) AS matched
+  const coarse = db.prepare(`SELECT c.id AS chunkId, c.document_id AS documentId, COUNT(*) AS matched
     FROM knowledge_chunk_terms t JOIN knowledge_chunks c ON c.id = t.chunk_id
     JOIN knowledge_documents d ON d.id = c.document_id
     WHERE d.status = 'active' AND d.scope IN (${scopeMarks}) AND t.term IN (${termMarks})
-    GROUP BY c.id ORDER BY matched DESC, c.id DESC LIMIT ?`).all(...scopes, ...queryTokens, COARSE_LIMIT) as Array<{ chunkId: number; matched: number }>;
+    GROUP BY c.id ORDER BY matched DESC, c.id DESC LIMIT ?`).all(...scopes, ...queryTokens, COARSE_LIMIT)
+    .filter((row) => (!restrictToReport || restrictedDocumentIds.includes(Number((row as { documentId: number }).documentId)))
+      && (!restrictToProductChunks || restrictedProductChunkIds.includes(Number((row as { chunkId: number }).chunkId)))) as Array<{ chunkId: number; documentId: number; matched: number }>;
   const normalizedTerms = terms.map(normalizeText).filter(Boolean);
   const titleDocuments = db.prepare(`SELECT id, title FROM knowledge_documents
     WHERE status = 'active' AND scope IN (${scopeMarks})`).all(...scopes) as Array<{ id: number; title: string }>;
   const titleDocumentIds = titleDocuments
-    .filter((document) => normalizedTerms.some((term) => normalizeText(document.title).includes(term)))
+    .filter((document) => (!restrictToReport || restrictedDocumentIds.includes(document.id)) && !restrictToProductChunks && normalizedTerms.some((term) => normalizeText(document.title).includes(term)))
     .map((document) => document.id);
   const titleCandidates = titleDocumentIds.flatMap((documentId) => {
+    const chunk = db.prepare("SELECT id AS chunkId FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index LIMIT 1")
+      .get(documentId) as { chunkId: number } | undefined;
+    return chunk ? [chunk] : [];
+  });
+  const reportCandidates = (!restrictToProductChunks ? restrictedDocumentIds : []).flatMap((documentId) => {
     const chunk = db.prepare("SELECT id AS chunkId FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index LIMIT 1")
       .get(documentId) as { chunkId: number } | undefined;
     return chunk ? [chunk] : [];
@@ -406,19 +514,24 @@ export function retrieveKnowledge(
   }
   const semantic = [...semanticByChunk.entries()]
     .map(([chunkId, distance]) => ({ chunkId, distance }))
+    .filter((row) => !restrictToProductChunks || restrictedProductChunkIds.includes(row.chunkId))
     .sort((a, b) => a.distance - b.distance || a.chunkId - b.chunkId);
-  if (!coarse.length && !titleCandidates.length && !semantic.length) return { status: "empty", hits: [] };
+  if (!coarse.length && !titleCandidates.length && !reportCandidates.length && !semantic.length) return { status: "empty", hits: [] };
   const coarseIds = [...new Set([
     ...coarse.map((row) => row.chunkId),
     ...titleCandidates.map((row) => row.chunkId),
+    ...reportCandidates.map((row) => row.chunkId),
     ...semantic.map((row) => row.chunkId),
   ])];
   const idMarks = coarseIds.map(() => "?").join(",");
-  const rows = db.prepare(`SELECT c.id AS chunkId, d.id AS documentId, d.title, c.content
-    FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id WHERE c.id IN (${idMarks})`).all(...coarseIds) as ChunkRow[];
+  const rows = (db.prepare(`SELECT c.id AS chunkId, d.id AS documentId, d.title, c.content
+    FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id WHERE c.id IN (${idMarks})`).all(...coarseIds) as ChunkRow[])
+    .filter((row) => (!restrictToReport || restrictedDocumentIds.includes(row.documentId))
+      && (!restrictToProductChunks || restrictedProductChunkIds.includes(row.chunkId)));
   const rrf = new Map<number, number>();
   rankRrf(rrf, coarse.map((row) => row.chunkId));
   rankRrf(rrf, titleCandidates.map((row) => row.chunkId));
+  rankRrf(rrf, reportCandidates.map((row) => row.chunkId));
   rankRrf(rrf, semantic.map((row) => row.chunkId));
   const titleRank = [...rows].filter((row) => normalizedTerms.some((term) => normalizeText(row.title).includes(term))).sort((a, b) => a.title.length - b.title.length).map((row) => row.chunkId);
   rankRrf(rrf, titleRank);

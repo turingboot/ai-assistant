@@ -4,6 +4,10 @@
  * 最小可用:单密码登录 + 产品/价格/FAQ 增删改查 + 导入 + 转人工列表 + 设置。
  * 核心断言是 AC8:后台改价后**不重启**,下一次报价立刻用新价。
  */
+import Database from "better-sqlite3";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createDb, type Db } from "../../src/db/client.js";
 import { createAdminApp } from "../../src/admin/server.js";
@@ -11,6 +15,9 @@ import { quoteForProduct, upsertProduct } from "../../src/domain/products.js";
 import { listFaqs } from "../../src/domain/faqs.js";
 import { createEscalation, listEscalations } from "../../src/domain/escalations.js";
 import { getSetting } from "../../src/domain/settings.js";
+import { createPriceVersion, publishPriceVersion } from "../../src/domain/priceVersions.js";
+import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
+import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/documentFacts.js";
 
 const PASSWORD = "admin-pass";
 let db: Db;
@@ -52,6 +59,29 @@ describe("鉴权(SPEC Q3:最小实现)", () => {
     expect((await get("/admin/products")).status).toBe(200);
   });
 
+  it("浏览器访问跳转到站内登录页，登录后使用会话访问后台", async () => {
+    const instance = app();
+    const redirect = await instance.request("/admin/faqs", { headers: { accept: "text/html" } });
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("location")).toBe("/admin/login");
+
+    const login = await instance.request("/admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ username: "admin", password: PASSWORD }).toString(),
+    });
+    expect(login.status).toBe(303);
+    expect(login.headers.get("location")).toBe("/admin/products");
+    const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
+    expect(cookie).toBeTruthy();
+    expect((await instance.request("/admin/faqs", { headers: { accept: "text/html", cookie: cookie! } })).status).toBe(200);
+
+    const logout = await instance.request("/admin/logout", { method: "POST", headers: { cookie: cookie! } });
+    expect(logout.status).toBe(303);
+    expect(logout.headers.get("location")).toBe("/admin/login");
+    expect((await instance.request("/admin/faqs", { headers: { accept: "text/html", cookie: cookie! } })).status).toBe(302);
+  });
+
   it("所有管理路由都受保护", async () => {
     for (const path of ["/admin/products", "/admin/faqs", "/admin/escalations", "/admin/settings"]) {
       expect((await get(path, false)).status).toBe(401);
@@ -80,7 +110,7 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
     const html = await (await get("/admin/products")).text();
     expect(html).toContain("SKU-X");
     expect(html).toContain("列表测试品");
-    expect(html).toContain("/admin/products/edit?code=SKU-X");
+    expect(html).toContain("openProductEdit");
   });
 
   it("产品编辑页预填产品信息和价格档位", async () => {
@@ -138,6 +168,46 @@ describe("AC8:改价即时生效,无需重启", () => {
   });
 });
 
+describe("PDF 价格表审核", () => {
+  const priceItem = (sku: string, priceUsdMinor: number) => ({
+    sku,
+    productName: sku,
+    specification: "1 pack",
+    priceUsdMinor,
+    priceTier20Minor: null,
+    priceTier50Minor: null,
+    testReportUrl: null,
+    sourcePage: 1,
+    sourceRowBbox: [0, 0, 1, 1] as [number, number, number, number],
+    parseConfidence: 1,
+  });
+
+  it("审核页不预先展示无变化差异,覆盖旧价格时才用弹窗二次确认", async () => {
+    const first = createPriceVersion(db, { filename: "base.pdf", storagePath: "base.pdf", sha256: "base", fileSize: 1 }, "native", [priceItem("UNCHANGED", 1000), priceItem("CONFLICT", 2000)], "test");
+    publishPriceVersion(db, first.versionId);
+    const second = createPriceVersion(db, { filename: "next.pdf", storagePath: "next.pdf", sha256: "next", fileSize: 1 }, "native", [priceItem("UNCHANGED", 1000), priceItem("CONFLICT", 2500), priceItem("NEW", 3000)], "test");
+
+    const html = await (await get(`/admin/products/price-pdf/review?id=${second.versionId}`)).text();
+
+    expect(html).not.toContain("与当前产品列表的差异");
+    expect(html).not.toContain("无变化");
+    expect(html).toContain('id="price-publish-confirm"');
+    expect(html).toContain("确认覆盖已有价格");
+    expect(html).toContain("CONFLICT");
+    expect(html).toContain("Price $20.00");
+    expect(html).toContain("Price $25.00");
+  });
+
+  it("只有新 SKU 时直接按首次识别流程发布,不显示二次确认弹窗", async () => {
+    const version = createPriceVersion(db, { filename: "new.pdf", storagePath: "new.pdf", sha256: "new", fileSize: 1 }, "native", [priceItem("NEW-ONLY", 3000)], "test");
+
+    const html = await (await get(`/admin/products/price-pdf/review?id=${version.versionId}`)).text();
+
+    expect(html).toContain("NEW-ONLY");
+    expect(html).not.toContain('id="price-publish-confirm"');
+  });
+});
+
 describe("FAQ 管理(FR3.1)", () => {
   it("列表与编辑器并列显示并支持分页", async () => {
     for (let index = 1; index <= 9; index += 1) {
@@ -150,6 +220,7 @@ describe("FAQ 管理(FR3.1)", () => {
     expect(firstPage).toContain("faq-actions");
     expect(firstPage).toContain("edit-action");
     expect(firstPage).toContain("delete-action");
+    expect(firstPage.indexOf("faq-list-panel")).toBeLessThan(firstPage.indexOf("faq-editor-panel"));
     expect(firstPage).toContain("问题 1");
     expect(firstPage).not.toContain("问题 9");
     expect(firstPage).toContain("下一页");
@@ -240,6 +311,13 @@ describe("设置(FR3.3 可配置)", () => {
 });
 
 describe("导入页(FR5.2 / AC10)", () => {
+  it("保留独立 Excel/CSV 产品导入页", async () => {
+    const html = await (await get("/admin/products/excel-import")).text();
+    expect(html).toContain("Excel/CSV 产品导入");
+    expect(html).toContain('action="/admin/products/excel-import"');
+    expect(html).toContain('accept=".xlsx,.xls,.csv"');
+  });
+
   it("上传 xlsx 后返回含成功/失败统计的报告页", async () => {
     const XLSX = await import("xlsx");
     const sheet = XLSX.utils.aoa_to_sheet([
@@ -265,5 +343,65 @@ describe("导入页(FR5.2 / AC10)", () => {
     expect(html).toContain("1"); // 成功 1 条
     expect(html).toMatch(/第\s*3\s*行|行\s*3/); // 失败行号
     expect(quoteForProduct(db, "IMP-001", 5)).toMatchObject({ status: "ok" });
+  });
+
+  it("PDF 解析失败时留在导入页显示错误,不返回 Internal Server Error", async () => {
+    const body = new FormData();
+    body.append("file", new Blob([new Uint8Array(Buffer.from("not a pdf"))], { type: "application/pdf" }), "bad.pdf");
+
+    const res = await app().request("/admin/import", {
+      method: "POST",
+      headers: { authorization: auth },
+      body,
+    });
+
+    const html = await res.text();
+    expect(res.status).toBe(400);
+    expect(html).toContain("统一资料导入");
+    expect(html).not.toContain("Internal Server Error");
+  });
+
+  it("导入页同页管理普通资料，并展示真实识别状态、搜索和分页", async () => {
+    const reviewId = importKnowledgeDocument(db, { scope: "general", title: "HPLC 待识别报告", content: "图像" });
+    saveDocumentAnalysis(db, reviewId, "report-hplc.pdf", analyzeDocument("report-hplc.pdf", "图像"));
+    for (let index = 1; index <= 11; index += 1) {
+      importKnowledgeDocument(db, { scope: "general", title: `资料 ${index}`, content: `可搜索内容 ${index}` });
+    }
+
+    const firstPage = await (await get("/admin/import?q=资料")).text();
+    expect(firstPage).toContain("搜索资料");
+    expect(firstPage).toContain("资料 11");
+    expect(firstPage).not.toContain("资料 1</td>");
+    expect(firstPage).toContain("下一页");
+
+    const secondPage = await (await get("/admin/import?q=资料&page=2")).text();
+    expect(secondPage).toContain("资料 1</td>");
+    const beforeDisable = await (await get("/admin/import?page=2")).text();
+    expect(beforeDisable).toContain("需要 OCR");
+
+    const response = await form(app(), "/admin/import/status", { id: String(reviewId), status: "disabled", q: "", page: "1" });
+    expect(response.status).toBe(303);
+    const afterDisable = await (await get("/admin/import")).text();
+    expect(afterDisable).toContain("已停用");
+  });
+
+  it("旧数据库会迁移 knowledge_documents scope 约束以支持普通资料", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "ai-assistant-db-")), "old.sqlite");
+    const oldDb = new Database(path);
+    oldDb.exec(`
+      CREATE TABLE knowledge_documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK (scope IN ('product', 'faq')),
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+    oldDb.close();
+    const migrated = createDb(path);
+
+    expect(() => importKnowledgeDocument(migrated, { scope: "general", title: "普通资料", content: "普通资料内容" })).not.toThrow();
   });
 });

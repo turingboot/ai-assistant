@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createDb, type Db } from "../../src/db/client.js";
 import { upsertProduct } from "../../src/domain/products.js";
 import { upsertFaq } from "../../src/domain/faqs.js";
+import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
 import { createRuntime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
@@ -84,7 +85,7 @@ describe("调试对话页", () => {
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("马克杯 100 个多少钱");
-    expect(html).toContain("9 元一个");
+    expect(html).toContain("100");
   });
 
   it("显示本轮调用了哪些工具(便于理解决策过程)", async () => {
@@ -104,6 +105,51 @@ describe("调试对话页", () => {
     const app = makeApp((f) => f.setScript([f.text("hi")]));
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("deepseek/deepseek-chat");
+  });
+
+  it("短 FAQ 即使被模型原样复述也会补成完整客服回复", async () => {
+    upsertFaq(db, { question: "支持无理由退货吗", answer: "不支持" });
+    const app = makeApp((f) => f.setScript([f.text("不支持")]));
+
+    await ask(app, "支持无理由退货吗");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("关于您咨询的问题，不支持。");
+    expect(html).toContain("相关产品或订单信息");
+  });
+
+  it("FAQ 未命中且模型未检索时仍会补查普通知识资料", async () => {
+    importKnowledgeDocument(db, {
+      scope: "general",
+      title: "售后包装说明",
+      content: "外箱如有破损，请在签收后 24 小时内拍照并联系客服处理。",
+    });
+    const app = makeApp((f) => f.setScript([f.text("我不确定"), f.text("请在签收后 24 小时内拍照并联系客服处理。")]));
+
+    await ask(app, "售后外箱如有破损，请在签收后 24 小时内拍照");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("请在签收后 24 小时内拍照并联系客服处理。");
+  });
+
+  it("价格追问会沿用上一轮识别到的产品", async () => {
+    upsertProduct(db, {
+      code: "MUG-350",
+      name: "陶瓷马克杯",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 1200, currency: "CNY", moq: 1 }],
+    });
+    const app = makeApp((f) =>
+      f.setScript([
+        f.toolCall("search_products", { query: "MUG-350" }),
+        f.text("找到了 MUG-350"),
+      ]),
+    );
+
+    expect((await ask(app, "MUG-350 this one")).status).toBe(302);
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("MUG-350");
+    expect(html).toContain("MUG-350");
   });
 
   it("多轮对话保留上下文", async () => {

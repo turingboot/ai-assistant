@@ -288,6 +288,13 @@ export function extractPricesFromText(text: string): ExtractedPrice[] {
   return prices;
 }
 
+export function isExplicitPriceTable(text: string, prices = extractPricesFromText(text)): boolean {
+  if (prices.length === 0) return false;
+  const hasPriceHeader = /(?:price|unit\s*price|价格|单价|报价|USD|CNY|EUR)/iu.test(text);
+  const hasProductKey = /(?:SKU|产品编码|货号|型号|product\s*(?:code|id))/iu.test(text);
+  return hasPriceHeader && (hasProductKey || prices.length >= 2);
+}
+
 export async function extractDocumentText(buffer: Buffer, filename: string): Promise<string> {
   const extension = filename.split(".").pop()?.toLowerCase();
   if (extension === "docx") return (await mammoth.extractRawText({ buffer })).value.trim();

@@ -7,10 +7,18 @@ export interface SemanticHit {
   distance: number;
 }
 
+export interface FaqSemanticHit {
+  faqId: number;
+  distance: number;
+}
+
 export interface SemanticIndex {
   upsert(chunkId: number, embedding: readonly number[]): void;
   removeByDocument(documentId: number): void;
   search(queryEmbedding: readonly number[], scopes: readonly KnowledgeScope[], limit: number): SemanticHit[];
+  upsertFaq(faqId: number, embedding: readonly number[]): void;
+  removeFaq(faqId: number): void;
+  searchFaq(queryEmbedding: readonly number[], limit: number): FaqSemanticHit[];
 }
 
 interface VectorConfigRow {
@@ -54,6 +62,7 @@ export class SqliteVecSemanticIndex implements SemanticIndex {
     } else if (!existing.model) {
       db.prepare("UPDATE knowledge_vector_config SET model = ? WHERE id = 1").run(model);
     }
+    db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS faq_vectors USING vec0(embedding float[${dimension}])`);
   }
 
   upsert(chunkId: number, embedding: readonly number[]): void {
@@ -84,5 +93,22 @@ export class SqliteVecSemanticIndex implements SemanticIndex {
       ORDER BY v.distance`)
       .all(vector, candidateLimit, ...scopes) as Array<{ chunkId: number; distance: number }>;
     return rows.slice(0, limit);
+  }
+
+  upsertFaq(faqId: number, embedding: readonly number[]): void {
+    const vector = embeddingBlob(embedding, this.dimension);
+    this.db.prepare("DELETE FROM faq_vectors WHERE rowid = ?").run(BigInt(faqId));
+    this.db.prepare("INSERT INTO faq_vectors (rowid, embedding) VALUES (?, ?)").run(BigInt(faqId), vector);
+  }
+
+  removeFaq(faqId: number): void {
+    this.db.prepare("DELETE FROM faq_vectors WHERE rowid = ?").run(BigInt(faqId));
+  }
+
+  searchFaq(queryEmbedding: readonly number[], limit: number): FaqSemanticHit[] {
+    if (limit <= 0) return [];
+    const vector = embeddingBlob(queryEmbedding, this.dimension);
+    return this.db.prepare(`SELECT rowid AS faqId, distance FROM faq_vectors
+      WHERE embedding MATCH ? ORDER BY distance LIMIT ?`).all(vector, limit) as FaqSemanticHit[];
   }
 }

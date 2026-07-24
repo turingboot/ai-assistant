@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS products (
   description TEXT,
   spec        TEXT,
   image_url   TEXT,
+  test_report_url TEXT,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL
 );
@@ -54,6 +55,8 @@ CREATE TABLE IF NOT EXISTS faqs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   question   TEXT NOT NULL,
   answer     TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+  product_code TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -105,7 +108,7 @@ CREATE TABLE IF NOT EXISTS import_logs (
 -- Imported reference material is separate from quoteable product data.
 CREATE TABLE IF NOT EXISTS knowledge_documents (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  scope      TEXT NOT NULL CHECK (scope IN ('product', 'faq')),
+  scope      TEXT NOT NULL CHECK (scope IN ('product', 'faq', 'general')),
   title      TEXT NOT NULL,
   content    TEXT NOT NULL,
   status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
@@ -114,6 +117,14 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_documents_scope_status
   ON knowledge_documents(scope, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS product_aliases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  alias TEXT NOT NULL,
+  UNIQUE(product_id, alias)
+);
+CREATE INDEX IF NOT EXISTS idx_product_aliases_alias ON product_aliases(alias);
 
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,7 +149,7 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_chunk_terms_term ON knowledge_chunk_ter
 -- can still use lexical and semantic recall.
 CREATE TABLE IF NOT EXISTS knowledge_chunk_tags (
   chunk_id  INTEGER NOT NULL REFERENCES knowledge_chunks(id) ON DELETE CASCADE,
-  tag_type  TEXT NOT NULL CHECK (tag_type IN ('sku', 'model')),
+    tag_type  TEXT NOT NULL CHECK (tag_type IN ('sku', 'model', 'report', 'batch', 'product', 'cas')),
   tag_value TEXT NOT NULL,
   PRIMARY KEY (chunk_id, tag_type, tag_value)
 );
@@ -218,6 +229,61 @@ CREATE TABLE IF NOT EXISTS price_review_candidates (
   reason           TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_price_review_candidates_batch ON price_review_candidates(batch_id);
+
+-- Price PDFs are immutable source records. They intentionally do not reference
+-- knowledge_documents: pricing must never enter the vector knowledge pipeline.
+CREATE TABLE IF NOT EXISTS price_source_pdfs (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  original_filename TEXT NOT NULL,
+  storage_path      TEXT NOT NULL UNIQUE,
+  sha256            TEXT NOT NULL,
+  file_size         INTEGER NOT NULL,
+  created_at        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS price_versions (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_pdf_id       INTEGER NOT NULL REFERENCES price_source_pdfs(id) ON DELETE RESTRICT,
+  status              TEXT NOT NULL CHECK (status IN ('draft', 'needs_review', 'published', 'superseded', 'rejected')),
+  parser_type         TEXT NOT NULL CHECK (parser_type IN ('native', 'ocr')),
+  coverage            TEXT NOT NULL DEFAULT 'full_catalog' CHECK (coverage IN ('full_catalog', 'patch')),
+  validation_errors   TEXT NOT NULL DEFAULT '[]',
+  parser_version      TEXT NOT NULL,
+  created_at          INTEGER NOT NULL,
+  reviewed_at         INTEGER,
+  published_at        INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_price_versions_status ON price_versions(status, published_at);
+
+CREATE TABLE IF NOT EXISTS price_version_items (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  price_version_id  INTEGER NOT NULL REFERENCES price_versions(id) ON DELETE CASCADE,
+  sku               TEXT NOT NULL,
+  product_name      TEXT NOT NULL,
+  specification     TEXT NOT NULL,
+  price_usd_minor   INTEGER NOT NULL,
+  price_tier_20_minor INTEGER,
+  price_tier_50_minor INTEGER,
+  currency          TEXT NOT NULL DEFAULT 'USD',
+  test_report_url   TEXT,
+  source_pdf_id     INTEGER NOT NULL REFERENCES price_source_pdfs(id) ON DELETE RESTRICT,
+  source_page       INTEGER NOT NULL,
+  source_row_index  INTEGER NOT NULL DEFAULT 0,
+  source_row_bbox   TEXT NOT NULL,
+  parse_confidence  REAL NOT NULL CHECK (parse_confidence >= 0 AND parse_confidence <= 1),
+  review_note       TEXT,
+  UNIQUE(price_version_id, sku)
+);
+CREATE INDEX IF NOT EXISTS idx_price_version_items_version_sku ON price_version_items(price_version_id, sku);
+
+-- The only table read by customer price tools. It is updated atomically when
+-- a reviewed version is published, so drafts can never leak into quotes.
+CREATE TABLE IF NOT EXISTS current_price_items (
+  sku                 TEXT PRIMARY KEY,
+  price_version_item_id INTEGER NOT NULL REFERENCES price_version_items(id) ON DELETE RESTRICT,
+  price_version_id    INTEGER NOT NULL REFERENCES price_versions(id) ON DELETE RESTRICT,
+  updated_at          INTEGER NOT NULL
+);
 
 -- Background queue for retrying failed vector indexing.
 -- A document stays searchable via deterministic lexical recall even while pending.

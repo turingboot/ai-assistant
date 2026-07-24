@@ -11,6 +11,7 @@ export interface ChatTurn {
 export interface ChatBackend {
   send(sessionId: string, text: string): Promise<{ reply: string; tools: string[]; ms: number }>;
   reset(sessionId: string): void;
+  resetAll(): void;
 }
 
 const SESSION_ID = "debug-console";
@@ -43,6 +44,16 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
         <button type="submit" id="chat-submit">发送</button>
       </form>
       <div class="samples" style="margin-top:12px">${examples.map((question) => `<a href="/admin/chat/ask?q=${encodeURIComponent(question)}">${escapeHtml(question)}</a>`).join("")}</div>
+      <script>
+        let chatSubmitting = false;
+        const chatForm = document.getElementById("chat-form");
+        const chatSubmit = document.getElementById("chat-submit");
+        chatForm?.addEventListener("submit", () => {
+          if (chatSubmitting) return;
+          chatSubmitting = true;
+          if (chatSubmit) chatSubmit.disabled = true;
+        });
+      </script>
       <div class="card" style="margin-top:16px"><div class="hint">此页面与真实客服使用相同的客服逻辑。当前模型：<code>${escapeHtml(modelLabel)}</code></div><form method="post" action="/admin/chat/reset"><button type="submit" class="danger">清空对话</button></form></div>`);
   };
 

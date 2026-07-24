@@ -12,16 +12,18 @@ import { formatMinor } from "../../domain/quote.js";
 import {
   getPriceRules,
   getProductByCode,
+  listProducts,
   quoteForProduct,
   searchProductsByKeyword,
 } from "../../domain/products.js";
 import { searchFaqs } from "../../domain/faqs.js";
 import { retrieveKnowledge } from "../../domain/knowledge.js";
-import { answerableDocumentIds, listDocumentFacts } from "../../domain/documentFacts.js";
+import { answerableDocumentIds, getDocumentAnalysis, listDocumentFacts } from "../../domain/documentFacts.js";
 import { findConfirmedDocumentLinks } from "../../domain/documentLinks.js";
 import type { EmbeddingProvider } from "../../domain/embeddings.js";
 import type { SemanticIndex } from "../../domain/semanticIndex.js";
 import { createEscalation } from "../../domain/escalations.js";
+import { getPublishedPrices } from "../../domain/priceVersions.js";
 import type { BrainTool } from "../agent.js";
 
 export interface CustomerToolContext {
@@ -39,8 +41,53 @@ const text = (body: string) => ({
   details: {},
 });
 
+function productMatches(db: Db, query: string) {
+  const normalize = (value: string) => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
+  const normalizedQuery = normalize(query);
+  const exact = listProducts(db).filter((product) => normalize(product.name) === normalizedQuery);
+  return exact.length > 0 ? exact : searchProductsByKeyword(db, query);
+}
+
 function describeTier(minQty: number, maxQty: number | null): string {
   return maxQty === null ? `${minQty} 件及以上` : `${minQty}–${maxQty} 件`;
+}
+
+/**
+ * Resolve an explicit price question without relying on a model deciding to
+ * call a tool. It reads the database on every call, so published catalog
+ * changes are immediately visible to the debug conversation.
+ */
+export function resolveQuoteText(db: Db, query: string): string {
+  const prices = getPublishedPrices(db, query);
+  if (prices.length) {
+    const lines = prices.slice(0, 8).map((price) => [
+      `SKU:${price.sku}`,
+      `产品:${price.productName}`,
+      `规格:${price.specification}`,
+      `Price/USD:$${formatMinor(price.priceUsdMinor)}`,
+      `20+ Kit:${price.priceTier20Minor === null ? "-" : `$${formatMinor(price.priceTier20Minor)}`}`,
+      `50+ Kit:${price.priceTier50Minor === null ? "-" : `$${formatMinor(price.priceTier50Minor)}`}`,
+      `报告链接:${price.testReportUrl ?? "-"}`,
+    ].join("\n"));
+    return prices.length > 1 ? `找到多个可报价规格，请客户确认 SKU 或规格：\n${lines.join("\n\n")}` : lines[0]!;
+  }
+
+  const hits = productMatches(db, query);
+  if (hits.length === 1) {
+    const product = hits[0]!;
+    const rules = getPriceRules(db, product.id);
+    if (rules.length) return [
+      `产品:${product.name} (${product.code})`,
+      product.spec ? `规格:${product.spec}` : null,
+      ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}:${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `，起订量:${rule.moq}` : ""}`),
+    ].filter((line): line is string => line !== null).join("\n");
+  }
+  if (hits.length > 1) return `找到多个产品，请客户确认 SKU 或规格：\n${hits.slice(0, 8).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`;
+  return "未找到已发布价格，无法报价；请核对产品、规格或转人工。";
+}
+
+export function isPriceQuestion(text: string): boolean {
+  return /(多少钱|价格|报价|price|how\s+much|quote)/iu.test(text);
 }
 
 export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
@@ -57,7 +104,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       quantity: Type.Optional(Type.Number({ description: "客户想要的数量（可选）。如果已知数量请传入；如果客户没给数量则不传" })),
     }),
     execute: async (_id: string, params: { query: string; quantity?: number }) => {
-      const hits = searchProductsByKeyword(db, params.query);
+      const hits = productMatches(db, params.query);
       if (hits.length === 0) {
         return text(`没有找到与「${params.query}」匹配的产品。`);
       }
@@ -73,7 +120,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
               `单价:${formatMinor(result.unitPriceMinor)} ${result.currency}`,
               `总价:${formatMinor(result.totalMinor)} ${result.currency}`,
             ];
-            if (result.moq !== null) lines.push(`起订量:${result.moq} 件`);
+            if (result.moq !== null && result.moq > result.tier.minQty) lines.push(`起订量:${result.moq} 件`);
             return text(lines.join("\n"));
           }
           case "product_not_found":
@@ -93,6 +140,27 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         return `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""} — ${price}`;
       });
       return text(`找到 ${hits.length} 个产品，请告诉我要哪个、要多少件：\n${lines.join("\n")}`);
+    },
+  };
+
+  const searchProducts: BrainTool = {
+    name: "search_products",
+    label: "搜索产品",
+    description: "按关键词搜索产品编码、名称和规格；只用于识别产品，不返回价格。客户问价格时必须继续调用 get_quote。",
+    parameters: Type.Object({
+      query: Type.String({ description: "产品关键词、名称、规格或编码" }),
+    }),
+    execute: async (_id: string, params: { query: string }) => {
+      const hits = searchProductsByKeyword(db, params.query);
+      if (hits.length > 0) return text(hits.map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n"));
+
+      const publishedPrices = getPublishedPrices(db, params.query);
+      if (publishedPrices.length > 0) {
+        return text(publishedPrices.slice(0, 10)
+          .map((price) => `- ${price.sku} ${price.productName}${price.specification ? ` (${price.specification})` : ""}`)
+          .join("\n"));
+      }
+      return text(`没有找到与「${params.query}」匹配的产品。`);
     },
   };
 
@@ -161,7 +229,22 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       product: Type.String({ description: "明确的产品编码或完整产品名称" }),
     }),
     execute: async (_id: string, params: { product: string }) => {
-      const links = findConfirmedDocumentLinks(db, params.product);
+      const products = searchProductsByKeyword(db, params.product);
+      const queries = [...new Set([params.product, ...products.flatMap((product) => [product.code, product.name])])];
+      const links = [...new Map(queries.flatMap((query) => findConfirmedDocumentLinks(db, query)).map((link) => [link.id, link])).values()];
+      const catalogReports = products.filter((product) => product.testReportUrl).map((product) => ({
+        code: product.code,
+        name: product.name,
+        specification: product.spec,
+        url: product.testReportUrl!,
+      }));
+      if (!links.length && !catalogReports.length) {
+        const variants = products.length > 0
+          ? products.map((product) => `${product.code}${product.spec ? ` (${product.spec})` : ""}: no confirmed report link`).join("\n")
+          : "No matching product code was identified.";
+        return text(`[INTERNAL report coverage: no confirmed report link is associated with the requested product.\n${variants}\nTell the customer which codes were checked. Do not automatically escalate solely because no link is currently associated; only escalate if the customer asks for manual follow-up.]`);
+      }
+      if (catalogReports.length) return text(catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"));
       if (!links.length) return text("[内部检测报告链接结果：未找到该产品已确认的报告链接。不得用相似产品链接替代，也不得声称产品没有问题或检测合格。]");
       return text(links.map((link) => `产品:${link.productName ?? link.productCode ?? params.product}\n规格:${link.specification ?? "未记录"}\n检测报告链接:${link.url}\n说明: 此链接仅表示已确认的外部报告入口，不包含可直接转述的检测数值。`).join("\n\n"));
     },
@@ -188,17 +271,29 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       if (semanticSearch) {
         try {
           const queryEmbeddings = await semanticSearch.provider.embed(terms);
-          documents = retrieveKnowledge(db, terms, ["faq", "product"], semanticSearch.index, queryEmbeddings);
+          documents = retrieveKnowledge(db, terms, ["faq", "product", "general"], semanticSearch.index, queryEmbeddings);
         } catch {
-          documents = retrieveKnowledge(db, terms, ["faq", "product"]);
+          documents = retrieveKnowledge(db, terms, ["faq", "product", "general"]);
         }
       } else {
-        documents = retrieveKnowledge(db, terms, ["faq", "product"]);
+        documents = retrieveKnowledge(db, terms, ["faq", "product", "general"]);
       }
-      const answerable = answerableDocumentIds(db, documents.hits.map((document) => document.documentId));
-      documents = { ...documents, hits: documents.hits.filter((document) => answerable.has(document.documentId)) };
-      if (documents.hits.length === 0 && documents.status === "ok") {
-        documents = { status: "empty", hits: [] };
+      const matchedDocuments = documents.hits;
+      const answerable = answerableDocumentIds(db, matchedDocuments.map((document) => document.documentId));
+      documents = { ...documents, hits: matchedDocuments.filter((document) => answerable.has(document.documentId)) };
+      if (documents.hits.length === 0) {
+        const unreadableHplc = matchedDocuments.find((document) => {
+          const analysis = getDocumentAnalysis(db, document.documentId);
+          return analysis?.documentType === "hplc" && analysis.extractionStatus === "needs_review";
+        });
+        if (unreadableHplc) {
+          createEscalation(db, {
+            waId,
+            reason: `扫描型 HPLC 报告需要 OCR 或人工核对: ${unreadableHplc.title}`,
+          });
+          return text(`[内部提示：已找到《${unreadableHplc.title}》，但它是扫描型 HPLC 报告，当前没有提取到可读的检测文本。不要编造检测项目、数值或质量结论；请自然说明这份报告暂时无法读取检测项目，已转人工核对原件。]`);
+        }
+        if (documents.status === "ok") documents = { status: "empty", hits: [] };
       }
       if (hits.length > 0) {
         return text(hits.map((f) => `问:${f.question}\n答:${f.answer}`).join("\n\n"));
@@ -251,5 +346,76 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     },
   };
 
-  return [searchAndQuote, getProductDetails, lookupProductFacts, lookupQualityReport, lookupQualityReportLink, searchFaq, escalateToHuman];
+  const getQuote: BrainTool = {
+    name: "get_quote",
+    label: "查询已发布价格",
+    description: "客户问价格、报价或批量价时必须调用。可按 SKU、产品名称或规格查询已发布 PDF 价格；若没有 PDF 发布价，可回退到后台产品表中已配置的正式价格规则。不要改用产品资料工具，也不得猜测价格。",
+    parameters: Type.Object({
+      query: Type.Optional(Type.String({ description: "客户提供的 SKU、产品名称或规格" })),
+      product_code: Type.Optional(Type.String({ description: "兼容旧链路的产品编码；新调用优先使用 query" })),
+      quantity: Type.Optional(Type.Number({ description: "兼容旧链路的询价数量" })),
+    }),
+    execute: async (_id: string, params: { query?: string; product_code?: string; quantity?: number }) => {
+      const query = params.query ?? params.product_code ?? "";
+      // The current product catalog and its active rules are the only quote source.
+      // Historical PDF snapshots remain available to the admin review workflow only.
+      const prices: ReturnType<typeof getPublishedPrices> = [];
+      if (!params.product_code && params.quantity !== undefined) {
+        const matches = productMatches(db, query);
+        if (matches.length === 1) params = { ...params, product_code: matches[0]!.code };
+      }
+      if (!prices.length && params.product_code && params.quantity !== undefined) {
+        const exactProduct = getProductByCode(db, params.product_code);
+        const embeddedProducts = exactProduct ? [exactProduct] : searchProductsByKeyword(db, params.product_code);
+        const productCode = embeddedProducts.length === 1 ? embeddedProducts[0]!.code : params.product_code;
+        const result = quoteForProduct(db, productCode, params.quantity);
+        switch (result.status) {
+          case "ok":
+            return text([
+              `产品编码:${productCode}`,
+              `数量:${result.qty}`,
+              `单价:${formatMinor(result.unitPriceMinor)} ${result.currency}`,
+              `总价:${formatMinor(result.totalMinor)} ${result.currency}`,
+              result.moq !== null && result.moq > result.tier.minQty ? `起订量:${result.moq}` : null,
+            ].filter((line): line is string => line !== null).join("\n"));
+          case "product_not_found":
+            return text(`未找到编码为 ${result.code} 的产品，无法报价。`);
+          case "below_moq":
+            return text(`该产品起订量为 ${result.moq}，当前数量低于起订量，无法报价。`);
+          case "no_rule":
+            return text(`价格规则未覆盖 ${result.qty} 这个数量，无法报价。`);
+          case "invalid_qty":
+            return text("数量不合法，无法报价；请向客户确认具体件数。");
+        }
+      }
+      if (!prices.length) {
+        const hits = productMatches(db, query);
+        if (hits.length === 1) {
+          const product = hits[0]!;
+          const rules = getPriceRules(db, product.id);
+          if (rules.length > 0) {
+            return text([
+              `产品:${product.name} (${product.code})`,
+              product.spec ? `规格:${product.spec}` : null,
+              ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}:${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `，起订量:${rule.moq}` : ""}`),
+            ].filter((line): line is string => line !== null).join("\n"));
+          }
+        }
+        if (hits.length > 1) return text(`找到多个产品，请客户确认 SKU 或规格：\n${hits.slice(0, 8).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
+        return text("未找到已发布价格，无法报价；请核对产品、规格或转人工。");
+      }
+      const lines = prices.slice(0, 8).map((price) => [
+        `SKU:${price.sku}`,
+        `产品:${price.productName}`,
+        `规格:${price.specification}`,
+        `Price/USD:$${formatMinor(price.priceUsdMinor)}`,
+        `20+ Kit:${price.priceTier20Minor === null ? "-" : `$${formatMinor(price.priceTier20Minor)}`}`,
+        `50+ Kit:${price.priceTier50Minor === null ? "-" : `$${formatMinor(price.priceTier50Minor)}`}`,
+        `报告链接:${price.testReportUrl ?? "-"}`,
+      ].join("\n"));
+      return text(prices.length > 1 ? `找到多个可报价规格，请客户确认 SKU 或规格：\n${lines.join("\n\n")}` : lines[0]!);
+    },
+  };
+
+  return [getQuote, searchProducts, getProductDetails, lookupProductFacts, lookupQualityReport, lookupQualityReportLink, searchFaq, escalateToHuman];
 }

@@ -146,7 +146,7 @@ export function searchFaqsScored(
   if (terms.length === 0) return [];
 
   const rows = db
-    .prepare("SELECT id, question, answer, updated_at AS updatedAt FROM faqs")
+    .prepare("SELECT id, question, answer, status, product_code AS productCode, updated_at AS updatedAt FROM faqs WHERE status = 'active'")
     .all() as Array<Faq & { updatedAt: number }>;
   if (rows.length === 0) return [];
 
@@ -161,7 +161,7 @@ export function searchFaqsScored(
     .map((faq, index) => {
       const questionVector = weightedVector(questionTokens[index]!, idf, fallbackIdf);
       const answerVector = weightedVector(tokenizeForSearch(faq.answer), idf, fallbackIdf);
-      const score = Math.max(
+      const baseScore = Math.max(
         ...termVectors.map((termVector) =>
           Math.max(
             cosine(termVector, questionVector),
@@ -169,6 +169,8 @@ export function searchFaqsScored(
           ),
         ),
       );
+      const productBoost = faq.productCode && terms.some((term) => normalizeText(term).includes(normalizeText(faq.productCode!))) ? 0.2 : 0;
+      const score = baseScore + productBoost;
       return { ...faq, score };
     })
     .filter((faq) => faq.score >= threshold)

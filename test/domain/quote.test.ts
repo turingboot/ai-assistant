@@ -87,6 +87,17 @@ describe("computeQuote — 拒绝报价的情形(AC3:禁止编造)", () => {
     expect(computeQuote(tieredRules, 10)).toMatchObject({ status: "ok" });
   });
 
+  it("后续批量档 MOQ 不会覆盖首档 1-19 的单件报价", () => {
+    const pdfRules: PriceRule[] = [
+      { minQty: 1, maxQty: 19, unitPriceMinor: 16000, currency: "USD", moq: null },
+      { minQty: 20, maxQty: 49, unitPriceMinor: 15800, currency: "USD", moq: 20 },
+      { minQty: 50, maxQty: null, unitPriceMinor: 15500, currency: "USD", moq: 50 },
+    ];
+    expect(computeQuote(pdfRules, 1)).toMatchObject({ status: "ok", unitPriceMinor: 16000 });
+    expect(computeQuote(pdfRules, 19)).toMatchObject({ status: "ok", unitPriceMinor: 16000 });
+    expect(computeQuote(pdfRules, 20)).toMatchObject({ status: "ok", unitPriceMinor: 15800 });
+  });
+
   it("数量非正整数 → invalid_qty", () => {
     expect(computeQuote(tieredRules, 0)).toMatchObject({ status: "invalid_qty" });
     expect(computeQuote(tieredRules, -5)).toMatchObject({ status: "invalid_qty" });

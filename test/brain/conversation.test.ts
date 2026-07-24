@@ -106,6 +106,7 @@ describe("系统提示接入", () => {
       "get_quote",
       "lookup_product_facts",
       "lookup_quality_report",
+      "lookup_quality_report_link",
       "search_faq",
       "search_products",
     ]);

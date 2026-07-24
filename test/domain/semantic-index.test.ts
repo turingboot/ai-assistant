@@ -7,6 +7,7 @@ import {
 } from "../../src/domain/knowledge.js";
 import { SqliteVecSemanticIndex } from "../../src/domain/semanticIndex.js";
 import type { EmbeddingProvider } from "../../src/domain/embeddings.js";
+import { indexFaq, upsertFaq } from "../../src/domain/faqs.js";
 
 let db: Db;
 
@@ -15,6 +16,14 @@ beforeEach(() => {
 });
 
 describe("SQLite semantic knowledge index", () => {
+  it("stores FAQ vectors by faqId, separate from knowledge chunks", async () => {
+    const faqId = upsertFaq(db, { question: "支持退货吗", answer: "支持。" });
+    const index = new SqliteVecSemanticIndex(db, 3);
+    const provider: EmbeddingProvider = { embed: async (inputs) => inputs.map(() => [0, 1, 0]) };
+    await indexFaq(db, faqId, provider, index);
+    expect(index.searchFaq([0, 1, 0], 1)[0]?.faqId).toBe(faqId);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks").get()).toMatchObject({ count: 0 });
+  });
   it("adds semantic recall to lexical retrieval without changing document scope", async () => {
     const documentId = importKnowledgeDocument(db, {
       scope: "product",
@@ -43,6 +52,49 @@ describe("SQLite semantic knowledge index", () => {
       FROM knowledge_chunk_tags WHERE chunk_id IN (SELECT id FROM knowledge_chunks WHERE document_id = ?)`)
       .all(documentId);
     expect(tags).toContainEqual({ type: "model", value: "AL-100" });
+  });
+
+  it("inherits report identity tags into every COA chunk and hard-filters by report number", () => {
+    const trd = importKnowledgeDocument(db, {
+      scope: "general",
+      title: "TRD-26040101 COA.pdf",
+      content: "Certificate of Analysis\nProduct No.: TRD\nBatch No.: TRD-26040101\nPurity: 99.8%\nAssay: Pass",
+    });
+    importKnowledgeDocument(db, {
+      scope: "general",
+      title: "TRD-26040202 COA.pdf",
+      content: "Certificate of Analysis\nProduct No.: TRD\nBatch No.: TRD-26040202\nPurity: 98.1%\nAssay: Fail",
+    });
+
+    const tags = db.prepare(`SELECT COUNT(*) AS count FROM knowledge_chunk_tags
+      WHERE chunk_id IN (SELECT id FROM knowledge_chunks WHERE document_id = ?) AND tag_type = 'report' AND tag_value = 'TRD-26040101'`)
+      .get(trd) as { count: number };
+    expect(tags.count).toBeGreaterThan(0);
+
+    const result = retrieveKnowledge(db, ["TRD-26040101 purity"], ["general"]);
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]?.documentId).toBe(trd);
+    expect(result.hits[0]?.content).toContain("99.8%");
+    expect(result.hits[0]?.content).not.toContain("98.1%");
+  });
+
+  it("hard-filters a named product away from an unrelated quality report", () => {
+    const productDocument = importKnowledgeDocument(db, {
+      scope: "general",
+      title: "product-knowledge-demo.md",
+      content: "## Acetic Acid solution 1%\n演示特点：容量区分明显，便于测试产品介绍检索。",
+    });
+    importKnowledgeDocument(db, {
+      scope: "general",
+      title: "TRD-26040101 COA.pdf",
+      content: "Certificate of Analysis\nProduct Tirzepatide\nBatch No.: TRD-26040101\npH: 6.5-8.5\nHPLC: Pass",
+    });
+
+    const result = retrieveKnowledge(db, ["Acetic Acid solution 1% 有什么特点"], ["general"]);
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]?.documentId).toBe(productDocument);
+    expect(result.hits[0]?.content).toContain("容量区分明显");
+    expect(result.hits[0]?.content).not.toContain("pH");
   });
 
   it("keeps document prices out of formal quote rules", () => {

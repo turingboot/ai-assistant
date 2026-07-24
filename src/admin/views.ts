@@ -16,10 +16,10 @@ const STYLE = `
   * { box-sizing: border-box; }
   body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; margin: 0; min-height: 100vh;
          background: #f7f9fc; color: #1e293b; display: flex; }
-  aside { position: sticky; top: 0; width: 256px; height: 100vh; flex: 0 0 256px; padding: 0 10px; overflow-y: auto; background: #213b6b; }
+  aside { position: sticky; top: 0; width: 256px; height: 100vh; flex: 0 0 256px; padding: 0 10px; overflow-y: auto; background: #213b6b; display: flex; flex-direction: column; }
   .brand { display: flex; align-items: center; min-height: 64px; color: #eef4ff; font-size: 16px; font-weight: 600; letter-spacing: 0;
            padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,.1); margin-bottom: 14px; }
-  nav { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding-bottom: 20px; }
+  nav { display: flex; flex: 1; flex-direction: column; align-items: stretch; gap: 4px; padding-bottom: 20px; }
   nav a { display: flex; align-items: center; gap: 16px; min-height: 52px; color: #becbe1; text-decoration: none; font-size: 15px; line-height: 22px; padding: 0 16px; border-radius: 16px; }
   nav a:hover { background: rgba(71, 126, 244, .35); color: #fff; }
   nav a.active { font-weight: 600; color: #fff; background: #2f68ed; box-shadow: 0 4px 10px rgba(23, 67, 164, .2); }
@@ -34,16 +34,24 @@ const STYLE = `
   nav .submenu { margin: 2px 0 5px 24px; padding-left: 8px; border-left: 1px solid rgba(190, 203, 225, .38); }
   nav .submenu a { min-height: 42px; gap: 10px; font-size: 13px; padding: 0 10px; border-radius: 10px; }
   nav .submenu .nav-icon { width: 18px; height: 18px; flex-basis: 18px; }
+  .nav-logout { margin: auto 0 0; padding-top: 16px; border-top: 1px solid rgba(190, 203, 225, .2); }
+  .nav-logout button { width: 100%; min-height: 44px; border: 0; border-radius: 10px; padding: 0 16px; color: #becbe1; background: transparent; text-align: left; font: inherit; font-size: 14px; cursor: pointer; }
+  .nav-logout button:hover { color: #fff; background: rgba(71, 126, 244, .35); }
   .admin-content { min-width: 0; width: 100%; }
   .page-header { display: flex; align-items: center; min-height: 64px; padding: 0 40px; background: #fff; border-bottom: 1px solid #e2e8f0; }
   main { width: 100%; max-width: 1600px; margin: 0 auto; padding: 24px 40px 48px; }
   h1 { font-size: 16px; line-height: 24px; margin: 0; font-weight: 650; color: #0f172a; letter-spacing: 0; }
   h2 { font-size: 15px; margin: 0 0 14px; color: #0f172a; }
   .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 18px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04); }
-  .faq-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, .85fr); gap: 18px; align-items: start; }
+  .search-form { display: flex; align-items: end; gap: 10px; margin: 0 0 16px; }
+  .search-form label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .search-form input { max-width: 420px; }
+  .search-form button { margin: 0; }
+  .search-form .cancel-link { margin: 0; }
+  .faq-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(360px, .8fr); grid-template-areas: "list editor"; gap: 18px; align-items: start; }
   .faq-panel { min-width: 0; padding: 0; overflow: hidden; }
-  .faq-list-panel { border-top: 3px solid #2f68ed; }
-  .faq-editor-panel { border-top: 3px solid #8b5cf6; padding: 20px; }
+  .faq-list-panel { grid-area: list; border-top: 3px solid #2f68ed; }
+  .faq-editor-panel { grid-area: editor; border-top: 3px solid #14b8a6; padding: 20px; }
   .faq-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 18px 10px; }
   .faq-panel h2 { margin: 0; }
   .faq-total, .editor-state { color: #64748b; font-size: 12px; }
@@ -79,6 +87,26 @@ const STYLE = `
   .page-count { color: #64748b; font-size: 13px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    .price-review-table th, .price-review-table td { text-align: center; vertical-align: middle; }
+    .price-product { vertical-align: top !important; min-width: 220px; }
+    .price-product div { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .price-spec { white-space: normal; min-width: 180px; }
+    .price-actions { display: flex; justify-content: center; gap: 6px; white-space: nowrap; }
+    .review-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+    .review-actions form { margin: 0; }
+    .review-actions button { margin: 0; }
+    .review-actions .cancel-link { margin: 0; }
+    .error { position: relative; }
+    .error-line { display: grid; grid-template-columns: minmax(0, 1fr) 72px; align-items: center; gap: 12px; min-height: 34px; }
+    .error-line + .error-line { margin-top: 6px; padding-top: 6px; border-top: 1px solid #fecdca; }
+    .error-jump { width: 72px; min-height: 28px; margin: 0; padding: 0 8px; font-size: 12px; background: #fff; color: #b42318; border: 1px solid #fecdca; }
+    .error-jump:hover { background: #fee4e2; color: #912018; }
+    @keyframes price-row-alert { 0%, 100% { background: transparent; } 25%, 75% { background: #fee4e2; } }
+    .price-row-alert td { animation: price-row-alert .9s ease-in-out 2; }
+  dialog { border: 0; border-radius: 8px; padding: 0; width: min(520px, calc(100vw - 32px)); box-shadow: 0 18px 50px rgba(15,23,42,.25); }
+  dialog::backdrop { background: rgba(15,23,42,.38); }
+  .dialog-body { padding: 20px; }
+  .dialog-body h3 { margin: 0 0 16px; }
   th { color: #64748b; font-weight: 500; font-size: 13px; background: #f8fafc; }
   label { display: block; font-size: 13px; color: #475569; margin: 12px 0 5px; }
   input, textarea { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
@@ -108,9 +136,12 @@ const STYLE = `
     nav { flex-direction: row; flex-wrap: wrap; }
     nav details { width: auto; }
     nav .submenu { position: absolute; z-index: 3; min-width: 172px; background: #0f172a; padding: 5px 8px; box-shadow: 0 8px 18px rgba(15, 23, 42, .25); }
+    .nav-logout { width: 100%; margin-top: 8px; padding-top: 8px; }
     .page-header { min-height: 56px; padding: 0 18px; }
     main { padding: 20px 18px 36px; overflow-x: auto; }
-    .faq-layout { grid-template-columns: 1fr; }
+    .search-form { align-items: stretch; flex-wrap: wrap; }
+    .search-form input { max-width: none; flex: 1 1 220px; }
+    .faq-layout { grid-template-columns: 1fr; grid-template-areas: "list" "editor"; }
     .product-edit-heading, .product-edit-form { padding-left: 18px; padding-right: 18px; }
     .form-grid { grid-template-columns: 1fr; }
     .form-field-wide { grid-column: auto; }
@@ -150,14 +181,44 @@ function navGroup(label: string, rootLabel: string, href: string, children: Read
 export function layout(title: string, current: string, body: string): string {
   const nav = [
     navLink("/admin/chat", "调试对话", current, "chat"),
-    navGroup("产品与价格", "产品列表", "/admin/products", [["/admin/products/import", "批量导入"], ["/admin/products/knowledge", "产品资料导入"]], current),
-    navGroup("常见问题", "问答列表", "/admin/faqs", [["/admin/faqs/import", "知识库导入"]], current),
+    navGroup("产品与价格", "产品列表", "/admin/products", [
+      ["/admin/import", "统一资料导入"],
+      ["/admin/products/excel-import", "Excel/CSV 导入"],
+    ], current),
+    navLink("/admin/faqs", "常见问题", current, "faqs"),
     ...NAV.slice(1).map(([href, label]) => navLink(href, label, current, href.includes("settings") ? "settings" : "hand")),
   ].join("");
   return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(title)} · 客服后台</title><style>${STYLE}</style></head>
-<body><aside><div class="brand">客服助手</div><nav>${nav}</nav></aside><div class="admin-content"><header class="page-header"><h1>${escapeHtml(title)}</h1></header><main>${body}</main></div></body></html>`;
+<body><aside><div class="brand">客服助手</div><nav>${nav}<form class="nav-logout" method="post" action="/admin/logout"><button type="submit">退出登录</button></form></nav></aside><div class="admin-content"><header class="page-header"><h1>${escapeHtml(title)}</h1></header><main>${body}</main></div></body></html>`;
+}
+
+export function loginPage(error = ""): string {
+  return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>登录 · 客服后台</title><style>
+  :root { color-scheme: light; } * { box-sizing: border-box; }
+  body { min-height: 100vh; margin: 0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; color: #172033; background: #f4f7fb; display: grid; grid-template-columns: minmax(300px, .9fr) minmax(440px, 1.1fr); }
+  .login-aside { position: relative; padding: 56px; background: #213b6b; color: #eef4ff; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+  .login-aside::after { content: ""; position: absolute; right: -130px; bottom: -130px; width: 350px; height: 350px; border: 1px solid rgba(255,255,255,.17); border-radius: 50%; box-shadow: 0 0 0 48px rgba(255,255,255,.05), 0 0 0 96px rgba(255,255,255,.035); }
+  .login-brand { position: relative; z-index: 1; display: flex; gap: 12px; align-items: center; font-size: 16px; font-weight: 700; }
+  .brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 8px; background: #2f68ed; color: white; font-size: 13px; letter-spacing: 0; }
+  .login-copy { position: relative; z-index: 1; max-width: 360px; padding-bottom: 42px; }
+  .login-copy h1 { margin: 0 0 14px; font-size: 34px; line-height: 1.25; letter-spacing: 0; }
+  .login-copy p { margin: 0; color: #c6d4ea; font-size: 15px; line-height: 1.7; }
+  .login-foot { position: relative; z-index: 1; color: #aebfda; font-size: 12px; }
+  .login-main { display: grid; place-items: center; padding: 32px; }
+  .login-card { width: min(100%, 430px); }
+  .login-card h2 { margin: 0 0 8px; color: #0f172a; font-size: 24px; letter-spacing: 0; }
+  .login-card > p { margin: 0 0 30px; color: #64748b; font-size: 14px; }
+  label { display: block; margin: 18px 0 7px; color: #334155; font-size: 13px; font-weight: 600; }
+  input { width: 100%; height: 44px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 12px; font: inherit; color: #0f172a; background: #fff; }
+  input:focus { outline: 2px solid #bfdbfe; outline-offset: 0; border-color: #2f68ed; }
+  button { width: 100%; height: 44px; margin-top: 28px; border: 0; border-radius: 6px; background: #2f68ed; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { background: #245dd8; }
+  .login-error { margin: 0 0 18px; padding: 10px 12px; border: 1px solid #fecaca; border-radius: 6px; color: #b91c1c; background: #fef2f2; font-size: 13px; }
+  @media (max-width: 760px) { body { display: block; } .login-aside { min-height: 210px; padding: 28px 24px; } .login-copy { padding: 32px 0 0; } .login-copy h1 { font-size: 26px; } .login-copy p, .login-foot { display: none; } .login-main { padding: 42px 24px; display: block; } .login-card { margin: 0 auto; } }
+</style></head><body><aside class="login-aside"><div class="login-brand"><span class="brand-mark">CA</span><span>客服助手</span></div><div class="login-copy"><h1>运营后台</h1><p>管理产品资料、常见问题与客户支持内容。</p></div><div class="login-foot">Customer Operations Console</div></aside><main class="login-main"><section class="login-card"><h2>欢迎回来</h2><p>使用管理员账号继续。</p>${error ? `<div class="login-error">${escapeHtml(error)}</div>` : ""}<form method="post" action="/admin/login"><label for="username">账号</label><input id="username" name="username" autocomplete="username" required autofocus><label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required><button type="submit">登录后台</button></form></section></main></body></html>`;
 }
 
 export function errorBox(messages: string[]): string {

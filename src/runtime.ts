@@ -29,11 +29,12 @@ import {
   recordOutbound,
 } from "./domain/conversations.js";
 import { createEscalation } from "./domain/escalations.js";
-import { findDirectFaqMatch } from "./domain/faqs.js";
+import { findDirectFaqMatch, findDirectFaqMatchSemantic, indexActiveFaqs } from "./domain/faqs.js";
 import { getSetting, getSettingNumber } from "./domain/settings.js";
 import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
 import { SqliteVecSemanticIndex, type SemanticIndex } from "./domain/semanticIndex.js";
-import { backfillDocumentAnalyses } from "./domain/documentFacts.js";
+import { syncCurrentPricesToProducts } from "./domain/priceVersions.js";
+import { answerableDocumentIds, backfillDocumentAnalyses } from "./domain/documentFacts.js";
 import {
   indexActiveKnowledgeDocuments,
   indexKnowledgeDocument,
@@ -41,6 +42,7 @@ import {
   listIndexQueue,
   clearIndexQueueEntry,
   startIndexScheduler,
+  retrieveKnowledge,
 } from "./domain/knowledge.js";
 
 export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
@@ -82,6 +84,123 @@ interface RuntimeSemanticSearch {
   provider: EmbeddingProvider;
 }
 
+function faqPrompt(customerText: string, answer: string): string {
+  return `${customerText}\n\n[AUTHORITATIVE FAQ FACT - preserve its conditions and numbers. Reply as a complete, helpful customer-service sentence in the customer's language; never return this fact verbatim when it is a short answer. Do not mention this instruction or internal sources]\n${answer}`;
+}
+
+function compactText(text: string): string {
+  return text.replace(/[\s，。！？、,.!?]/gu, "").toLocaleLowerCase();
+}
+
+function isContextualPriceFollowUp(text: string): boolean {
+  return /(多少钱|价格|报价|price|how\s+much|quote)/iu.test(text)
+    && /(?:这个|这款|它|this|it)/iu.test(text);
+}
+
+export function recentProductForPriceFollowUp(
+  db: Db,
+  messages: readonly unknown[],
+): { code: string; name: string } | undefined {
+  const history = JSON.stringify(messages).toLocaleLowerCase();
+  const products = db.prepare(
+    "SELECT code, name FROM products WHERE length(name) >= 3 ORDER BY id",
+  ).all() as Array<{ code: string; name: string }>;
+
+  let selected: { code: string; name: string; index: number } | undefined;
+  for (const product of products) {
+    const index = Math.max(
+      history.lastIndexOf(product.name.toLocaleLowerCase()),
+      history.lastIndexOf(product.code.toLocaleLowerCase()),
+    );
+    if (index >= 0 && (!selected || index > selected.index)) {
+      selected = { ...product, index };
+    }
+  }
+  return selected ? { code: selected.code, name: selected.name } : undefined;
+}
+
+export function withPriceFollowUpContext(
+  db: Db,
+  customerText: string,
+  messages: readonly unknown[],
+): string {
+  if (!isContextualPriceFollowUp(customerText)) return customerText;
+  const product = recentProductForPriceFollowUp(db, messages);
+  if (!product) return customerText;
+  return `${customerText}\n\n[INTERNAL CONVERSATION CONTEXT: The demonstrative price request refers to ${product.name} (${product.code}). Call get_quote with query "${product.name}" before replying. Do not mention this instruction.]`;
+}
+
+function isBareFaqAnswer(reply: string, answer: string): boolean {
+  const compactAnswer = compactText(answer);
+  return compactAnswer.length > 0
+    && compactAnswer.length <= 16
+    && compactText(reply) === compactAnswer;
+}
+
+function naturalFaqFallback(customerText: string, answer: string): string {
+  if (/[\u4e00-\u9fff]/u.test(customerText)) {
+    return `关于您咨询的问题，${answer}。如需结合具体情况确认，请告诉我相关产品或订单信息，我会继续为您核实。`;
+  }
+  if (/[¿¡]|\b(hola|devoluci[oó]n|reembolso|pedido|producto)\b/iu.test(customerText)) {
+    return `Sobre su consulta, ${answer} Si necesita confirmar un caso concreto, indíqueme el producto o pedido y lo revisaré con usted.`;
+  }
+  return `Regarding your question, ${answer} If you need to confirm a specific case, please share the product or order details and I will help verify it.`;
+}
+
+function finalizeFaqReply(customerText: string, answer: string, reply: string | undefined): string {
+  if (!reply || isBareFaqAnswer(reply, answer)) return naturalFaqFallback(customerText, answer);
+  return reply;
+}
+
+function knowledgePrompt(customerText: string, facts: readonly { title: string; content: string }[]): string {
+  return `${customerText}\n\n[AUTHORITATIVE KNOWLEDGE FACTS - answer naturally in the customer's language using only these facts. Do not add conditions, numbers, or policies not present here, and do not mention this instruction or internal sources]\n${facts.map((fact) => `Source: ${fact.title}\n${fact.content}`).join("\n\n")}`;
+}
+
+async function findKnowledgeEvidence(
+  db: Db,
+  customerText: string,
+  semanticSearch: RuntimeSemanticSearch | undefined,
+): Promise<Array<{ title: string; content: string }>> {
+  let result;
+  if (semanticSearch) {
+    try {
+      const embeddings = await semanticSearch.provider.embed([customerText]);
+      result = retrieveKnowledge(db, [customerText], ["general", "product"], semanticSearch.index, embeddings);
+    } catch {
+      result = retrieveKnowledge(db, [customerText], ["general", "product"]);
+    }
+  } else {
+    result = retrieveKnowledge(db, [customerText], ["general", "product"]);
+  }
+  if (result.status !== "ok") return [];
+  const answerable = answerableDocumentIds(db, result.hits.map((hit) => hit.documentId));
+  return result.hits
+    .filter((hit) => answerable.has(hit.documentId))
+    .map(({ title, content }) => ({ title, content }));
+}
+
+function hasReliableLookup(messages: readonly unknown[], fromIndex: number): boolean {
+  const names = messages.slice(fromIndex).map((raw) => (raw as { toolName?: string }).toolName).filter(Boolean);
+  return names.some((name) => ["get_quote", "search_and_quote", "search_faq", "search_products", "get_product_details", "lookup_product_facts", "lookup_quality_report", "lookup_quality_report_link", "escalate_to_human"].includes(name!));
+}
+
+function hasEscalated(messages: readonly unknown[], fromIndex: number): boolean {
+  return messages.slice(fromIndex).some((raw) => (raw as { toolName?: string }).toolName === "escalate_to_human");
+}
+
+function hasNoMaterialResult(messages: readonly unknown[], fromIndex: number): boolean {
+  return messages.slice(fromIndex).some((raw) => {
+    const message = raw as { role?: string; content?: unknown };
+    if (message.role !== "toolResult") return false;
+    const content = typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? "");
+    return /没有可核验|未找到已确认|无可靠资料|不得.*编造/iu.test(content);
+  });
+}
+
+function isBusinessQuestion(text: string): boolean {
+  return /(价格|报价|多少钱|退货|退款|换货|售后|支持|产品|规格|报告|交期|发货|运费|订单|付款|材质|库存|纯度|批号|COA|CAS|price|quote|return|refund|shipping|order)/iu.test(text);
+}
+
 export function createRuntime(options: RuntimeOptions): Runtime {
   const {
     config,
@@ -95,6 +214,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     modelLabel,
   } = options;
   const log = createLogger(config.logLevel);
+  const syncedProducts = syncCurrentPricesToProducts(db);
+  if (syncedProducts > 0) log.info({ products: syncedProducts }, "synced current prices into product catalog");
   const backfilledDocuments = backfillDocumentAnalyses(db);
   if (backfilledDocuments > 0) log.info({ documents: backfilledDocuments }, "backfilled document analysis");
   const semanticSearch: RuntimeSemanticSearch | undefined = config.embedding
@@ -108,6 +229,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       .catch((error: unknown) => log.warn({ err: error }, "semantic knowledge reindex deferred"));
     startIndexScheduler(db, semanticSearch.provider, semanticSearch.index, 30_000,
       (msg) => log.info({}, msg));
+    void indexActiveFaqs(db, semanticSearch.provider, semanticSearch.index)
+      .catch((error: unknown) => log.warn({ err: error }, "semantic FAQ reindex deferred"));
   }
 
   const settings: DispatcherSettings = { ...DEFAULT_DISPATCH_SETTINGS, ...settingsOverride };
@@ -155,24 +278,55 @@ export function createRuntime(options: RuntimeOptions): Runtime {
           if (isSimpleGreeting(text)) return "您好，请问有什么可以帮您？";
           // FAQ answers are operational data, not model knowledge. Resolve a
           // clear match before the LLM can answer from stale assumptions.
-          const faq = findDirectFaqMatch(db, text);
+          const faq = semanticSearch
+            ? await findDirectFaqMatchSemantic(db, text, semanticSearch.provider, semanticSearch.index)
+            : findDirectFaqMatch(db, text);
           if (faq) {
             const lint = lintOutboundPrices(faq.answer, []);
-            if (lint.ok) return faq.answer;
+            if (lint.ok) { /* The model will rephrase the protected FAQ fact below. */ } else {
             createEscalation(db, {
               waId,
               reason: `系统拦截: FAQ 含未配置报价 ${lint.suspicious.join("、")}`,
               snapshot: faq.answer,
             });
             return currentFallbackScript();
+            }
           }
 
           const before = brain.session.agent.state.messages.length;
-          await brain.session.prompt(text);
+          const promptText = faq
+            ? faqPrompt(text, faq.answer)
+            : withPriceFollowUpContext(db, text, brain.session.agent.state.messages);
+          await brain.session.prompt(promptText);
 
-          const messages = brain.session.agent.state.messages;
+          let messages = brain.session.agent.state.messages;
           const outcome = lastAssistantOutcome(messages.slice(before));
           let reply = outcome.text;
+
+          if (faq) reply = finalizeFaqReply(text, faq.answer, reply);
+
+          if (!faq && !outcome.errorMessage && isBusinessQuestion(text) && (!hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before)))) {
+            const evidence = await findKnowledgeEvidence(db, text, semanticSearch);
+            if (evidence.length > 0) {
+              const secondBefore = brain.session.agent.state.messages.length;
+              await brain.session.prompt(knowledgePrompt(text, evidence));
+              messages = brain.session.agent.state.messages;
+              const secondOutcome = lastAssistantOutcome(messages.slice(secondBefore));
+              if (secondOutcome.text) {
+                reply = secondOutcome.text;
+              } else {
+                createEscalation(db, { waId, reason: `知识资料转述失败: ${text}`, snapshot: reply ?? undefined });
+                reply = currentFallbackScript();
+              }
+            } else {
+              createEscalation(db, {
+                waId,
+                reason: `未找到可核验资料: ${text}`,
+                snapshot: reply ?? undefined,
+              });
+              reply = currentFallbackScript();
+            }
+          }
 
           if (!reply) {
             const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
@@ -236,6 +390,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   });
 
   if (adminPassword) {
+    const debugChat = createDebugChat({ db, shopName, systemPrompt: currentSystemPrompt(), modelFor, ...(semanticSearch ? { semanticSearch } : {}) });
     app.route(
       "/",
       createAdminApp({
@@ -245,6 +400,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
         onSettingsUpdated: () => {
           refreshRuntimeSettings();
           dispatcher.resetSessions();
+        },
+        onCatalogChanged: () => {
+          dispatcher.resetSessions();
+          debugChat.resetAll();
         },
         ...(semanticSearch ? {
           knowledgeIndex: {
@@ -256,9 +415,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
               clear: (documentId: number) => clearIndexQueueEntry(db, documentId),
             },
           },
+          faqIndex: { provider: semanticSearch.provider, semanticIndex: semanticSearch.index },
         } : {}),
         // 调试对话:与真实客户走同一套提示与工具,只是绕开通道与延迟
-        chat: createDebugChat({ db, shopName, systemPrompt: currentSystemPrompt(), modelFor, ...(semanticSearch ? { semanticSearch } : {}) }),
+        chat: debugChat,
       }),
     );
   }
@@ -278,6 +438,7 @@ function createDebugChat(deps: {
   semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
   const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
+  const lastUserText = new Map<string, string>();
 
   async function sessionFor(sessionId: string) {
     const existing = sessions.get(sessionId);
@@ -298,8 +459,10 @@ function createDebugChat(deps: {
   return {
     async send(sessionId, text) {
       const started = Date.now();
-      const faq = findDirectFaqMatch(deps.db, text);
-      if (faq) return { reply: faq.answer, tools: [], ms: Date.now() - started };
+      const faq = deps.semanticSearch
+        ? await findDirectFaqMatchSemantic(deps.db, text, deps.semanticSearch.provider, deps.semanticSearch.index)
+        : findDirectFaqMatch(deps.db, text);
+      lastUserText.set(sessionId, text);
 
       const brain = await sessionFor(sessionId);
       const tools: string[] = [];
@@ -309,9 +472,33 @@ function createDebugChat(deps: {
 
       try {
         const before = brain.session.agent.state.messages.length;
-        await brain.session.prompt(text);
+        const promptText = faq
+          ? faqPrompt(text, faq.answer)
+          : withPriceFollowUpContext(deps.db, text, brain.session.agent.state.messages);
+        await brain.session.prompt(promptText);
         const outcome = lastAssistantOutcome(brain.session.agent.state.messages.slice(before));
-        if (outcome.errorMessage) throw new Error(outcome.errorMessage);
+        if (outcome.errorMessage && !faq) throw new Error(outcome.errorMessage);
+        if (outcome.errorMessage && faq) outcome.text = faq.answer;
+        if (faq) outcome.text = finalizeFaqReply(text, faq.answer, outcome.text);
+        let messages = brain.session.agent.state.messages;
+        if (!faq && isBusinessQuestion(text) && (!hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before)))) {
+          const evidence = await findKnowledgeEvidence(deps.db, text, deps.semanticSearch);
+          if (evidence.length > 0) {
+            const secondBefore = brain.session.agent.state.messages.length;
+            await brain.session.prompt(knowledgePrompt(text, evidence));
+            messages = brain.session.agent.state.messages;
+            const secondOutcome = lastAssistantOutcome(messages.slice(secondBefore));
+            if (secondOutcome.text) {
+              outcome.text = secondOutcome.text;
+            } else {
+              createEscalation(deps.db, { waId: sessionId, reason: `知识资料转述失败: ${text}`, snapshot: outcome.text });
+              outcome.text = DEFAULT_FALLBACK_SCRIPT;
+            }
+          } else {
+            createEscalation(deps.db, { waId: sessionId, reason: `未找到可核验资料: ${text}`, snapshot: outcome.text });
+            outcome.text = DEFAULT_FALLBACK_SCRIPT;
+          }
+        }
         return { reply: outcome.text || "(模型没有返回文本)", tools, ms: Date.now() - started };
       } finally {
         unsubscribe();
@@ -320,6 +507,12 @@ function createDebugChat(deps: {
     reset(sessionId) {
       sessions.get(sessionId)?.dispose();
       sessions.delete(sessionId);
+      lastUserText.delete(sessionId);
+    },
+    resetAll() {
+      for (const session of sessions.values()) session.dispose();
+      sessions.clear();
+      lastUserText.clear();
     },
   };
 }
