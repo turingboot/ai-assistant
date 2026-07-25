@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: ai-assistant
+    runtime: docker
+    repo: https://github.com/weilxl/ai-assistant
+    branch: codex/new-know
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "3000"
+      - key: DB_PATH
+        value: /app/data/app.sqlite
+      - key: MODEL
+        value: deepseek/deepseek-v4-flash
+      - key: DEEPSEEK_API_KEY
+        value: sk-67571239e7ed4a7ea26dd43638f0bae7
+      - key: ANTHROPIC_API_KEY
+        value: sk-67571239e7ed4a7ea26dd43638f0bae7
+      - key: EMBEDDING_API_URL
+        value: https://open.bigmodel.cn/api/paas/v4/embeddings
+      - key: EMBEDDING_API_KEY
+        value: 7395045f656f4d9f8970c0d4fbc72dbb.fN175L4BaZzzSJ09
+      - key: EMBEDDING_MODEL
+        value: embedding-3
+      - key: EMBEDDING_DIMENSION
+        value: "2048"
+      - key: WHATSAPP_VERIFY_TOKEN
+        value: your_verify_token_here
+      - key: ADMIN_PASSWORD
+        value: admin123
+    disk:
+      name: sqlite-data
+      mountPath: /app/data
+      sizeGB: 1
