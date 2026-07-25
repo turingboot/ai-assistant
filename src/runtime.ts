@@ -17,7 +17,7 @@ import type { AppConfig } from "./config.js";
 import { createLogger } from "./log.js";
 import type { Db } from "./db/client.js";
 import { createBrainSession } from "./brain/agent.js";
-import { createCustomerTools } from "./brain/tools/index.js";
+import { createCustomerTools, resolveQualityReportText } from "./brain/tools/index.js";
 import { buildSystemPrompt, DEFAULT_FALLBACK_SCRIPT } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
 import { extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
@@ -34,7 +34,7 @@ import { getSetting, getSettingNumber } from "./domain/settings.js";
 import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
 import { SqliteVecSemanticIndex, type SemanticIndex } from "./domain/semanticIndex.js";
 import { syncCurrentPricesToProducts } from "./domain/priceVersions.js";
-import { answerableDocumentIds, backfillDocumentAnalyses } from "./domain/documentFacts.js";
+import { answerableDocumentIds, backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "./domain/documentFacts.js";
 import {
   indexActiveKnowledgeDocuments,
   indexKnowledgeDocument,
@@ -254,6 +254,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   if (syncedProducts > 0) log.info({ products: syncedProducts }, "synced current prices into product catalog");
   const backfilledDocuments = backfillDocumentAnalyses(db);
   if (backfilledDocuments > 0) log.info({ documents: backfilledDocuments }, "backfilled document analysis");
+  const refreshedQualityDocuments = refreshQualityDocumentAnalyses(db);
+  if (refreshedQualityDocuments > 0) log.info({ documents: refreshedQualityDocuments }, "refreshed quality document facts");
   const semanticSearch: RuntimeSemanticSearch | undefined = config.embedding
     ? {
       index: new SqliteVecSemanticIndex(db, config.embedding.dimension, config.embedding.model),
@@ -333,6 +335,8 @@ Use this exact shape where values may be null:
       return {
         async prompt(text: string): Promise<string> {
           if (isSimpleGreeting(text)) return "您好，请问有什么可以帮您？";
+          const exactQualityResult = resolveQualityReportText(db, text);
+          if (exactQualityResult) return exactQualityResult;
           // FAQ answers are operational data, not model knowledge. Resolve a
           // clear match before the LLM can answer from stale assumptions.
           const faq = semanticSearch
@@ -532,6 +536,8 @@ function createDebugChat(deps: {
   return {
     async send(sessionId, text) {
       const started = Date.now();
+      const exactQualityResult = resolveQualityReportText(deps.db, text);
+      if (exactQualityResult) return { reply: exactQualityResult, tools: [], ms: Date.now() - started };
       const faq = deps.semanticSearch
         ? await findDirectFaqMatchSemantic(deps.db, text, deps.semanticSearch.provider, deps.semanticSearch.index)
         : findDirectFaqMatch(deps.db, text);

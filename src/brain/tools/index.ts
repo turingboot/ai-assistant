@@ -41,6 +41,14 @@ const text = (body: string) => ({
   details: {},
 });
 
+const NO_VERIFIED_EVIDENCE = "[NO_VERIFIED_EVIDENCE]";
+
+function normalizedQualityField(value: string): string {
+  return value.trim().toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "_")
+    .replace(/^_+|_+$/gu, "");
+}
+
 function productMatches(db: Db, query: string) {
   const normalize = (value: string) => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
   const normalizedQuery = normalize(query);
@@ -88,6 +96,74 @@ export function resolveQuoteText(db: Db, query: string): string {
 
 export function isPriceQuestion(text: string): boolean {
   return /(多少钱|价格|报价|price|how\s+much|quote)/iu.test(text);
+}
+
+const QUALITY_QUERY_FIELDS: ReadonlyArray<{ field: string; pattern: RegExp }> = [
+  { field: "amino_acid_content", pattern: /amino\s*acid|氨基酸/iu },
+  { field: "purity_hplc", pattern: /purity|纯度/iu },
+  { field: "related_substances_hplc", pattern: /related\s*substances|杂质/iu },
+  { field: "water_content_kf", pattern: /water\s*content|moisture|水分/iu },
+  { field: "peptide_content", pattern: /peptide\s*content|肽含量/iu },
+  { field: "residual_solvent", pattern: /residual\s*solvent|残留溶剂/iu },
+  { field: "bacterial_endotoxins", pattern: /endotoxin|内毒素/iu },
+  { field: "ph", pattern: /\bph\b/iu },
+  { field: "assay", pattern: /\bassay\b|含量测定/iu },
+];
+
+function normalizedQuery(value: string): string {
+  return value.toLocaleLowerCase().replace(/\s+/gu, " ").trim();
+}
+
+function aminoAcidResultText(value: string): string {
+  const lines = value.split("\n").map((line) => line.trim()).filter(Boolean);
+  const specificationLines = lines.slice(1).filter((line) => line.includes(":"));
+  const observed = lines.slice(1).filter((line) => !line.includes(":"));
+  const numbers = observed.filter((line) => /^\d+(?:\.\d+)?$/u.test(line));
+  const conclusion = observed.find((line) => /conforms|pass/iu.test(line));
+  const hasConformanceOnlyRow = /should\s+be\s+detected/iu.test(specificationLines.at(-1) ?? "");
+  const expectedNumbers = specificationLines.length - (hasConformanceOnlyRow ? 1 : 0);
+  if (specificationLines.length === 0 || numbers.length !== expectedNumbers) return value;
+  const rows = specificationLines.map((line, index) => {
+    const [name, specification = ""] = line.split(/:\s*/u, 2);
+    if (hasConformanceOnlyRow && index === specificationLines.length - 1) {
+      return `- ${name}: 标准 ${specification}; 结果 ${conclusion ?? "未单独记录"}`;
+    }
+    return `- ${name}: 标准 ${specification}; 实测 ${numbers[index] ?? "未记录"}`;
+  });
+  return [...rows, ...(conclusion ? [`- 总体结论: ${conclusion}`] : [])].join("\n");
+}
+
+/**
+ * Exact COA data is emitted from the verified fact store rather than being
+ * paraphrased by the model, so ranges and observed values cannot be mixed.
+ */
+export function resolveQualityReportText(db: Db, query: string): string | undefined {
+  const queryField = QUALITY_QUERY_FIELDS.find(({ pattern }) => pattern.test(query))?.field;
+  if (!queryField) return undefined;
+  const all = listDocumentFacts(db, { factType: "quality_result" });
+  const normalized = normalizedQuery(query);
+  const matchingProducts = all.filter((fact) => {
+    const product = fact.productName ? normalizedQuery(fact.productName) : "";
+    const code = fact.productCode ? normalizedQuery(fact.productCode) : "";
+    return (product.length >= 3 && normalized.includes(product)) || (code.length >= 3 && normalized.includes(code));
+  });
+  if (!matchingProducts.length) return undefined;
+  const products = [...new Set(matchingProducts.map((fact) => fact.productName ?? fact.productCode).filter(Boolean))];
+  if (products.length !== 1) return undefined;
+  const productFacts = matchingProducts.filter((fact) => (fact.productName ?? fact.productCode) === products[0]);
+  const queryBatch = [...new Set(productFacts.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))]
+    .find((batch) => normalized.includes(normalizedQuery(batch)));
+  const candidates = productFacts.filter((fact) => fact.field === queryField && (!queryBatch || fact.batchNo === queryBatch));
+  if (!candidates.length) return undefined;
+  const batches = [...new Set(candidates.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))];
+  if (!queryBatch && batches.length > 1) {
+    return `该产品有多个批次的检测报告。请提供批号后，我才能确认 ${queryField} 的对应检测结果。`;
+  }
+  const fact = candidates[0]!;
+  const product = fact.productName ?? fact.productCode ?? "该产品";
+  const label = queryField === "amino_acid_content" ? "氨基酸含量" : queryField;
+  const result = queryField === "amino_acid_content" ? aminoAcidResultText(fact.value) : fact.value;
+  return `${product}${fact.batchNo ? `（批号：${fact.batchNo}）` : ""}的${label}检测结果：\n${result}`;
 }
 
 export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
@@ -214,9 +290,24 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       field: Type.Optional(Type.String({ description: "可选字段，例如 cas_number、purity" })),
     }),
     execute: async (_id: string, params: { product: string; batch_no?: string; field?: string }) => {
-      const facts = listDocumentFacts(db, { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}), factType: "quality_report" })
-        .filter((fact) => !params.field || fact.field === params.field);
-      if (!facts.length) return text("[内部精确检测结果：未找到已确认的对应产品/批次报告。不得用相近产品资料代替；请向客户确认产品或批号，必要时转人工。]");
+      const reportFacts = listDocumentFacts(db, {
+        product: params.product,
+        ...(params.batch_no ? { batchNo: params.batch_no } : {}),
+        factType: "quality_report",
+      });
+      const batches = [...new Set(reportFacts.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))];
+      if (!params.batch_no && batches.length > 1) {
+        return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：该产品存在多个批次报告。必须请客户提供批号，不得混用不同批次的检测数据。]`);
+      }
+      const requestedField = params.field ? normalizedQualityField(params.field) : undefined;
+      const resultFacts = requestedField
+        ? listDocumentFacts(db, { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}), factType: "quality_result" })
+          .filter((fact) => fact.field === requestedField)
+        : [];
+      const facts = resultFacts.length > 0
+        ? resultFacts
+        : reportFacts.filter((fact) => !requestedField || fact.field === requestedField);
+      if (!facts.length) return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：未找到已确认的对应产品/批次报告字段。不得用相近产品资料代替；请向客户确认产品或批号，必要时转人工。]`);
       return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n批号:${fact.batchNo ?? "未记录"}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
     },
   };
