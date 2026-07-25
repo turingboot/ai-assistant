@@ -54,6 +54,9 @@ interface ChunkRow {
 interface KnowledgeChunk {
   content: string;
   tags: KnowledgeTag[];
+  kind: string;
+  sectionKey?: string;
+  pageNumber?: number;
 }
 
 type KnowledgeTagType = "sku" | "model" | "report" | "batch" | "product" | "cas";
@@ -120,7 +123,142 @@ function mergeTags(...groups: KnowledgeTag[][]): KnowledgeTag[] {
   return [...tags.values()];
 }
 
+interface CoaIdentity {
+  productName?: string;
+  productCode?: string;
+  batchNo?: string;
+  reportNo?: string;
+  casNo?: string;
+}
+
+function coaIdentity(title: string, content: string): CoaIdentity {
+  const source = `${title}\n${content}`;
+  const capture = (pattern: RegExp): string | undefined => pattern.exec(source)?.[1]?.replace(/\s+/gu, " ").trim();
+  const productName = capture(/Product\s+([A-Za-z][A-Za-z0-9() +\-/]{2,80}?)(?=\s+(?:CAS|Product\s+No|Molecular|Batch)|$)/imu);
+  const productCode = capture(/Product\s+No\.?\s*[:：]?\s*([A-Za-z0-9_-]{2,64})/iu);
+  const batchNo = capture(/(?:Batch|Lot)\s*(?:No\.?|Number)?\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/iu);
+  const reportNo = capture(/\b([A-Z]{2,10}-\d{6,}(?:-\d{1,4})?)\b/u);
+  const casNo = capture(/CAS\s*(?:No\.?)?\s*[:：]?\s*([0-9-]{5,})/iu);
+  return {
+    ...(productName ? { productName } : {}),
+    ...(productCode ? { productCode } : {}),
+    ...(batchNo ? { batchNo } : {}),
+    ...(reportNo ? { reportNo } : {}),
+    ...(casNo ? { casNo } : {}),
+  };
+}
+
+function coaPrefix(identity: CoaIdentity, pageNumber?: number): string {
+  return [
+    "Document type: COA",
+    identity.productName ? `Product: ${identity.productName}` : undefined,
+    identity.productCode ? `Product code: ${identity.productCode}` : undefined,
+    identity.batchNo ? `Batch no.: ${identity.batchNo}` : undefined,
+    identity.reportNo ? `Report no.: ${identity.reportNo}` : undefined,
+    identity.casNo ? `CAS no.: ${identity.casNo}` : undefined,
+    pageNumber ? `Source page: ${pageNumber}` : undefined,
+  ].filter((value): value is string => Boolean(value)).join("\n");
+}
+
+function pageMarker(line: string): number | undefined {
+  return /--\s*(\d+)\s+(?:of|\/)\s*\d+\s*--/iu.exec(line)?.[1] ? Number(/--\s*(\d+)/u.exec(line)?.[1]) : undefined;
+}
+
+function isCoaItemStart(line: string): boolean {
+  return /^(?:Appearance|Solubility|Solution\s+clarity|Identification|Mass\s*spectrum|Amino\s+acid\s+content|Related\s+substances|Purity(?:\s*\(HPLC\))?|pH|Trifluoroacetate|Acetate\s+ion|Water\s+content|Sodium\s+ion|Peptide\s+content|Oligomer|Residual\s+solvent|Bacterial\s+endotoxins|Microbial\s+(?:limits|Limits)|Total\s+aerobic|Mould\s*&\s*Yeast|Assay|Storage|Conclusion)\b/iu.test(line);
+}
+
+function splitCoaSourceBlocks(lines: readonly { text: string; pageNumber?: number }[], maxLength = 650): Array<{ text: string; pageNumber?: number }> {
+  const blocks: Array<{ text: string; pageNumber?: number }> = [];
+  let current: string[] = [];
+  let currentPage: number | undefined;
+  let length = 0;
+  const flush = () => {
+    const text = current.join("\n").trim();
+    if (text) blocks.push({ text, ...(currentPage ? { pageNumber: currentPage } : {}) });
+    current = [];
+    length = 0;
+  };
+  for (const line of lines) {
+    const nextLength = length + line.text.length + (current.length ? 1 : 0);
+    if (current.length && (nextLength > maxLength || (line.pageNumber && line.pageNumber !== currentPage))) flush();
+    if (!current.length) currentPage = line.pageNumber;
+    current.push(line.text);
+    length += line.text.length + 1;
+  }
+  flush();
+  return blocks;
+}
+
+/**
+ * COA tables are supplier-controlled. We create useful item-level sections,
+ * but retain the complete table as overlapping source blocks so a format
+ * change can never silently discard a test row from retrieval.
+ */
+function buildCoaChunks(title: string, content: string): KnowledgeChunk[] {
+  const identity = coaIdentity(title, content);
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const markerIndex = lines.findIndex((line) => /(?:\[?ITEMS\]?|ITEMS\s+SPECIFICATIONS\s+RESULTS)/iu.test(line));
+  const firstBodyLine = markerIndex >= 0
+    ? markerIndex + 1
+    : (() => {
+      const blank = lines.findIndex((line, index) => index > 0 && !line.trim());
+      return blank >= 0 ? blank + 1 : Math.min(lines.length, 18);
+    })();
+  const headerLines = lines.slice(0, markerIndex >= 0 ? markerIndex : firstBodyLine)
+    .map((line) => line.trim()).filter(Boolean);
+  const tableLines = lines.slice(firstBodyLine)
+    .map((line) => line.trim()).filter(Boolean);
+  const documentTags = extractDocumentTags(title, content);
+  const tags = mergeTags(documentTags, identity.productCode ? [{ type: "product", value: identity.productCode.toUpperCase() }] : []);
+  const chunks: KnowledgeChunk[] = [];
+  const header = [coaPrefix(identity), ...headerLines].filter(Boolean).join("\n").trim();
+  if (header) chunks.push({ content: header, tags, kind: "coa_header", sectionKey: "header" });
+
+  let pageNumber: number | undefined;
+  let section: string[] = [];
+  let sectionNumber = 0;
+  const flushSection = () => {
+    const text = section.join("\n").trim();
+    if (!text) return;
+    sectionNumber++;
+    const sectionKey = text.split("\n", 1)[0]!.replace(/[^A-Za-z0-9]+/gu, "_").replace(/^_|_$/gu, "").toLowerCase() || `item_${sectionNumber}`;
+    chunks.push({
+      content: `${coaPrefix(identity, pageNumber)}\nTest item:\n${text}`,
+      tags: mergeTags(tags, extractTags(text)),
+      kind: "coa_test_result",
+      sectionKey,
+      ...(pageNumber ? { pageNumber } : {}),
+    });
+    section = [];
+  };
+  const sourceLines: Array<{ text: string; pageNumber?: number }> = [];
+  for (const line of tableLines) {
+    const marker = pageMarker(line);
+    if (marker) {
+      flushSection();
+      pageNumber = marker;
+      continue;
+    }
+    sourceLines.push({ text: line, ...(pageNumber ? { pageNumber } : {}) });
+    if (section.length && isCoaItemStart(line)) flushSection();
+    section.push(line);
+  }
+  flushSection();
+  for (const [index, block] of splitCoaSourceBlocks(sourceLines).entries()) {
+    chunks.push({
+      content: `${coaPrefix(identity, block.pageNumber)}\nCOA source table (verbatim):\n${block.text}`,
+      tags,
+      kind: "coa_source",
+      sectionKey: `source_${index + 1}`,
+      ...(block.pageNumber ? { pageNumber: block.pageNumber } : {}),
+    });
+  }
+  return chunks;
+}
+
 function buildChunks(title: string, content: string): KnowledgeChunk[] {
+  if (/certificate\s+of\s+analysis|\bcoa\b/iu.test(`${title}\n${content}`)) return buildCoaChunks(title, content);
   const rawLines = content.replace(/\r\n/g, "\n").split("\n");
   const lines: string[] = [];
   for (let i = 0; i < rawLines.length; i++) {
@@ -171,7 +309,7 @@ function buildChunks(title: string, content: string): KnowledgeChunk[] {
   const hasSingleProduct = productTags.length === 1;
   return parts.map((part) => {
     const tagsForPart = documentTags.filter((tag) => tag.type !== "product" || hasSingleProduct || normalizeText(part).includes(normalizeText(tag.value)));
-    return { content: part, tags: mergeTags(tagsForPart, extractTags(part)) };
+    return { content: part, tags: mergeTags(tagsForPart, extractTags(part)), kind: "section" };
   });
 }
 
@@ -241,11 +379,13 @@ export function importKnowledgeDocument(
     db.prepare("UPDATE knowledge_documents SET content = ?, status = 'active', updated_at = ? WHERE id = ?").run(content, now, id);
     db.prepare("DELETE FROM knowledge_chunks WHERE document_id = ?").run(id);
   }
-  const insertChunk = db.prepare("INSERT INTO knowledge_chunks (document_id, chunk_index, content) VALUES (?, ?, ?)");
+  const insertChunk = db.prepare(`INSERT INTO knowledge_chunks
+    (document_id, chunk_index, chunk_kind, section_key, page_number, content)
+    VALUES (?, ?, ?, ?, ?, ?)`);
   const insertTerm = db.prepare("INSERT OR IGNORE INTO knowledge_chunk_terms (chunk_id, term) VALUES (?, ?)");
   const insertTag = db.prepare("INSERT OR IGNORE INTO knowledge_chunk_tags (chunk_id, tag_type, tag_value) VALUES (?, ?, ?)");
   buildChunks(title, content).forEach((chunk, index) => {
-    const chunkId = Number(insertChunk.run(id, index, chunk.content).lastInsertRowid);
+    const chunkId = Number(insertChunk.run(id, index, chunk.kind, chunk.sectionKey ?? null, chunk.pageNumber ?? null, chunk.content).lastInsertRowid);
     for (const term of new Set([...tokenizeForSearch(title), ...tokenizeForSearch(chunk.content)])) insertTerm.run(chunkId, term);
     for (const tag of chunk.tags) insertTag.run(chunkId, tag.type, tag.value);
   });
@@ -477,8 +617,11 @@ export function retrieveKnowledge(
     WHERE d.status = 'active' AND d.scope IN (${scopeMarks})
       AND t.tag_type = 'product' AND t.tag_value IN (${productValues.map(() => "?").join(",")})`)
     .all(...scopes, ...productValues) as Array<{ chunkId: number }>).map((row) => row.chunkId);
-  const restrictToReport = restrictedDocumentIds.length > 0;
-  const restrictToProductChunks = restrictedProductChunkIds.length > 0;
+  // A report or batch identifier is unique enough to narrow the answer. A
+  // product tag is not: imported documents can lack aliases or a tag, so it
+  // stays a preferred recall path while the full-corpus path remains open.
+  const restrictToReport = reportValues.length > 0 && restrictedDocumentIds.length > 0;
+  const restrictToProductChunks = false;
   const termMarks = queryTokens.map(() => "?").join(",");
   const coarse = db.prepare(`SELECT c.id AS chunkId, c.document_id AS documentId, COUNT(*) AS matched
     FROM knowledge_chunk_terms t JOIN knowledge_chunks c ON c.id = t.chunk_id
@@ -503,6 +646,7 @@ export function retrieveKnowledge(
       .get(documentId) as { chunkId: number } | undefined;
     return chunk ? [chunk] : [];
   });
+  const productCandidates = restrictedProductChunkIds.map((chunkId) => ({ chunkId }));
   const semanticByChunk = new Map<number, number>();
   if (semanticIndex) {
     for (const embedding of normalizeQueryEmbeddings(queryEmbeddings)) {
@@ -516,11 +660,12 @@ export function retrieveKnowledge(
     .map(([chunkId, distance]) => ({ chunkId, distance }))
     .filter((row) => !restrictToProductChunks || restrictedProductChunkIds.includes(row.chunkId))
     .sort((a, b) => a.distance - b.distance || a.chunkId - b.chunkId);
-  if (!coarse.length && !titleCandidates.length && !reportCandidates.length && !semantic.length) return { status: "empty", hits: [] };
+  if (!coarse.length && !titleCandidates.length && !reportCandidates.length && !productCandidates.length && !semantic.length) return { status: "empty", hits: [] };
   const coarseIds = [...new Set([
     ...coarse.map((row) => row.chunkId),
     ...titleCandidates.map((row) => row.chunkId),
     ...reportCandidates.map((row) => row.chunkId),
+    ...productCandidates.map((row) => row.chunkId),
     ...semantic.map((row) => row.chunkId),
   ])];
   const idMarks = coarseIds.map(() => "?").join(",");
@@ -532,6 +677,7 @@ export function retrieveKnowledge(
   rankRrf(rrf, coarse.map((row) => row.chunkId));
   rankRrf(rrf, titleCandidates.map((row) => row.chunkId));
   rankRrf(rrf, reportCandidates.map((row) => row.chunkId));
+  rankRrf(rrf, productCandidates.map((row) => row.chunkId));
   rankRrf(rrf, semantic.map((row) => row.chunkId));
   const titleRank = [...rows].filter((row) => normalizedTerms.some((term) => normalizeText(row.title).includes(term))).sort((a, b) => a.title.length - b.title.length).map((row) => row.chunkId);
   rankRrf(rrf, titleRank);

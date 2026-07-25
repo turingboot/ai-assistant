@@ -16,6 +16,23 @@ export interface ChatBackend {
 
 const SESSION_ID = "debug-console";
 
+function errorMessage(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+
+  const details: string[] = [];
+  const cause = error.cause;
+  if (cause instanceof Error && cause.message && cause.message !== error.message) {
+    details.push(cause.message);
+  }
+  const providerError = error as Error & { code?: unknown; status?: unknown };
+  if (providerError.code) details.push(`code=${String(providerError.code)}`);
+  if (providerError.status) details.push(`status=${String(providerError.status)}`);
+
+  return details.length > 0
+    ? `${error.message} (${details.join(", ")})`
+    : error.message;
+}
+
 export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono {
   const app = new Hono();
   const transcript: ChatTurn[] = [];
@@ -53,6 +70,8 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
           chatSubmitting = true;
           if (chatSubmit) chatSubmit.disabled = true;
         });
+        const chatLog = document.getElementById("chat");
+        if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
       </script>
       <div class="card" style="margin-top:16px"><div class="hint">此页面与真实客服使用相同的客服逻辑。当前模型：<code>${escapeHtml(modelLabel)}</code></div><form method="post" action="/admin/chat/reset"><button type="submit" class="danger">清空对话</button></form></div>`);
   };
@@ -64,7 +83,7 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
       transcript.push({ role: "bot", text: reply || "模型没有返回文本", tools, ms });
       return undefined;
     } catch (error) {
-      return error instanceof Error ? error.message : String(error);
+      return errorMessage(error);
     }
   };
 

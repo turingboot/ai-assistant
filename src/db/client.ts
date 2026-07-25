@@ -59,6 +59,11 @@ function migrateSchema(db: Db): void {
   // migration additive so imported documents and quote history are preserved.
   ensureKnowledgeDocumentGeneralScope(db);
   ensureKnowledgeChunkTagTypes(db);
+  ensureColumn(db, "knowledge_chunks", "chunk_kind", "TEXT NOT NULL DEFAULT 'section'");
+  ensureColumn(db, "knowledge_chunks", "section_key", "TEXT");
+  ensureColumn(db, "knowledge_chunks", "page_number", "INTEGER");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_document_kind ON knowledge_chunks(document_id, chunk_kind, page_number)");
+  ensureColumn(db, "knowledge_document_analysis", "source_type", "TEXT NOT NULL DEFAULT 'manual'");
   ensureColumn(db, "price_review_candidates", "decision", "TEXT NOT NULL DEFAULT 'pending'");
   ensureColumn(db, "price_review_candidates", "comparison", "TEXT NOT NULL DEFAULT 'unreviewed'");
   ensureColumn(db, "price_review_candidates", "existing_price_minor", "INTEGER");

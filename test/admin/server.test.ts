@@ -369,6 +369,9 @@ describe("导入页(FR5.2 / AC10)", () => {
     }
 
     const firstPage = await (await get("/admin/import?q=资料")).text();
+    expect(firstPage).toContain('id="import-form"');
+    expect(firstPage).toContain('id="import-submit"');
+    expect(firstPage).toContain("importSubmit.disabled=true");
     expect(firstPage).toContain("搜索资料");
     expect(firstPage).toContain("资料 11");
     expect(firstPage).not.toContain("资料 1</td>");

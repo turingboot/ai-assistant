@@ -105,9 +105,42 @@ describe("资料库检索", () => {
       content: "Product Tirzepatide\n\nPurity (HPLC): 99.4%\n\nResidual solvent: N.D.",
     });
 
-    expect(db.prepare(`SELECT COUNT(DISTINCT t.chunk_id) AS count
+    const tagged = db.prepare(`SELECT COUNT(DISTINCT t.chunk_id) AS count
       FROM knowledge_chunk_tags t
       WHERE t.tag_type = 'product' AND t.tag_value = 'TIRZEPATIDE'
-        AND t.chunk_id IN (SELECT id FROM knowledge_chunks WHERE document_id = ?)`).get(documentId)).toMatchObject({ count: 3 });
+        AND t.chunk_id IN (SELECT id FROM knowledge_chunks WHERE document_id = ?)`).get(documentId) as { count: number };
+    const chunks = db.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks WHERE document_id = ?").get(documentId) as { count: number };
+    expect(tagged.count).toBe(chunks.count);
+  });
+
+  it("creates COA test-result chunks with product and batch context without dropping source rows", () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Appearance White or almost white loose powder White loose powder
+Purity(HPLC) NLT 98.0% 99.3%
+pH 6.5-8.5 7.2
+Water content(KF) NMT 8.0% 3.2%
+Residual solvent
+Acetonitrile NMT 410ppm N.D
+Storage Keep in tight container, protect from light.`;
+    const documentId = importKnowledgeDocument(db, { scope: "product", title: "RET-26032001 COA", content });
+    const chunks = db.prepare(`SELECT chunk_kind AS kind, content
+      FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index`).all(documentId) as Array<{ kind: string; content: string }>;
+    const results = chunks.filter((chunk) => chunk.kind === "coa_test_result");
+
+    expect(results).toHaveLength(6);
+    for (const chunk of results) {
+      expect(chunk.content).toContain("Product: Retatrutide");
+      expect(chunk.content).toContain("Batch no.: RET-26032001");
+    }
+    expect(results.map((chunk) => chunk.content).join("\n")).toContain("Purity(HPLC) NLT 98.0% 99.3%");
+    expect(results.map((chunk) => chunk.content).join("\n")).toContain("Acetonitrile NMT 410ppm N.D");
+    const source = chunks.filter((chunk) => chunk.kind === "coa_source").map((chunk) => chunk.content).join("\n");
+    expect(source).toContain("Appearance White or almost white loose powder White loose powder");
+    expect(source).toContain("Storage Keep in tight container, protect from light.");
   });
 });

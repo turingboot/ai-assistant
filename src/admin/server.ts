@@ -35,7 +35,7 @@ import type { SemanticIndex } from "../domain/semanticIndex.js";
 import { listEscalations, markEscalationHandled } from "../domain/escalations.js";
 import { getAllSettings, setSetting, type SettingKey } from "../domain/settings.js";
 import { importProductRows, parseWorkbook } from "./import.js";
-import { extractDocumentText, extractPdfLinks, extractPricesFromRows, extractPricesFromText, isExplicitPriceTable } from "./documentImport.js";
+import { extractDocumentText, extractKnowledgeDocumentText, extractPdfLinks, extractPricesFromRows, extractPricesFromText, isExplicitPriceTable, type KnowledgeSourceType } from "./documentImport.js";
 import { deleteDocumentLink, listDocumentLinksForReview, saveDocumentLinks, updateDocumentLink } from "../domain/documentLinks.js";
 import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch, updatePriceReviewCandidate, deletePriceReviewCandidate } from "../domain/priceReview.js";
 import type { ExtractedPrice } from "../domain/priceReview.js";
@@ -56,6 +56,8 @@ export interface AdminOptions {
   onSettingsUpdated?(): void;
   /** Catalog writes must invalidate conversational context, not just source-code hot reload. */
   onCatalogChanged?(): void;
+  /** Knowledge changes are read from the database per lookup, so customer sessions stay intact. */
+  onKnowledgeChanged?(): void;
   knowledgeIndex?: {
     semanticIndex: SemanticIndex;
     indexDocument(documentId: number): Promise<void>;
@@ -66,6 +68,7 @@ export interface AdminOptions {
     };
   };
   faqIndex?: { provider: import("../domain/embeddings.js").EmbeddingProvider; semanticIndex: SemanticIndex };
+  organizeScannedHplc?(ocrText: string): Promise<string | undefined>;
 }
 
 const MAX_KNOWLEDGE_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -375,8 +378,7 @@ export function createAdminApp(options: AdminOptions): Hono {
           ${editingFaq ? `<input type="hidden" name="id" value="${editingFaq.id}">` : ""}
           <label>问题</label><input name="question" value="${editingFaq ? escapeHtml(editingFaq.question) : ""}" required>
           <label>标准答案</label><textarea name="answer" required>${editingFaq ? escapeHtml(editingFaq.answer) : ""}</textarea>
-          <label>产品 SKU（可选）</label><input name="productCode" value="${escapeHtml(editingFaq?.productCode ?? "")}" placeholder="仅产品专属 FAQ 填写">
-          <div class="hint">机器人命中时会以这里的答案为准转述,并按客户语言改写措辞,但不会改变其中的事实与数字。</div>
+          <div class="hint">机器人命中时会以这里的答案为准转述，并按客户语言改写措辞，但不会改变其中的事实与数字。</div>
           <button type="submit">${editingFaq ? "保存修改" : "保存问题"}</button>
           ${editingFaq ? '<a class="cancel-link" href="/admin/faqs">取消编辑</a>' : ""}
         </form>
@@ -412,7 +414,7 @@ export function createAdminApp(options: AdminOptions): Hono {
     if (id !== undefined && (!Number.isInteger(id) || id <= 0)) {
       return c.html(faqsPage(["FAQ ID 无效"]), 400);
     }
-    upsertFaq(db, { ...(id === undefined ? {} : { id }), question, answer, productCode: String(body.productCode ?? "").trim() || null });
+    upsertFaq(db, { ...(id === undefined ? {} : { id }), question, answer });
     if (options.faqIndex) await indexFaq(db, id ?? Number((db.prepare("SELECT id FROM faqs WHERE question = ? ORDER BY id DESC LIMIT 1").get(question) as { id: number }).id), options.faqIndex.provider, options.faqIndex.semanticIndex);
     return c.redirect("/admin/faqs", 302);
   });
@@ -573,6 +575,10 @@ export function createAdminApp(options: AdminOptions): Hono {
     const pageCount = Math.max(1, Math.ceil(documents.length / pageSize));
     const currentPage = Math.min(Math.max(1, page), pageCount);
     const visibleDocuments = documents.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+    const indexPending = documents.some((document) => {
+      const status = options.knowledgeIndex?.queue.list().get(document.id)?.status;
+      return status === "pending" || status === "indexing";
+    });
     const rows = visibleDocuments.map((document) => {
       const analysis = getDocumentAnalysis(db, document.id);
       const queueEntry = options.knowledgeIndex?.queue.list().get(document.id);
@@ -589,7 +595,10 @@ export function createAdminApp(options: AdminOptions): Hono {
       } else if (queueEntry?.status === "failed") {
         state = `<span class="status error" title="${escapeHtml(queueEntry.lastError ?? "")}">索引失败</span><div class="hint">文本已识别，可通过关键词检索；语义索引重试失败。</div>`;
       } else if (queueEntry?.status === "pending" || queueEntry?.status === "indexing") {
-        state = '<span class="status warn">正在建立索引</span><div class="hint">文本已识别，索引完成后可获得更好的检索效果。</div>';
+        const retry = queueEntry.retryCount > 0
+          ? `语义索引重试中（${queueEntry.retryCount}/${queueEntry.maxRetries}）`
+          : "正在建立语义索引";
+        state = `<span class="status success">已识别，关键词可检索</span> <span class="status warn"${queueEntry.lastError ? ` title="${escapeHtml(queueEntry.lastError)}"` : ""}>${retry}</span><div class="hint">语义索引只是增强相近问法的召回，不影响当前资料的关键词检索。</div>`;
       } else {
         state = `<span class="status success">已识别，可检索</span><div class="hint">${escapeHtml(analysis.documentType)}${analysis.summary ? ` · ${escapeHtml(analysis.summary)}` : ""}</div>`;
       }
@@ -597,7 +606,8 @@ export function createAdminApp(options: AdminOptions): Hono {
       return `<tr><td>${escapeHtml(document.title)}</td><td>${state}</td><td>${new Date(document.updatedAt).toLocaleString("zh-CN")}</td><td><div class="product-actions"><form method="post" action="/admin/import/status"><input type="hidden" name="id" value="${document.id}">${returnFields}<input type="hidden" name="status" value="${document.status === "active" ? "disabled" : "active"}"><button class="secondary" type="submit">${document.status === "active" ? "停用" : "启用"}</button></form><form method="post" action="/admin/import/delete" onsubmit="return confirm('确定删除这份资料吗？')"><input type="hidden" name="id" value="${document.id}">${returnFields}<button class="faq-action delete-action" type="submit">删除</button></form></div></td></tr>`;
     }).join("");
     const pagination = pageCount <= 1 ? "" : `<div class="pagination"><span class="page-count">第 ${currentPage} / ${pageCount} 页，共 ${documents.length} 条</span>${currentPage > 1 ? `<a class="page-button" href="${importPageUrl(query, currentPage - 1)}">上一页</a>` : '<span class="page-button disabled">上一页</span>'}${currentPage < pageCount ? `<a class="page-button" href="${importPageUrl(query, currentPage + 1)}">下一页</a>` : '<span class="page-button disabled">下一页</span>'}</div>`;
-    return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>`);
+    const script = `<script>const importForm=document.getElementById("import-form");const importSubmit=document.getElementById("import-submit");importForm?.addEventListener("submit",()=>{if(importSubmit){importSubmit.disabled=true;importSubmit.textContent="正在导入...";}});${indexPending ? "window.setTimeout(()=>window.location.reload(),3000);" : ""}</script>`;
+    return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form id="import-form" method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit" id="import-submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>${script}`);
   };
   app.get("/admin/import", (c) => {
     const query = c.req.query("q") ?? "";
@@ -628,16 +638,24 @@ export function createAdminApp(options: AdminOptions): Hono {
           return c.html(unifiedImportPage([error instanceof Error ? error.message : "价格表解析失败"]), 400);
         }
       }
+      const knowledgeText = await extractKnowledgeDocumentText(buffer, file.name);
+      const detected = analyzeDocument(file.name, knowledgeText.content);
+      let organized: string | undefined;
+      if (knowledgeText.sourceType === "ocr_pdf" && detected.documentType === "hplc") {
+        try { organized = await options.organizeScannedHplc?.(knowledgeText.content); } catch { /* Raw OCR remains searchable. */ }
+      }
+      const contentForKnowledge = organized ? `${knowledgeText.content}\n\nHPLC structured summary (AI):\n${organized}` : knowledgeText.content;
       const documentId = importKnowledgeDocument(db, {
         scope: "general",
         title: String(body.title ?? "").trim() || file.name,
-        content,
+        content: contentForKnowledge,
       }, options.knowledgeIndex?.semanticIndex);
-      saveDocumentAnalysis(db, documentId, file.name, analyzeDocument(file.name, content));
+      saveDocumentAnalysis(db, documentId, file.name, analyzeDocument(file.name, contentForKnowledge), knowledgeText.sourceType);
       if (options.knowledgeIndex) {
         try { await options.knowledgeIndex.indexDocument(documentId); }
         catch (error) { options.knowledgeIndex.queue.enqueue(documentId, error instanceof Error ? error.message : String(error)); }
       }
+      options.onKnowledgeChanged?.();
       return c.redirect(importPageUrl("", 1, "imported"), 303);
     } catch (error) {
       return c.html(unifiedImportPage([error instanceof Error ? error.message : "资料导入失败，请检查文件后重试。"]), 400);
@@ -649,7 +667,10 @@ export function createAdminApp(options: AdminOptions): Hono {
     const id = Number(body.id);
     const status = body.status === "disabled" ? "disabled" : "active";
     const document = listKnowledgeDocuments(db, "general").find((entry) => entry.id === id);
-    if (document) setKnowledgeDocumentStatus(db, id, status);
+    if (document) {
+      setKnowledgeDocumentStatus(db, id, status);
+      options.onKnowledgeChanged?.();
+    }
     return c.redirect(importPageUrl(String(body.q ?? ""), Number(body.page ?? "1"), status === "disabled" ? "disabled" : "enabled"), 303);
   });
 
@@ -657,7 +678,10 @@ export function createAdminApp(options: AdminOptions): Hono {
     const body = await c.req.parseBody();
     const id = Number(body.id);
     const document = listKnowledgeDocuments(db, "general").find((entry) => entry.id === id);
-    if (document) deleteKnowledgeDocument(db, id, options.knowledgeIndex?.semanticIndex);
+    if (document) {
+      deleteKnowledgeDocument(db, id, options.knowledgeIndex?.semanticIndex);
+      options.onKnowledgeChanged?.();
+    }
     return c.redirect(importPageUrl(String(body.q ?? ""), Number(body.page ?? "1"), "deleted"), 303);
   });
 
@@ -705,6 +729,7 @@ export function createAdminApp(options: AdminOptions): Hono {
       const body = await c.req.parseBody();
       const documentId = Number(body.id);
       const changed = confirmDocumentFacts(db, documentId);
+      if (changed > 0) options.onKnowledgeChanged?.();
       return c.html(knowledgePage(scope, title, route, `已确认 ${changed} 条资料字段，客服将只使用已确认字段。`));
     });
     app.post(route, async (c) => {
@@ -714,6 +739,7 @@ export function createAdminApp(options: AdminOptions): Hono {
         return c.html(knowledgePage(scope, title, route, "", ["文件不能超过 25MB；请拆分文件后再导入。"]), 413);
       }
       let content = String(body.content ?? "").trim();
+      let sourceType: KnowledgeSourceType | "manual" = content ? "manual" : "text";
       let extractedPrices: ExtractedPrice[] = [];
       let extractedLinks: import("../domain/documentLinks.js").ExtractedDocumentLink[] = [];
       if (!content && file) {
@@ -721,10 +747,19 @@ export function createAdminApp(options: AdminOptions): Hono {
         if (["xlsx", "xls", "csv"].includes(extension ?? "")) {
           const rows = parseWorkbook(Buffer.from(await file.arrayBuffer()), file.name);
           content = rows.map((row) => Object.entries(row.raw).map(([key, value]) => `${key}: ${value}`).join("; ")).join("\n");
+          sourceType = "text";
           extractedPrices = extractPricesFromRows(rows);
         } else {
           const buffer = Buffer.from(await file.arrayBuffer());
-          content = await extractDocumentText(buffer, file.name);
+          const extracted = await extractKnowledgeDocumentText(buffer, file.name);
+          content = extracted.content;
+          sourceType = extracted.sourceType;
+          const detected = analyzeDocument(file.name, content);
+          if (sourceType === "ocr_pdf" && detected.documentType === "hplc") {
+            let organized: string | undefined;
+            try { organized = await options.organizeScannedHplc?.(content); } catch { /* Raw OCR remains searchable. */ }
+            if (organized) content = `${content}\n\nHPLC structured summary (AI):\n${organized}`;
+          }
           extractedPrices = extractPricesFromText(content);
           extractedLinks = await extractPdfLinks(buffer, file.name);
         }
@@ -736,7 +771,7 @@ export function createAdminApp(options: AdminOptions): Hono {
         const documentTitle = String(body.title ?? "");
         const documentId = importKnowledgeDocument(db, { scope, title: documentTitle, content }, options.knowledgeIndex?.semanticIndex);
         const analysis = analyzeDocument(documentTitle, content);
-        saveDocumentAnalysis(db, documentId, file?.name, analysis);
+        saveDocumentAnalysis(db, documentId, file?.name, analysis, sourceType);
         saveDocumentLinks(db, documentId, extractedLinks);
         let indexingNotice = "";
         if (options.knowledgeIndex) {
@@ -748,6 +783,7 @@ export function createAdminApp(options: AdminOptions): Hono {
             indexingNotice = "资料已保存，语义整理将在连接恢复后自动完成。";
           }
         }
+        options.onKnowledgeChanged?.();
         const analysisNotice = analysis.extractionStatus === "ready"
           ? analysis.summary
           : `${analysis.summary} 此资料不会用于需要精确核验的价格或检测结果，直到审核确认。`;
@@ -759,6 +795,7 @@ export function createAdminApp(options: AdminOptions): Hono {
     app.post(`${route}/status`, async (c) => {
       const body = await c.req.parseBody();
       setKnowledgeDocumentStatus(db, Number(body.id), body.status === "disabled" ? "disabled" : "active");
+      options.onKnowledgeChanged?.();
       return c.redirect(route, 302);
     });
     app.post(`${route}/delete`, async (c) => {
@@ -766,6 +803,7 @@ export function createAdminApp(options: AdminOptions): Hono {
       const id = Number(body.id);
       if (Number.isInteger(id) && id > 0 && listKnowledgeDocuments(db, scope).some((entry) => entry.id === id)) {
         deleteKnowledgeDocument(db, id, options.knowledgeIndex?.semanticIndex);
+        options.onKnowledgeChanged?.();
       }
       return c.redirect(route, 302);
     });
@@ -773,11 +811,13 @@ export function createAdminApp(options: AdminOptions): Hono {
       const body = await c.req.parseBody();
       const id = Number(body.id);
       updateDocumentLink(db, id, { url: String(body.url ?? ""), productCode: String(body.productCode ?? ""), productName: String(body.productName ?? ""), specification: String(body.specification ?? ""), status: body.status === "confirmed" ? "confirmed" : "needs_review" });
+      options.onKnowledgeChanged?.();
       return c.redirect(`${route}/review?id=${Number(body.documentId)}`, 302);
     });
     app.post(`${route}/review/link/delete`, async (c) => {
       const body = await c.req.parseBody();
       deleteDocumentLink(db, Number(body.id));
+      options.onKnowledgeChanged?.();
       return c.redirect(`${route}/review?id=${Number(body.documentId)}`, 302);
     });
   }
