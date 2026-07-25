@@ -15,13 +15,19 @@ COPY src ./src
 COPY scripts ./scripts
 COPY tsconfig.json ./
 
+# 种子数据库(含商品、FAQ、知识库，不含向量表)
+COPY scripts/seed.sqlite /app/seed.sqlite
+
 # 数据库落在挂载卷上,容器重建不丢数据
 VOLUME ["/app/data"]
 ENV DB_PATH=/app/data/app.sqlite
 ENV PORT=3000
 EXPOSE 3000
 
+# 首次启动自动从 seed.sqlite 初始化
+RUN chmod +x /app/scripts/startup.sh
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD node -e "fetch('http://localhost:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-CMD ["npx", "tsx", "src/index.ts"]
+CMD ["/app/scripts/startup.sh"]
