@@ -12,7 +12,7 @@ import { upsertFaq } from "../../src/domain/faqs.js";
 import { listEscalations } from "../../src/domain/escalations.js";
 import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/documentFacts.js";
 import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
-import { createCustomerTools } from "../../src/brain/tools/index.js";
+import { createCustomerTools, resolveQualityReportText } from "../../src/brain/tools/index.js";
 import { createPriceVersion, publishPriceVersion } from "../../src/domain/priceVersions.js";
 
 let db: Db;
@@ -349,6 +349,77 @@ describe("confirmed document fact tools", () => {
     const out = await call("lookup_quality_report", { product: "Retatrutide", batch_no: "OTHER" });
     expect(out).toContain("未找到已确认");
     expect(out).not.toContain("2381089-83-2");
+  });
+
+  it("returns a complete COA test item as an evidence-backed quality result", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Amino acid content
+Tyr: 2.7-3.3
+Aib: 1.8-2.2
+3.0
+2.0
+Conforms
+Purity(HPLC) NLT 98.0% 99.3%`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET amino COA", content });
+    saveDocumentAnalysis(db, documentId, "RET amino COA.pdf", analyzeDocument("RET amino COA", content));
+
+    const out = await call("lookup_quality_report", {
+      product: "Retatrutide",
+      batch_no: "RET-26032001",
+      field: "Amino acid content",
+    });
+
+    expect(out).toContain("amino_acid_content");
+    expect(out).toContain("Tyr: 2.7-3.3");
+    expect(out).toContain("3.0");
+    expect(out).toContain("Conforms");
+  });
+
+  it("separates amino-acid specifications from observed values without model paraphrasing", () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Amino acid content
+Tyr: 2.7-3.3
+Aib: 1.8-2.2
+3.0
+2.0
+Conforms`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET exact COA", content });
+    saveDocumentAnalysis(db, documentId, "RET exact COA.pdf", analyzeDocument("RET exact COA", content));
+
+    const reply = resolveQualityReportText(db, "Retatrutide 的 Amino acid content 是什么");
+
+    expect(reply).toContain("Tyr: 标准 2.7-3.3; 实测 3.0");
+    expect(reply).toContain("Aib: 标准 1.8-2.2; 实测 2.0");
+    expect(reply).toContain("Conforms");
+    expect(reply).not.toContain("1.8〜2.2");
+  });
+
+  it("requires a batch number instead of mixing multiple COA reports", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032002
+
+ITEMS SPECIFICATIONS RESULTS
+Purity(HPLC) NLT 98.0% 99.1%`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET second COA", content });
+    saveDocumentAnalysis(db, documentId, "RET second COA.pdf", analyzeDocument("RET second COA", content));
+
+    const out = await call("lookup_quality_report", { product: "Retatrutide", field: "purity_hplc" });
+
+    expect(out).toContain("NO_VERIFIED_EVIDENCE");
+    expect(out).toContain("多个批次");
+    expect(out).not.toContain("99.1%");
   });
 });
 

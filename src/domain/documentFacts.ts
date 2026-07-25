@@ -49,6 +49,74 @@ export interface StoredDocumentAnalysis {
   updatedAt: number;
 }
 
+function qualityFieldKey(label: string): string {
+  return label.trim().toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "_")
+    .replace(/^_+|_+$/gu, "");
+}
+
+const COMMON_COA_TEST_LABELS = [
+  "Solution clarity and color",
+  "Amino acid content",
+  "Related substances(HPLC)",
+  "Related substances",
+  "Purity(HPLC)",
+  "pH",
+  "Water content(KF)",
+  "Bacterial endotoxins",
+  "Microbial Limits",
+  "Total aerobic bacteria",
+  "Mould & Yeast",
+  "Residual solvent",
+  "Peptide content",
+  "Mass spectrum",
+  "Acid group ions",
+  "Acetate ion",
+  "Sodium ion",
+  "Appearance",
+  "Solubility",
+  "Identification",
+  "Oligomer",
+  "Assay",
+  "Storage",
+] as const;
+
+function coaTestFieldKey(body: string): string {
+  const normalized = body.toLocaleLowerCase();
+  const label = COMMON_COA_TEST_LABELS.find((candidate) => normalized.startsWith(candidate.toLocaleLowerCase()));
+  return qualityFieldKey(label ?? body.split("\n", 1)[0] ?? "");
+}
+
+/** Preserve each supplier-defined COA test item as one evidence-backed fact. */
+function coaResultFacts(db: Db, documentId: number, facts: readonly ParsedDocumentFact[]): ParsedDocumentFact[] {
+  const identity = facts.find((fact) => fact.factType === "quality_report");
+  if (!identity) return [];
+  const chunks = db.prepare(`SELECT content, page_number AS pageNumber FROM knowledge_chunks
+    WHERE document_id = ? AND chunk_kind = 'coa_test_result' ORDER BY chunk_index`).all(documentId) as Array<{
+      content: string;
+      pageNumber: number | null;
+    }>;
+  const results: ParsedDocumentFact[] = [];
+  for (const chunk of chunks) {
+    const body = /\nTest item:\n([\s\S]+)$/u.exec(chunk.content)?.[1]?.trim();
+    const field = body ? coaTestFieldKey(body) : "";
+    if (!body || !field || field === "conclusion") continue;
+    results.push({
+      factType: "quality_result",
+      ...(identity.productCode ? { productCode: identity.productCode } : {}),
+      ...(identity.productName ? { productName: identity.productName } : {}),
+      ...(identity.batchNo ? { batchNo: identity.batchNo } : {}),
+      field,
+      value: body,
+      evidence: body,
+      ...(chunk.pageNumber === null ? {} : { pageNumber: chunk.pageNumber }),
+      confidence: 0.98,
+      status: "confirmed",
+    });
+  }
+  return results;
+}
+
 function capturedFact(
   text: string,
   pattern: RegExp,
@@ -167,7 +235,10 @@ export function saveDocumentAnalysis(
     const insert = db.prepare(`INSERT INTO knowledge_document_facts
       (document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const fact of analysis.facts) {
+    const storedFacts = analysis.documentType === "coa"
+      ? [...analysis.facts, ...coaResultFacts(db, documentId, analysis.facts)]
+      : analysis.facts;
+    for (const fact of storedFacts) {
       insert.run(documentId, fact.factType, fact.productCode ?? null, fact.productName ?? null, fact.batchNo ?? null,
         fact.field, fact.value, fact.evidence, fact.pageNumber ?? null, fact.confidence, fact.status, now, now);
     }
