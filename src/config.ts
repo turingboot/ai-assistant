@@ -76,7 +76,7 @@ export function loadConfig(env: Env): AppConfig {
     anthropicApiKey: env.ANTHROPIC_API_KEY,
     embedding,
     whatsapp: {
-      verifyToken: required(env, "WHATSAPP_VERIFY_TOKEN"),
+      verifyToken: env.WHATSAPP_VERIFY_TOKEN ?? "not_configured",
       accessToken: env.WHATSAPP_ACCESS_TOKEN,
       phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID,
       appSecret: env.WHATSAPP_APP_SECRET,
