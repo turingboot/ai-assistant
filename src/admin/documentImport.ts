@@ -1,6 +1,10 @@
 import mammoth from "mammoth";
 import { PDFParse } from "pdf-parse";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { ImportRow } from "./import.js";
 import type { ExtractedPrice } from "../domain/priceReview.js";
 import type { ExtractedDocumentLink } from "../domain/documentLinks.js";
@@ -308,6 +312,81 @@ export async function extractDocumentText(buffer: Buffer, filename: string): Pro
   }
   if (["txt", "md"].includes(extension ?? "")) return buffer.toString("utf8").trim();
   throw new Error("当前仅支持 PDF、Word、TXT、Markdown、CSV 和 Excel 文件");
+}
+
+export type KnowledgeSourceType = "native_pdf" | "ocr_pdf" | "docx" | "text";
+
+export interface KnowledgeTextExtraction {
+  content: string;
+  sourceType: KnowledgeSourceType;
+}
+
+interface OcrLine {
+  text: string;
+  confidence: number;
+  bbox: number[];
+}
+
+interface OcrPage {
+  pageNumber: number;
+  text: string;
+  lines: OcrLine[];
+}
+
+function runProcess(command: string, args: string[]): Promise<string> {
+  return new Promise((resolveOutput, reject) => {
+    const child = spawn(command, args, { windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) resolveOutput(stdout);
+      else reject(new Error(stderr.trim() || stdout.trim() || `OCR worker exited with code ${code ?? "unknown"}`));
+    });
+  });
+}
+
+function ocrContent(pages: OcrPage[]): string {
+  return pages.map((page) => [
+    `-- ${page.pageNumber} of ${pages.length} --`,
+    ...page.lines.map((line) => line.text),
+  ].join("\n")).join("\n\n").trim();
+}
+
+async function extractScannedPdfText(buffer: Buffer, filename: string): Promise<string> {
+  const tempDirectory = await mkdtemp(join(tmpdir(), "ai-assistant-ocr-"));
+  const sourcePath = join(tempDirectory, filename.replace(/[^A-Za-z0-9._-]/gu, "_") || "document.pdf");
+  const python = process.env.KNOWLEDGE_OCR_PYTHON ?? resolve(".venv", "Scripts", "python.exe");
+  const worker = resolve("scripts", "knowledge_ocr.py");
+  try {
+    await writeFile(sourcePath, buffer);
+    const output = await runProcess(python, [worker, sourcePath]);
+    const parsed = JSON.parse(output) as { pages?: OcrPage[]; error?: string };
+    if (parsed.error) throw new Error(parsed.error);
+    const pages = parsed.pages ?? [];
+    const content = ocrContent(pages);
+    if (!content) throw new Error("OCR did not return readable text");
+    return content;
+  } finally {
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+}
+
+/** Knowledge imports use OCR only when a PDF has no meaningful text layer. */
+export async function extractKnowledgeDocumentText(buffer: Buffer, filename: string): Promise<KnowledgeTextExtraction> {
+  const extension = filename.split(".").pop()?.toLowerCase();
+  const native = await extractDocumentText(buffer, filename);
+  if (extension !== "pdf") {
+    return { content: native, sourceType: extension === "docx" ? "docx" : "text" };
+  }
+  const meaningfulCharacters = native.replace(/\s+/gu, "").length;
+  if (meaningfulCharacters >= 120) return { content: native, sourceType: "native_pdf" };
+  const content = await extractScannedPdfText(buffer, filename);
+  return { content, sourceType: "ocr_pdf" };
 }
 
 export async function extractPdfLinks(buffer: Buffer, filename: string): Promise<ExtractedDocumentLink[]> {

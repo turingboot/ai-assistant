@@ -9,6 +9,7 @@ import { createDb, type Db } from "../../src/db/client.js";
 import { upsertProduct } from "../../src/domain/products.js";
 import { upsertFaq } from "../../src/domain/faqs.js";
 import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
+import { setSetting } from "../../src/domain/settings.js";
 import { createRuntime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
@@ -71,6 +72,7 @@ describe("调试对话页", () => {
     expect(html).toContain('id="chat-form"');
     expect(html).toContain("chatSubmitting");
     expect(html).toContain("chatSubmit.disabled = true");
+    expect(html).toContain("chatLog.scrollTop = chatLog.scrollHeight");
   });
 
   it("发一条消息后,客户与机器人的话都显示出来", async () => {
@@ -130,6 +132,62 @@ describe("调试对话页", () => {
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("请在签收后 24 小时内拍照并联系客服处理。");
+  });
+
+  it("检测资料未命中时不会发送模型编造的数据，而是使用设置中的兜底话术", async () => {
+    setSetting(db, "fallbackScript", "CUSTOM_FALLBACK_REPLY");
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("search_faq", { query: "Retatrutide的氨基酸含量多少", query_zh: "Retatrutide 氨基酸含量" }),
+      f.text("分子量 4813.5 Da，水分含量不超过 8%。"),
+    ]));
+
+    await ask(app, "Retatrutide的氨基酸含量多少");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("CUSTOM_FALLBACK_REPLY");
+    expect(html).not.toContain("4813.5");
+  });
+
+  it("产品表中的报告链接不能作为 COA 数值证据", async () => {
+    upsertProduct(db, {
+      code: "RET-5",
+      name: "Retatrutide",
+      testReportUrl: "https://example.com/retatrutide-coa.pdf",
+      priceRules: [],
+    });
+    setSetting(db, "fallbackScript", "NO_REPORT_DATA_FALLBACK");
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("lookup_quality_report_link", { product: "Retatrutide" }),
+      f.text("该批次纯度为 99.3%。"),
+    ]));
+
+    await ask(app, "Retatrutide 的 COA 纯度是多少？");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("NO_REPORT_DATA_FALLBACK");
+    expect(html).not.toContain("99.3%");
+  });
+
+  it("保存设置后会重置调试会话，并立刻使用新的兜底话术", async () => {
+    const app = makeApp((f) => f.setScript([
+      f.text("您好"),
+      f.toolCall("search_faq", { query: "Retatrutide的氨基酸含量多少", query_zh: "Retatrutide 氨基酸含量" }),
+      f.text("分子量 4813.5 Da。"),
+    ]));
+    await ask(app, "你好");
+
+    const settings = await app.request("/admin/settings", {
+      method: "post",
+      headers: { authorization: auth, "content-type": "application/x-www-form-urlencoded" },
+      body: "fallbackScript=UPDATED_FALLBACK_REPLY&shopName=Updated+Shop",
+    });
+    expect(settings.status).toBe(200);
+
+    await ask(app, "Retatrutide的氨基酸含量多少");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("UPDATED_FALLBACK_REPLY");
+    expect(html).not.toContain("4813.5");
   });
 
   it("价格追问会沿用上一轮识别到的产品", async () => {
@@ -221,6 +279,30 @@ describe("调试对话页", () => {
     const res = await ask(app, "你好");
     expect(res.status).toBe(500);
     expect(await res.text()).toContain("invalid x-api-key");
+  });
+
+  it("模型请求失败时保留底层网络错误原因", async () => {
+    const config = loadConfig({
+      WHATSAPP_VERIFY_TOKEN: "vt",
+      WHATSAPP_APP_SECRET: "s",
+      MODEL: "deepseek/deepseek-chat",
+    });
+    const runtime = createRuntime({
+      config,
+      db,
+      shopName: "测试商城",
+      adminPassword: PASSWORD,
+      modelFor: () => {
+        throw new Error("fetch failed", { cause: new Error("ETIMEDOUT") });
+      },
+      graph: async () => ({ messageId: "x" }),
+    });
+
+    const res = await runtime.app.request("/admin/chat/ask?q=" + encodeURIComponent("你好"), {
+      headers: { authorization: auth },
+    });
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("fetch failed (ETIMEDOUT)");
   });
 
   it("HTML 转义,防止消息内容破坏页面", async () => {

@@ -169,9 +169,7 @@ export function searchFaqsScored(
           ),
         ),
       );
-      const productBoost = faq.productCode && terms.some((term) => normalizeText(term).includes(normalizeText(faq.productCode!))) ? 0.2 : 0;
-      const score = baseScore + productBoost;
-      return { ...faq, score };
+      return { ...faq, score: baseScore };
     })
     .filter((faq) => faq.score >= threshold)
     .sort((a, b) => {

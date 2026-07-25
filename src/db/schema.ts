@@ -130,6 +130,9 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   document_id INTEGER NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
   chunk_index INTEGER NOT NULL,
+  chunk_kind  TEXT NOT NULL DEFAULT 'section',
+  section_key TEXT,
+  page_number INTEGER,
   content     TEXT NOT NULL,
   UNIQUE(document_id, chunk_index)
 );
@@ -162,6 +165,7 @@ CREATE TABLE IF NOT EXISTS knowledge_document_analysis (
   document_type     TEXT NOT NULL CHECK (document_type IN ('catalog', 'coa', 'hplc', 'general')),
   extraction_status TEXT NOT NULL CHECK (extraction_status IN ('ready', 'needs_review', 'failed')),
   source_filename   TEXT,
+  source_type       TEXT NOT NULL DEFAULT 'manual' CHECK (source_type IN ('native_pdf', 'ocr_pdf', 'docx', 'text', 'manual')),
   summary           TEXT NOT NULL DEFAULT '',
   created_at        INTEGER NOT NULL,
   updated_at        INTEGER NOT NULL

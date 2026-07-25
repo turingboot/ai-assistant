@@ -43,6 +43,7 @@ export interface StoredDocumentAnalysis {
   documentType: DocumentType;
   extractionStatus: ExtractionStatus;
   sourceFilename: string | null;
+  sourceType: "native_pdf" | "ocr_pdf" | "docx" | "text" | "manual";
   summary: string;
   createdAt: number;
   updatedAt: number;
@@ -63,7 +64,7 @@ function capturedFact(
 function detectDocumentType(title: string, content: string): DocumentType {
   const source = `${title}\n${content}`.toLowerCase();
   if (/certificate\s+of\s+analysis|\bcoa\b/u.test(source)) return "coa";
-  if (/\bhplc\b|chromatogram|chromatography/u.test(source)) return "hplc";
+  if (/\bhplc\b|chromatogram|chromatography|single\s+injection\s+report|retention\s+time|area\s*%/u.test(source)) return "hplc";
   if (/catalog|price\/?\$|price\/?usd|specifications/u.test(source)) return "catalog";
   return "general";
 }
@@ -146,16 +147,22 @@ export function analyzeDocument(title: string, content: string): DocumentAnalysi
   return { documentType, extractionStatus: "ready", summary: "General text is searchable.", facts: [] };
 }
 
-export function saveDocumentAnalysis(db: Db, documentId: number, sourceFilename: string | undefined, analysis: DocumentAnalysis): void {
+export function saveDocumentAnalysis(
+  db: Db,
+  documentId: number,
+  sourceFilename: string | undefined,
+  analysis: DocumentAnalysis,
+  sourceType: "native_pdf" | "ocr_pdf" | "docx" | "text" | "manual" = "manual",
+): void {
   const now = Date.now();
   db.transaction(() => {
     db.prepare(`INSERT INTO knowledge_document_analysis
-      (document_id, document_type, extraction_status, source_filename, summary, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      (document_id, document_type, extraction_status, source_filename, source_type, summary, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(document_id) DO UPDATE SET document_type = excluded.document_type,
         extraction_status = excluded.extraction_status, source_filename = excluded.source_filename,
-        summary = excluded.summary, updated_at = excluded.updated_at`)
-      .run(documentId, analysis.documentType, analysis.extractionStatus, sourceFilename ?? null, analysis.summary, now, now);
+        source_type = excluded.source_type, summary = excluded.summary, updated_at = excluded.updated_at`)
+      .run(documentId, analysis.documentType, analysis.extractionStatus, sourceFilename ?? null, sourceType, analysis.summary, now, now);
     db.prepare("DELETE FROM knowledge_document_facts WHERE document_id = ?").run(documentId);
     const insert = db.prepare(`INSERT INTO knowledge_document_facts
       (document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at)
@@ -217,7 +224,7 @@ export function listDocumentFacts(
 
 export function getDocumentAnalysis(db: Db, documentId: number): StoredDocumentAnalysis | undefined {
   return db.prepare(`SELECT document_id AS documentId, document_type AS documentType,
-    extraction_status AS extractionStatus, source_filename AS sourceFilename, summary,
+    extraction_status AS extractionStatus, source_filename AS sourceFilename, source_type AS sourceType, summary,
     created_at AS createdAt, updated_at AS updatedAt
     FROM knowledge_document_analysis WHERE document_id = ?`).get(documentId) as StoredDocumentAnalysis | undefined;
 }

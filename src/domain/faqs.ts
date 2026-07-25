@@ -148,7 +148,14 @@ export async function findDirectFaqMatchSemantic(
   provider: EmbeddingProvider,
   index: SemanticIndex,
 ): Promise<Faq | undefined> {
-  const [embedding] = await provider.embed([customerText]);
+  // Embeddings are an optimization. If the remote service is unavailable,
+  // keep the deterministic lexical FAQ path available instead of blocking chat.
+  let embedding: number[] | undefined;
+  try {
+    [embedding] = await provider.embed([customerText]);
+  } catch {
+    return findDirectFaqMatch(db, customerText);
+  }
   const semantic = embedding ? index.searchFaq(embedding, 5) : [];
   const lexical = searchFaqsScored(db, [customerText], { threshold: 0, limit: 5 });
   const lexicalById = new Map(lexical.map((faq) => [faq.id, faq]));

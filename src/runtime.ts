@@ -160,6 +160,7 @@ async function findKnowledgeEvidence(
   db: Db,
   customerText: string,
   semanticSearch: RuntimeSemanticSearch | undefined,
+  requireRequestedIdentity = false,
 ): Promise<Array<{ title: string; content: string }>> {
   let result;
   if (semanticSearch) {
@@ -174,9 +175,20 @@ async function findKnowledgeEvidence(
   }
   if (result.status !== "ok") return [];
   const answerable = answerableDocumentIds(db, result.hits.map((hit) => hit.documentId));
-  return result.hits
+  const evidence = result.hits
     .filter((hit) => answerable.has(hit.documentId))
     .map(({ title, content }) => ({ title, content }));
+  if (!requireRequestedIdentity) return evidence;
+
+  const generic = new Set(["coa", "cas", "pdf", "hplc", "report", "quality", "certificate", "analysis"]);
+  const identifiers = (customerText.match(/[A-Za-z][A-Za-z0-9-]{2,}/gu) ?? [])
+    .map((value) => value.toLocaleLowerCase())
+    .filter((value) => !generic.has(value));
+  if (identifiers.length === 0) return [];
+  return evidence.filter((fact) => {
+    const source = `${fact.title}\n${fact.content}`.toLocaleLowerCase();
+    return identifiers.some((identifier) => source.includes(identifier));
+  });
 }
 
 function hasReliableLookup(messages: readonly unknown[], fromIndex: number): boolean {
@@ -197,8 +209,32 @@ function hasNoMaterialResult(messages: readonly unknown[], fromIndex: number): b
   });
 }
 
+function isQualityDataQuestion(text: string): boolean {
+  return /(COA|检测报告|质检报告|质量报告|批号|CAS|纯度|含量|成分|氨基酸|分子量|水分|pH|杂质|肽含量|检验结果|quality\s*report|certificate\s*of\s*analysis|batch|purity|content|ingredient|amino\s*acid|molecular\s*weight|moisture)/iu.test(text);
+}
+
+function hasVerifiedQualityReportEvidence(messages: readonly unknown[], fromIndex: number): boolean {
+  const reportResults = messages.slice(fromIndex).filter((raw) => {
+    const message = raw as { role?: string; toolName?: string };
+    return message.role === "toolResult" && message.toolName === "lookup_quality_report";
+  });
+  return reportResults.length > 0 && !hasNoMaterialResult(reportResults, 0);
+}
+
 function isBusinessQuestion(text: string): boolean {
-  return /(价格|报价|多少钱|退货|退款|换货|售后|支持|产品|规格|报告|交期|发货|运费|订单|付款|材质|库存|纯度|批号|COA|CAS|price|quote|return|refund|shipping|order)/iu.test(text);
+  return /(价格|报价|多少钱|退货|退款|换货|售后|支持|产品|规格|报告|交期|发货|运费|订单|付款|材质|库存|纯度|批号|含量|成分|氨基酸|分子量|水分|pH|COA|CAS|price|quote|return|refund|shipping|order|content|ingredient|amino\s*acid|molecular\s*weight|moisture|purity)/iu.test(text);
+}
+
+function parseHplcSummary(raw: string): string | undefined {
+  const candidate = raw.trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "");
+  try {
+    const value = JSON.parse(candidate) as Record<string, unknown>;
+    const allowed = ["sampleName", "batchNo", "wavelengthNm", "injectionDate", "mainPeak", "peaks", "notes"];
+    const normalized = Object.fromEntries(Object.entries(value).filter(([key]) => allowed.includes(key)));
+    return Object.keys(normalized).length > 0 ? JSON.stringify(normalized, null, 2) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createRuntime(options: RuntimeOptions): Runtime {
@@ -262,6 +298,27 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     lastInboundWamid: (waId) => getLastInboundWamid(db, waId),
   });
 
+  async function organizeScannedHplc(ocrText: string): Promise<string | undefined> {
+    const { model, modelRuntime } = modelFor("document-import");
+    const brain = await createBrainSession({
+      waId: "document-import",
+      model,
+      modelRuntime,
+      tools: [],
+      systemPrompt: `You extract data from OCR text only. Return strict JSON and nothing else.
+Never infer or repair a number that is not explicit in the OCR text. Every extracted value must include an evidence string copied from the OCR input.
+Use this exact shape where values may be null:
+{"sampleName":{"value":string|null,"evidence":string|null},"batchNo":{"value":string|null,"evidence":string|null},"wavelengthNm":{"value":number|null,"evidence":string|null},"injectionDate":{"value":string|null,"evidence":string|null},"mainPeak":{"retentionTimeMin":{"value":number|null,"evidence":string|null},"areaPercent":{"value":number|null,"evidence":string|null}},"peaks":[{"retentionTimeMin":number|null,"areaPercent":number|null,"evidence":string}],"notes":[string]}`,
+    });
+    try {
+      const before = brain.session.agent.state.messages.length;
+      await brain.session.prompt(`OCR text:\n${ocrText.slice(0, 24_000)}`);
+      return parseHplcSummary(lastAssistantOutcome(brain.session.agent.state.messages.slice(before)).text);
+    } finally {
+      brain.dispose();
+    }
+  }
+
   const dispatcher = createDispatcher({
     settings,
     brainFor: async (waId) => {
@@ -305,8 +362,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
           if (faq) reply = finalizeFaqReply(text, faq.answer, reply);
 
-          if (!faq && !outcome.errorMessage && isBusinessQuestion(text) && (!hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before)))) {
-            const evidence = await findKnowledgeEvidence(db, text, semanticSearch);
+          const needsEvidenceFallback = isQualityDataQuestion(text)
+            ? !hasVerifiedQualityReportEvidence(messages, before)
+            : !hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before));
+          if (!faq && !outcome.errorMessage && isBusinessQuestion(text) && needsEvidenceFallback) {
+            const evidence = await findKnowledgeEvidence(db, text, semanticSearch, isQualityDataQuestion(text));
             if (evidence.length > 0) {
               const secondBefore = brain.session.agent.state.messages.length;
               await brain.session.prompt(knowledgePrompt(text, evidence));
@@ -390,7 +450,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   });
 
   if (adminPassword) {
-    const debugChat = createDebugChat({ db, shopName, systemPrompt: currentSystemPrompt(), modelFor, ...(semanticSearch ? { semanticSearch } : {}) });
+    const debugChat = createDebugChat({
+      db,
+      modelFor,
+      getSystemPrompt: currentSystemPrompt,
+      getFallbackScript: currentFallbackScript,
+      ...(semanticSearch ? { semanticSearch } : {}),
+    });
     app.route(
       "/",
       createAdminApp({
@@ -400,9 +466,15 @@ export function createRuntime(options: RuntimeOptions): Runtime {
         onSettingsUpdated: () => {
           refreshRuntimeSettings();
           dispatcher.resetSessions();
+          debugChat.resetAll();
         },
         onCatalogChanged: () => {
           dispatcher.resetSessions();
+          debugChat.resetAll();
+        },
+        onKnowledgeChanged: () => {
+          // Knowledge tools query the database for every turn, so customer
+          // conversations retain context while admin debugging starts fresh.
           debugChat.resetAll();
         },
         ...(semanticSearch ? {
@@ -417,6 +489,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
           },
           faqIndex: { provider: semanticSearch.provider, semanticIndex: semanticSearch.index },
         } : {}),
+        organizeScannedHplc,
         // 调试对话:与真实客户走同一套提示与工具,只是绕开通道与延迟
         chat: debugChat,
       }),
@@ -432,8 +505,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
  */
 function createDebugChat(deps: {
   db: Db;
-  shopName: string;
-  systemPrompt: string;
+  getSystemPrompt(): string;
+  getFallbackScript(): string;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
@@ -449,7 +522,7 @@ function createDebugChat(deps: {
       waId: sessionId,
       model,
       modelRuntime,
-      systemPrompt: deps.systemPrompt,
+      systemPrompt: deps.getSystemPrompt(),
       tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
     });
     sessions.set(sessionId, brain);
@@ -481,8 +554,11 @@ function createDebugChat(deps: {
         if (outcome.errorMessage && faq) outcome.text = faq.answer;
         if (faq) outcome.text = finalizeFaqReply(text, faq.answer, outcome.text);
         let messages = brain.session.agent.state.messages;
-        if (!faq && isBusinessQuestion(text) && (!hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before)))) {
-          const evidence = await findKnowledgeEvidence(deps.db, text, deps.semanticSearch);
+        const needsEvidenceFallback = isQualityDataQuestion(text)
+          ? !hasVerifiedQualityReportEvidence(messages, before)
+          : !hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before));
+        if (!faq && isBusinessQuestion(text) && needsEvidenceFallback) {
+          const evidence = await findKnowledgeEvidence(deps.db, text, deps.semanticSearch, isQualityDataQuestion(text));
           if (evidence.length > 0) {
             const secondBefore = brain.session.agent.state.messages.length;
             await brain.session.prompt(knowledgePrompt(text, evidence));
@@ -492,11 +568,11 @@ function createDebugChat(deps: {
               outcome.text = secondOutcome.text;
             } else {
               createEscalation(deps.db, { waId: sessionId, reason: `知识资料转述失败: ${text}`, snapshot: outcome.text });
-              outcome.text = DEFAULT_FALLBACK_SCRIPT;
+              outcome.text = deps.getFallbackScript();
             }
           } else {
             createEscalation(deps.db, { waId: sessionId, reason: `未找到可核验资料: ${text}`, snapshot: outcome.text });
-            outcome.text = DEFAULT_FALLBACK_SCRIPT;
+            outcome.text = deps.getFallbackScript();
           }
         }
         return { reply: outcome.text || "(模型没有返回文本)", tools, ms: Date.now() - started };

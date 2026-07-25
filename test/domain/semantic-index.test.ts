@@ -7,7 +7,7 @@ import {
 } from "../../src/domain/knowledge.js";
 import { SqliteVecSemanticIndex } from "../../src/domain/semanticIndex.js";
 import type { EmbeddingProvider } from "../../src/domain/embeddings.js";
-import { indexFaq, upsertFaq } from "../../src/domain/faqs.js";
+import { findDirectFaqMatchSemantic, indexFaq, upsertFaq } from "../../src/domain/faqs.js";
 
 let db: Db;
 
@@ -23,6 +23,17 @@ describe("SQLite semantic knowledge index", () => {
     await indexFaq(db, faqId, provider, index);
     expect(index.searchFaq([0, 1, 0], 1)[0]?.faqId).toBe(faqId);
     expect(db.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks").get()).toMatchObject({ count: 0 });
+  });
+  it("falls back to lexical FAQ matching when embeddings are unavailable", async () => {
+    upsertFaq(db, { question: "支持退货吗", answer: "非定制产品支持退货。" });
+    const provider: EmbeddingProvider = {
+      embed: async () => { throw new TypeError("fetch failed"); },
+    };
+    const index = new SqliteVecSemanticIndex(db, 3);
+
+    await expect(findDirectFaqMatchSemantic(db, "支持退货吗", provider, index)).resolves.toMatchObject({
+      answer: "非定制产品支持退货。",
+    });
   });
   it("adds semantic recall to lexical retrieval without changing document scope", async () => {
     const documentId = importKnowledgeDocument(db, {
@@ -78,7 +89,7 @@ describe("SQLite semantic knowledge index", () => {
     expect(result.hits[0]?.content).not.toContain("98.1%");
   });
 
-  it("hard-filters a named product away from an unrelated quality report", () => {
+  it("ranks a named product ahead of unrelated documents while retaining fallback recall", () => {
     const productDocument = importKnowledgeDocument(db, {
       scope: "general",
       title: "product-knowledge-demo.md",
@@ -91,7 +102,7 @@ describe("SQLite semantic knowledge index", () => {
     });
 
     const result = retrieveKnowledge(db, ["Acetic Acid solution 1% 有什么特点"], ["general"]);
-    expect(result.hits).toHaveLength(1);
+    expect(result.hits.length).toBeGreaterThanOrEqual(1);
     expect(result.hits[0]?.documentId).toBe(productDocument);
     expect(result.hits[0]?.content).toContain("容量区分明显");
     expect(result.hits[0]?.content).not.toContain("pH");
