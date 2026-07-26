@@ -421,6 +421,36 @@ Purity(HPLC) NLT 98.0% 99.1%`;
     expect(out).toContain("多个批次");
     expect(out).not.toContain("99.1%");
   });
+
+  it("links generic HPLC header fields to the matching COA batch", () => {
+    const coa = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Purity(HPLC) NLT 98.0% 99.3%`;
+    const coaId = importKnowledgeDocument(db, { scope: "general", title: "RET COA", content: coa });
+    saveDocumentAnalysis(db, coaId, "RET COA.pdf", analyzeDocument("RET COA", coa));
+    const hplc = `Single Injection Report
+Sample name:
+RET-26032001
+Instrument:
+SB-066
+Acq. method:
+RET-20260224.amx
+Processing method:
+*Sample.pmx
+Inj. volume:
+10.000`;
+    const hplcId = importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
+    saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
+
+    expect(resolveQualityReportText(db, "Retatrutide 的 Single Injection Report 的 Processing method 是什么"))
+      .toContain("*Sample.pmx");
+    expect(resolveQualityReportText(db, "Retatrutide 的进样量是多少"))
+      .toContain("10.000");
+  });
 });
 
 describe("escalate_to_human(FR1.4 / FR3.2)", () => {
