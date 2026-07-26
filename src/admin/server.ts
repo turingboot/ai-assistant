@@ -174,7 +174,7 @@ export function createAdminApp(options: AdminOptions): Hono {
       sameSite: "Lax",
       secure: new URL(c.req.url).protocol === "https:",
     });
-    return c.redirect("/admin/products", 303);
+    return c.redirect(chat ? "/admin/chat" : "/admin/products", 303);
   });
   app.post("/admin/logout", (c) => {
     const session = getCookie(c, "admin_session");
