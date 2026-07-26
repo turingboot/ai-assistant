@@ -99,7 +99,9 @@ Processing method:
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain('id="chat-form"');
     expect(html).toContain("chatSubmitting");
+    expect(html).toContain("event.preventDefault()");
     expect(html).toContain("chatSubmit.disabled = true");
+    expect(html).toContain('chatSubmit.textContent = "发送中..."');
     expect(html).toContain("chatLog.scrollTop = chatLog.scrollHeight");
   });
 

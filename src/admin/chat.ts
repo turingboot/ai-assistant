@@ -53,7 +53,7 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
     const examples = ["Retatrutide 5mg 多少钱？", "Retatrutide 有哪些规格？", "请查 RET-26032001 的检测报告", "How much for 500 units?"];
     return layout("调试对话", "/admin/chat", `<style>
       .chat { background:#fff; border:1px solid #d8dde3; border-radius:8px; padding:16px; min-height:320px; max-height:60vh; overflow-y:auto; margin-bottom:12px; }
-      .turn { margin-bottom:14px; }.who,.meta { font-size:12px; color:#57606a; margin-bottom:3px; }.bubble { display:inline-block; padding:9px 13px; border-radius:8px; font-size:14px; line-height:1.6; white-space:pre-wrap; max-width:80%; }.customer .bubble { background:#dbeafe; }.bot .bubble { background:#f0f2f5; }.meta { margin-top:4px; }.chat-row { display:flex; gap:8px; align-items:flex-start; }.chat-row input { flex:1; }.chat-row button { margin-top:0; white-space:nowrap; }.samples a { display:inline-block; margin:0 8px 8px 0; padding:4px 10px; font-size:13px; background:#fff; border:1px solid #d8dde3; border-radius:8px; color:#0a66c2; text-decoration:none; }
+      .turn { margin-bottom:14px; }.who,.meta { font-size:12px; color:#57606a; margin-bottom:3px; }.bubble { display:inline-block; padding:9px 13px; border-radius:8px; font-size:14px; line-height:1.6; white-space:pre-wrap; max-width:80%; }.customer .bubble { background:#dbeafe; }.bot .bubble { background:#f0f2f5; }.meta { margin-top:4px; }.chat-row { display:flex; gap:8px; align-items:flex-start; }.chat-row input { flex:1; }.chat-row button { margin-top:0; white-space:nowrap; }.chat-row button:disabled { opacity:.6; cursor:not-allowed; }.samples a { display:inline-block; margin:0 8px 8px 0; padding:4px 10px; font-size:13px; background:#fff; border:1px solid #d8dde3; border-radius:8px; color:#0a66c2; text-decoration:none; }
     </style>${error ? `<div class="error">${escapeHtml(error)}</div>` : ""}
       <div class="chat" id="chat">${bubbles || '<div class="empty">还没有对话</div>'}</div>
       <form method="post" action="/admin/chat" class="chat-row" id="chat-form">
@@ -65,10 +65,16 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
         let chatSubmitting = false;
         const chatForm = document.getElementById("chat-form");
         const chatSubmit = document.getElementById("chat-submit");
-        chatForm?.addEventListener("submit", () => {
-          if (chatSubmitting) return;
+        chatForm?.addEventListener("submit", (event) => {
+          if (chatSubmitting) {
+            event.preventDefault();
+            return;
+          }
           chatSubmitting = true;
-          if (chatSubmit) chatSubmit.disabled = true;
+          if (chatSubmit) {
+            chatSubmit.disabled = true;
+            chatSubmit.textContent = "发送中...";
+          }
         });
         const chatLog = document.getElementById("chat");
         if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
