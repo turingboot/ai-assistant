@@ -221,6 +221,10 @@ function hasVerifiedQualityReportEvidence(messages: readonly unknown[], fromInde
   return reportResults.length > 0 && !hasNoMaterialResult(reportResults, 0);
 }
 
+function isHplcFieldQuestion(text: string): boolean {
+  return /Single\s+Injection\s+Report|Processing\s+method|Acq(?:uisition)?\.?\s*method|inj(?:ection)?\.?\s*volume|处理方法|采集方法|进样量/iu.test(text);
+}
+
 function isBusinessQuestion(text: string): boolean {
   return /(价格|报价|多少钱|退货|退款|换货|售后|支持|产品|规格|报告|交期|发货|运费|订单|付款|材质|库存|纯度|批号|含量|成分|氨基酸|分子量|水分|pH|COA|CAS|price|quote|return|refund|shipping|order|content|ingredient|amino\s*acid|molecular\s*weight|moisture|purity)/iu.test(text);
 }
@@ -262,6 +266,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       provider: new OpenAiCompatibleEmbeddingProvider(config.embedding),
     }
     : undefined;
+  const pendingQualityQueries = new Map<string, string>();
   if (semanticSearch) {
     void indexActiveKnowledgeDocuments(db, semanticSearch.provider, semanticSearch.index)
       .catch((error: unknown) => log.warn({ err: error }, "semantic knowledge reindex deferred"));
@@ -335,8 +340,13 @@ Use this exact shape where values may be null:
       return {
         async prompt(text: string): Promise<string> {
           if (isSimpleGreeting(text)) return "您好，请问有什么可以帮您？";
-          const exactQualityResult = resolveQualityReportText(db, text);
-          if (exactQualityResult) return exactQualityResult;
+          const pendingQualityQuery = pendingQualityQueries.get(waId);
+          const exactQualityResult = resolveQualityReportText(db, pendingQualityQuery ? `${pendingQualityQuery}\n${text}` : text);
+          if (exactQualityResult) {
+            pendingQualityQueries.delete(waId);
+            return exactQualityResult;
+          }
+          if (isQualityDataQuestion(text) || isHplcFieldQuestion(text)) pendingQualityQueries.set(waId, text);
           // FAQ answers are operational data, not model knowledge. Resolve a
           // clear match before the LLM can answer from stale assumptions.
           const faq = semanticSearch
@@ -480,6 +490,7 @@ Use this exact shape where values may be null:
           // Knowledge tools query the database for every turn, so customer
           // conversations retain context while admin debugging starts fresh.
           debugChat.resetAll();
+          pendingQualityQueries.clear();
         },
         ...(semanticSearch ? {
           knowledgeIndex: {
@@ -516,6 +527,7 @@ function createDebugChat(deps: {
 }): ChatBackend {
   const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
   const lastUserText = new Map<string, string>();
+  const pendingQualityQueries = new Map<string, string>();
 
   async function sessionFor(sessionId: string) {
     const existing = sessions.get(sessionId);
@@ -536,8 +548,13 @@ function createDebugChat(deps: {
   return {
     async send(sessionId, text) {
       const started = Date.now();
-      const exactQualityResult = resolveQualityReportText(deps.db, text);
-      if (exactQualityResult) return { reply: exactQualityResult, tools: [], ms: Date.now() - started };
+      const pendingQualityQuery = pendingQualityQueries.get(sessionId);
+      const exactQualityResult = resolveQualityReportText(deps.db, pendingQualityQuery ? `${pendingQualityQuery}\n${text}` : text);
+      if (exactQualityResult) {
+        pendingQualityQueries.delete(sessionId);
+        return { reply: exactQualityResult, tools: [], ms: Date.now() - started };
+      }
+      if (isQualityDataQuestion(text) || isHplcFieldQuestion(text)) pendingQualityQueries.set(sessionId, text);
       const faq = deps.semanticSearch
         ? await findDirectFaqMatchSemantic(deps.db, text, deps.semanticSearch.provider, deps.semanticSearch.index)
         : findDirectFaqMatch(deps.db, text);
@@ -590,11 +607,13 @@ function createDebugChat(deps: {
       sessions.get(sessionId)?.dispose();
       sessions.delete(sessionId);
       lastUserText.delete(sessionId);
+      pendingQualityQueries.delete(sessionId);
     },
     resetAll() {
       for (const session of sessions.values()) session.dispose();
       sessions.clear();
       lastUserText.clear();
+      pendingQualityQueries.clear();
     },
   };
 }

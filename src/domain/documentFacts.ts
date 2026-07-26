@@ -170,6 +170,61 @@ function coaFacts(content: string): ParsedDocumentFact[] {
   return facts;
 }
 
+function hplcFacts(content: string): ParsedDocumentFact[] {
+  const lines = content.replace(/\r\n/gu, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
+  const lookup = (label: string): { value: string; evidence: string; pageNumber?: number | undefined } | undefined => {
+    const normalizedLabel = label.toLocaleLowerCase().replace(/:$/u, "");
+    const index = lines.findIndex((line) => line.toLocaleLowerCase().replace(/:$/u, "") === normalizedLabel);
+    if (index < 0) return undefined;
+    for (let next = index + 1; next < lines.length; next++) {
+      const value = lines[next]!;
+      if (value.toLocaleLowerCase().replace(/:$/u, "") === normalizedLabel) continue;
+      const offset = content.indexOf(value);
+      return { value, evidence: `${label}: ${value}`, ...(offset < 0 ? {} : { pageNumber: pageNumberAt(content, offset) }) };
+    }
+    return undefined;
+  };
+  const sample = lookup("Sample name")?.value;
+  const context = {
+    factType: "quality_result" as const,
+    ...(sample ? { batchNo: sample } : {}),
+    confidence: 0.98,
+    status: "confirmed" as const,
+  };
+  const fields: Array<[string, string]> = [
+    ["sample_name", "Sample name"],
+    ["data_file", "Data file"],
+    ["sequence_name", "Sequence Name"],
+    ["instrument", "Instrument"],
+    ["injection_volume", "Inj. volume"],
+    ["acquisition_method", "Acq. method"],
+    ["processing_method", "Processing method"],
+    ["injection_date", "Injection date"],
+    ["location", "Location"],
+    ["signal", "Signal"],
+  ];
+  return fields.flatMap(([field, label]) => {
+    const found = lookup(label);
+    return found ? [{ ...context, field, ...found }] : [];
+  });
+}
+
+function linkHplcFactsToCoa(db: Db, facts: readonly ParsedDocumentFact[]): ParsedDocumentFact[] {
+  const batchNo = facts.find((fact) => fact.field === "sample_name")?.batchNo;
+  if (!batchNo) return [...facts];
+  const identity = db.prepare(`SELECT product_code AS productCode, product_name AS productName, batch_no AS batchNo
+    FROM knowledge_document_facts WHERE fact_type = 'quality_report' AND status = 'confirmed'
+      AND lower(batch_no) = lower(?) AND (product_code IS NOT NULL OR product_name IS NOT NULL)
+    ORDER BY id LIMIT 1`).get(batchNo) as { productCode: string | null; productName: string | null; batchNo: string | null } | undefined;
+  if (!identity) return [...facts];
+  return facts.map((fact) => ({
+    ...fact,
+    ...(identity.productCode ? { productCode: identity.productCode } : {}),
+    ...(identity.productName ? { productName: identity.productName } : {}),
+    ...(identity.batchNo ? { batchNo: identity.batchNo } : {}),
+  }));
+}
+
 function catalogFacts(content: string): ParsedDocumentFact[] {
   const facts: ParsedDocumentFact[] = [];
   const matcher = /\b([A-Z]{2,}[A-Z0-9-]*\d+)\s+([A-Za-z][A-Za-z() +\-/]{2,60}?)\s+(\d+(?:\.\d+)?mg(?:\s*\*\s*\d+\s*vials?)?)/gu;
@@ -196,11 +251,12 @@ export function analyzeDocument(title: string, content: string): DocumentAnalysi
     };
   }
   if (documentType === "hplc") {
+    const facts = hplcFacts(content);
     return {
       documentType,
       extractionStatus: content.length < 120 ? "needs_review" : "ready",
-      summary: content.length < 120 ? "HPLC image needs OCR or manual review." : "HPLC text extracted; verify numeric results before publishing.",
-      facts: [],
+      summary: content.length < 120 ? "HPLC image needs OCR or manual review." : `Extracted ${facts.length} HPLC fields; verify numeric results before publishing.`,
+      facts,
     };
   }
   if (documentType === "catalog") {
@@ -237,7 +293,9 @@ export function saveDocumentAnalysis(
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const storedFacts = analysis.documentType === "coa"
       ? [...analysis.facts, ...coaResultFacts(db, documentId, analysis.facts)]
-      : analysis.facts;
+      : analysis.documentType === "hplc"
+        ? linkHplcFactsToCoa(db, analysis.facts)
+        : analysis.facts;
     for (const fact of storedFacts) {
       insert.run(documentId, fact.factType, fact.productCode ?? null, fact.productName ?? null, fact.batchNo ?? null,
         fact.field, fact.value, fact.evidence, fact.pageNumber ?? null, fact.confidence, fact.status, now, now);

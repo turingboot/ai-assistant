@@ -108,6 +108,11 @@ const QUALITY_QUERY_FIELDS: ReadonlyArray<{ field: string; pattern: RegExp }> = 
   { field: "bacterial_endotoxins", pattern: /endotoxin|内毒素/iu },
   { field: "ph", pattern: /\bph\b/iu },
   { field: "assay", pattern: /\bassay\b|含量测定/iu },
+  { field: "processing_method", pattern: /processing\s*method|处理方法/iu },
+  { field: "acquisition_method", pattern: /acq(?:uisition)?\.?\s*method|采集方法/iu },
+  { field: "injection_volume", pattern: /inj(?:ection)?\.?\s*volume|进样量/iu },
+  { field: "instrument", pattern: /\binstrument\b|仪器/iu },
+  { field: "injection_date", pattern: /injection\s*date|进样时间|进样日期/iu },
 ];
 
 function normalizedQuery(value: string): string {
@@ -161,9 +166,18 @@ export function resolveQualityReportText(db: Db, query: string): string | undefi
   }
   const fact = candidates[0]!;
   const product = fact.productName ?? fact.productCode ?? "该产品";
-  const label = queryField === "amino_acid_content" ? "氨基酸含量" : queryField;
+  const labels: Record<string, string> = {
+    amino_acid_content: "氨基酸含量",
+    processing_method: "Processing method",
+    acquisition_method: "Acq. method",
+    injection_volume: "Inj. volume",
+    injection_date: "Injection date",
+    instrument: "Instrument",
+  };
+  const label = labels[queryField] ?? queryField;
   const result = queryField === "amino_acid_content" ? aminoAcidResultText(fact.value) : fact.value;
-  return `${product}${fact.batchNo ? `（批号：${fact.batchNo}）` : ""}的${label}检测结果：\n${result}`;
+  const hplcField = ["processing_method", "acquisition_method", "injection_volume", "injection_date", "instrument"].includes(queryField);
+  return `${product}${fact.batchNo ? `（批号：${fact.batchNo}）` : ""}的${label}${hplcField ? "记录值" : "检测结果"}：\n${result}`;
 }
 
 export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {

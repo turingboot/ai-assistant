@@ -9,6 +9,7 @@ import { createDb, type Db } from "../../src/db/client.js";
 import { upsertProduct } from "../../src/domain/products.js";
 import { upsertFaq } from "../../src/domain/faqs.js";
 import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
+import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/documentFacts.js";
 import { setSetting } from "../../src/domain/settings.js";
 import { createRuntime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
@@ -55,6 +56,33 @@ function ask(app: ReturnType<typeof makeApp>, message: string) {
 }
 
 describe("调试对话页", () => {
+  it("keeps a pending HPLC field question and resolves it after the product follow-up", async () => {
+    const coa = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Purity(HPLC) NLT 98.0% 99.3%`;
+    const coaId = importKnowledgeDocument(db, { scope: "general", title: "RET COA", content: coa });
+    saveDocumentAnalysis(db, coaId, "RET COA.pdf", analyzeDocument("RET COA", coa));
+    const hplc = `Single Injection Report
+Sample name:
+RET-26032001
+Processing method:
+*Sample.pmx`;
+    const hplcId = importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
+    saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
+    const app = makeApp((f) => f.setScript([f.text("请提供产品名称或批号。") ]));
+
+    await ask(app, "Single Injection Report 的 Processing method 是什么？");
+    await ask(app, "Retatrutide");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("*Sample.pmx");
+    expect(html).toContain("RET-26032001");
+  });
+
   it("未鉴权访问被拒", async () => {
     const app = makeApp((f) => f.setScript([f.text("hi")]));
     expect((await app.request("/admin/chat")).status).toBe(401);
