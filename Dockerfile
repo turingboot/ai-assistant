@@ -16,7 +16,9 @@ COPY scripts ./scripts
 COPY tsconfig.json ./
 
 # 种子数据库(含商品、FAQ、知识库，不含向量表)
+# 同时记录版本指纹，启动时比对自动更新
 COPY scripts/seed.sqlite /app/seed.sqlite
+RUN sh -c 'md5sum /app/seed.sqlite | cut -d" " -f1 > /app/seed.version'
 
 # 数据库落在挂载卷上,容器重建不丢数据
 VOLUME ["/app/data"]
