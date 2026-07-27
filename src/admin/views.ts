@@ -47,7 +47,8 @@ const STYLE = `
   .search-form label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .search-form input { max-width: 420px; }
   .search-form button { margin: 0; }
-  .search-form .cancel-link { margin: 0; }
+  .search-form .cancel-link { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; margin: 0; padding: 8px 14px; border: 0; border-radius: 6px; color: #fff; background: #2563eb; font-size: 14px; line-height: 20px; text-decoration: none; }
+  .search-form .cancel-link:hover { color: #fff; background: #1d4ed8; text-decoration: none; }
   .faq-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(360px, .8fr); grid-template-areas: "list editor"; gap: 18px; align-items: start; }
   .faq-panel { min-width: 0; padding: 0; overflow: hidden; }
   .faq-list-panel { grid-area: list; border-top: 3px solid #2f68ed; }
@@ -89,6 +90,7 @@ const STYLE = `
   th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
     .price-review-table th, .price-review-table td { text-align: center; vertical-align: middle; }
     .price-product { vertical-align: top !important; min-width: 220px; }
+    .product-name-group { vertical-align: middle !important; text-align: center; min-width: 180px; }
     .price-product div { white-space: pre-wrap; overflow-wrap: anywhere; }
     .price-spec { white-space: normal; min-width: 180px; }
     .price-actions { display: flex; justify-content: center; gap: 6px; white-space: nowrap; }

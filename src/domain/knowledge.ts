@@ -165,7 +165,85 @@ function pageMarker(line: string): number | undefined {
 }
 
 function isCoaItemStart(line: string): boolean {
-  return /^(?:Appearance|Solubility|Solution\s+clarity|Identification|Mass\s*spectrum|Amino\s+acid\s+content|Related\s+substances|Purity(?:\s*\(HPLC\))?|pH|Trifluoroacetate|Acetate\s+ion|Water\s+content|Sodium\s+ion|Peptide\s+content|Oligomer|Residual\s+solvent|Bacterial\s+endotoxins|Microbial\s+(?:limits|Limits)|Total\s+aerobic|Mould\s*&\s*Yeast|Assay|Storage|Conclusion)\b/iu.test(line);
+  return /^(?:Appearance|Solubility|Solution\s+clarity|Identification|Mass\s*spectrum|Amino\s+acid\s+content|Related\s+substances|Purity(?:\s*\(HPLC\))?|pH|Acid\s+group\s+ions|Trifluoroacetate|Acetate\s+ion|Water\s+content|Sodium\s+ion|High\s+molecular\s+protein|Peptide\s+content|Oligomer|Residual\s+solvent|Bacterial\s+endotoxins|Microbial\s+(?:limits|Limits)|Total\s+aerobic|Mould\s*&\s*Yeast|Assay|Storage|Conclusion)\b/iu.test(line);
+}
+
+const COA_ITEM_LABELS = [
+  "Solution clarity and color", "Amino acid content", "Related substances(HPLC)",
+  "Related substances", "Purity(HPLC)", "Acid group ions", "Mass spectrum",
+  "Water content(KF)", "Bacterial endotoxins", "Total aerobic bacteria",
+  "Residual solvent", "Peptide content", "Microbial Limits", "Sodium ion", "High molecular protein",
+  "Acetate ion", "Trifluoroacetate ion", "Appearance", "Solubility", "Identification",
+  "Oligomer", "Assay", "Storage", "Conclusion", "pH",
+] as const;
+
+function coaItemAndRemainder(line: string): { item: string; remainder: string } {
+  const normalized = line.replace(/\s+/gu, " ").trim();
+  const item = [...COA_ITEM_LABELS]
+    .sort((left, right) => right.length - left.length)
+    .find((label) => normalized.toLocaleLowerCase().startsWith(label.toLocaleLowerCase()));
+  return item
+    ? { item, remainder: normalized.slice(item.length).trim() }
+    : { item: normalized, remainder: "" };
+}
+
+function numericConclusion(specification: string, result: string): string | undefined {
+  const observed = Number(/[-+]?\d+(?:\.\d+)?/u.exec(result)?.[0]);
+  if (!Number.isFinite(observed)) return undefined;
+  const range = /([-+]?\d+(?:\.\d+)?)\s*%?\s*(?:~|～|〜|to|-)\s*([-+]?\d+(?:\.\d+)?)/iu.exec(specification);
+  if (range) return observed >= Number(range[1]) && observed <= Number(range[2]) ? "Conforms" : "Does not conform";
+  const tolerance = /([-+]?\d+(?:\.\d+)?)\s*±\s*([-+]?\d+(?:\.\d+)?)/u.exec(specification);
+  if (tolerance) return Math.abs(observed - Number(tolerance[1])) <= Number(tolerance[2]) ? "Conforms" : "Does not conform";
+  const limit = /\b(NMT|NLT)\s*([-+]?\d+(?:\.\d+)?)/iu.exec(specification);
+  if (!limit) return undefined;
+  return limit[1]!.toUpperCase() === "NMT"
+    ? observed <= Number(limit[2]) ? "Conforms" : "Does not conform"
+    : observed >= Number(limit[2]) ? "Conforms" : "Does not conform";
+}
+
+/** Turn simple COA table rows into a stable item/specification/result/conclusion template. */
+function formatCoaTestResult(text: string): string {
+  const lines = text.split("\n").map((line) => line.replace(/\s+/gu, " ").trim()).filter(Boolean);
+  const first = coaItemAndRemainder(lines[0] ?? "");
+  // This is a nested table with many independent specifications and observations.
+  // Its established formatter in the answer layer preserves every amino-acid row.
+  if (first.item === "Amino acid content") return text;
+  const values = [first.remainder, ...lines.slice(1)].filter(Boolean);
+  let specification: string | undefined;
+  let result: string | undefined;
+  const combined = values.join(" ");
+  const directConformance = /\b(conforms|complies|pass(?:ed)?)\b/iu.exec(combined)?.[1];
+
+  if (values.length === 2) {
+    [specification, result] = values;
+  } else if (values.length === 1) {
+    const explicitResult = /^(.*(?:~|～|〜|to|-|±).*?)\s+(N\.D\.|[-+]?\d+(?:\.\d+)?\s*(?:%|ppm|mg\/ml|EU\/mg)?|conforms|complies|pass(?:ed)?)$/iu.exec(combined);
+    if (explicitResult) {
+      specification = explicitResult[1]!.trim();
+      result = explicitResult[2]!.trim();
+    }
+    const range = /((?:(?:NMT|NLT)\s*)?\d+(?:\.\d+)?\s*(?:~|～|〜|to|-)\s*\d+(?:\.\d+)?\s*%?)(?:\s+(.+))?/iu.exec(combined)
+      ?? /((?:NMT|NLT)\s*\d+(?:\.\d+)?\s*(?:%|ppm|mg\/ml|EU\/mg)?)(?:\s+(.+))?/iu.exec(combined)
+      ?? /(\d+(?:\.\d+)?\s*[±+-]\s*\d+(?:\.\d+)?)(?:\s+(.+))?/u.exec(combined);
+    if (!specification && range) {
+      specification = range[1]!.trim();
+      result = range[2]?.trim();
+    } else if (directConformance) {
+      specification = combined.replace(/\b(conforms|complies|pass(?:ed)?)\b/iu, "").trim() || undefined;
+      result = directConformance;
+    }
+  }
+
+  const conclusion = directConformance
+    ? "Conforms"
+    : specification && result ? numericConclusion(specification, result) : undefined;
+  return [
+    first.item,
+    `Specification: ${specification ?? "not reliably extracted"}`,
+    `Result: ${result ?? "not reliably extracted"}`,
+    `Conclusion: ${conclusion ?? "not determined from the source"}`,
+    `Source evidence: ${text.replace(/\s+/gu, " ").trim()}`,
+  ].join("\n");
 }
 
 function splitCoaSourceBlocks(lines: readonly { text: string; pageNumber?: number }[], maxLength = 650): Array<{ text: string; pageNumber?: number }> {
@@ -224,7 +302,7 @@ function buildCoaChunks(title: string, content: string): KnowledgeChunk[] {
     sectionNumber++;
     const sectionKey = text.split("\n", 1)[0]!.replace(/[^A-Za-z0-9]+/gu, "_").replace(/^_|_$/gu, "").toLowerCase() || `item_${sectionNumber}`;
     chunks.push({
-      content: `${coaPrefix(identity, pageNumber)}\nTest item:\n${text}`,
+      content: `${coaPrefix(identity, pageNumber)}\nTest item:\n${formatCoaTestResult(text)}`,
       tags: mergeTags(tags, extractTags(text)),
       kind: "coa_test_result",
       sectionKey,
@@ -390,6 +468,20 @@ export function importKnowledgeDocument(
     for (const tag of chunk.tags) insertTag.run(chunkId, tag.type, tag.value);
   });
   return id;
+}
+
+/** Rebuild deterministic COA chunks after a table-template upgrade. */
+export function rebuildCoaKnowledgeChunks(db: Db): number {
+  const documents = db.prepare(`SELECT scope, title, content FROM knowledge_documents
+    WHERE lower(title) LIKE '%coa%' OR lower(content) LIKE '%certificate of analysis%'`).all() as Array<{
+      scope: KnowledgeScope;
+      title: string;
+      content: string;
+    }>;
+  for (const document of documents) {
+    importKnowledgeDocument(db, document);
+  }
+  return documents.length;
 }
 
 /** Add report identity tags to documents imported before report tagging existed. */

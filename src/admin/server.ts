@@ -16,6 +16,7 @@ import {
   getPriceRules,
   getProductByCode,
   listProducts,
+  syncProductDescriptionByName,
   upsertProduct,
 } from "../domain/products.js";
 import { countFaqs, deleteFaq, indexFaq, listFaqs, listFaqsWithStatus, setFaqStatus, upsertFaq } from "../domain/faqs.js";
@@ -42,8 +43,8 @@ import type { ExtractedPrice } from "../domain/priceReview.js";
 import { analyzeDocument, backfillDocumentAnalyses, confirmDocumentFacts, getDocumentAnalysis, listDocumentFactsForReview, saveDocumentAnalysis } from "../domain/documentFacts.js";
 import { errorBox, escapeHtml, layout, loginPage, okBox } from "./views.js";
 import { createChatRoutes, type ChatBackend } from "./chat.js";
-import { importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
-import { formatPriceValidationIssue, getPriceVersionDiff, getPriceVersionValidationIssues, publishPriceVersion, refreshPriceVersionValidation } from "../domain/priceVersions.js";
+import { discardPricePdfDraft, importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
+import { formatPriceValidationIssue, getPriceVersionDiff, getPriceVersionValidationIssues, normalizePriceVersionSku, publishPriceVersion, refreshPriceVersionValidation } from "../domain/priceVersions.js";
 
 export interface AdminOptions {
   db: Db;
@@ -127,6 +128,10 @@ function rulesToText(rules: PriceRule[]): string {
     .join("\n");
 }
 
+function multilineHtml(value: unknown): string {
+  return escapeHtml(value).replace(/\r\n?|\n/gu, "<br>");
+}
+
 export function createAdminApp(options: AdminOptions): Hono {
   const { db, password, username = "admin", chat, modelLabel = "未配置", onSettingsUpdated, onCatalogChanged } = options;
   backfillDocumentAnalyses(db);
@@ -196,7 +201,8 @@ export function createAdminApp(options: AdminOptions): Hono {
     const total = countProducts(db, query);
     const pageCount = Math.max(1, Math.ceil(total / pageSize));
     const currentPage = Math.min(Math.max(1, page), pageCount);
-    const rows = listProducts(db, { query, limit: pageSize, offset: (currentPage - 1) * pageSize })
+    const products = listProducts(db, { query, limit: pageSize, offset: (currentPage - 1) * pageSize });
+    const rows = products
       .map((p) => {
         const rules = getPriceRules(db, p.id);
         const priceCell =
@@ -210,7 +216,7 @@ export function createAdminApp(options: AdminOptions): Hono {
                 .join("<br>");
         return `<tr>
           <td><code>${escapeHtml(p.code)}</code></td>
-          <td>${escapeHtml(p.name)}<div class="hint">${escapeHtml(p.spec ?? "")}</div></td>
+          <td>${multilineHtml(p.name)}<div class="hint">${multilineHtml(p.spec ?? "")}</div></td>
           <td>${priceCell}</td>
           <td>${p.testReportUrl ? `<a href="${escapeHtml(p.testReportUrl)}" target="_blank" rel="noreferrer">查看报告</a>` : '<span class="empty">-</span>'}</td>
           <td><div class="product-actions">
@@ -312,6 +318,7 @@ export function createAdminApp(options: AdminOptions): Hono {
     if (!result.ok) {
       return c.html(productsPage(result.errors), 400);
     }
+    syncProductDescriptionByName(db, String(body.name ?? ""), String(body.description ?? "") || null);
     onCatalogChanged?.();
     return c.redirect("/admin/products", 302);
   });
@@ -490,6 +497,8 @@ export function createAdminApp(options: AdminOptions): Hono {
         <div class="hint">客户连着发几条时,在这个窗口内的消息会合并成一次回复,更像真人。</div>
         <label>兜底话术(FAQ 未命中时使用)</label>
         <textarea name="fallbackScript">${escapeHtml(s.fallbackScript)}</textarea>
+        <label>Fallback reply (English customers)</label>
+        <textarea name="fallbackScriptEn">${escapeHtml(s.fallbackScriptEn)}</textarea>
         <button type="submit">保存</button>
       </form></div>`,
     );
@@ -513,7 +522,7 @@ export function createAdminApp(options: AdminOptions): Hono {
       return c.html(settingsPage(errors), 400);
     }
 
-    for (const key of [...numeric, "fallbackScript", "shopName"] as SettingKey[]) {
+    for (const key of [...numeric, "fallbackScript", "fallbackScriptEn", "shopName"] as SettingKey[]) {
       if (body[key] !== undefined) {
         setSetting(db, key, String(body[key]));
       }
@@ -575,10 +584,6 @@ export function createAdminApp(options: AdminOptions): Hono {
     const pageCount = Math.max(1, Math.ceil(documents.length / pageSize));
     const currentPage = Math.min(Math.max(1, page), pageCount);
     const visibleDocuments = documents.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-    const indexPending = documents.some((document) => {
-      const status = options.knowledgeIndex?.queue.list().get(document.id)?.status;
-      return status === "pending" || status === "indexing";
-    });
     const rows = visibleDocuments.map((document) => {
       const analysis = getDocumentAnalysis(db, document.id);
       const queueEntry = options.knowledgeIndex?.queue.list().get(document.id);
@@ -606,7 +611,16 @@ export function createAdminApp(options: AdminOptions): Hono {
       return `<tr><td>${escapeHtml(document.title)}</td><td>${state}</td><td>${new Date(document.updatedAt).toLocaleString("zh-CN")}</td><td><div class="product-actions"><form method="post" action="/admin/import/status"><input type="hidden" name="id" value="${document.id}">${returnFields}<input type="hidden" name="status" value="${document.status === "active" ? "disabled" : "active"}"><button class="secondary" type="submit">${document.status === "active" ? "停用" : "启用"}</button></form><form method="post" action="/admin/import/delete" onsubmit="return confirm('确定删除这份资料吗？')"><input type="hidden" name="id" value="${document.id}">${returnFields}<button class="faq-action delete-action" type="submit">删除</button></form></div></td></tr>`;
     }).join("");
     const pagination = pageCount <= 1 ? "" : `<div class="pagination"><span class="page-count">第 ${currentPage} / ${pageCount} 页，共 ${documents.length} 条</span>${currentPage > 1 ? `<a class="page-button" href="${importPageUrl(query, currentPage - 1)}">上一页</a>` : '<span class="page-button disabled">上一页</span>'}${currentPage < pageCount ? `<a class="page-button" href="${importPageUrl(query, currentPage + 1)}">下一页</a>` : '<span class="page-button disabled">下一页</span>'}</div>`;
-    const script = `<script>const importForm=document.getElementById("import-form");const importSubmit=document.getElementById("import-submit");importForm?.addEventListener("submit",()=>{if(importSubmit){importSubmit.disabled=true;importSubmit.textContent="正在导入...";}});${indexPending ? "window.setTimeout(()=>window.location.reload(),3000);" : ""}</script>`;
+    const script = `<script>
+      const importForm = document.getElementById("import-form");
+      const importSubmit = document.getElementById("import-submit");
+      importForm?.addEventListener("submit", () => {
+        if (importSubmit) {
+          importSubmit.disabled = true;
+          importSubmit.textContent = "正在导入...";
+        }
+      });
+    </script>`;
     return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form id="import-form" method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit" id="import-submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>${script}`);
   };
   app.get("/admin/import", (c) => {
@@ -633,7 +647,7 @@ export function createAdminApp(options: AdminOptions): Hono {
         try {
           const priceFile = new File([new Uint8Array(buffer)], file.name, { type: file.type || "application/pdf" });
           const result = await importPricePdf(db, priceFile);
-          return c.redirect(`/admin/products/price-pdf/review?id=${result.versionId}`, 303);
+          return c.redirect(`/admin/products/price-pdf/review?id=${result.versionId}&notice=imported`, 303);
         } catch (error) {
           return c.html(unifiedImportPage([error instanceof Error ? error.message : "价格表解析失败"]), 400);
         }
@@ -970,7 +984,7 @@ export function createAdminApp(options: AdminOptions): Hono {
     if (!(body.file instanceof File)) return c.html(layout("PDF 价格表导入", "/admin/products/price-pdf", errorBox(["请选择 PDF 文件"])), 400);
     try {
       const result = await importPricePdf(db, body.file);
-      return c.redirect(`/admin/products/price-pdf/review?id=${result.versionId}${result.errors.length ? "&notice=review" : ""}`, 303);
+      return c.redirect(`/admin/products/price-pdf/review?id=${result.versionId}${result.errors.length ? "&notice=review" : "&notice=imported"}`, 303);
     } catch (error) {
       return c.html(layout("PDF 价格表导入", "/admin/products/price-pdf", errorBox([error instanceof Error ? error.message : "PDF 解析失败"])), 400);
     }
@@ -989,12 +1003,24 @@ export function createAdminApp(options: AdminOptions): Hono {
     const version = db.prepare("SELECT id, status, parser_type AS parserType, validation_errors AS validationErrors FROM price_versions WHERE id = ?").get(id) as { id: number; status: string; parserType: string; validationErrors: string } | undefined;
     if (!version) return c.text("Price version not found", 404);
     const rows = db.prepare("SELECT id, sku, product_name AS productName, specification, price_usd_minor AS priceUsdMinor, price_tier_20_minor AS price20, price_tier_50_minor AS price50, test_report_url AS report, source_page AS sourcePage, source_row_index AS sourceRowIndex FROM price_version_items WHERE price_version_id = ? ORDER BY source_page, source_row_index, id").all(id) as Array<{ id: number; sku: string; productName: string; specification: string; priceUsdMinor: number; price20: number | null; price50: number | null; report: string | null; sourcePage: number; sourceRowIndex: number }>;
+    const reviewGroups = rows.reduce((groups, row) => {
+      const group = groups.get(row.productName) ?? [];
+      group.push(row);
+      groups.set(row.productName, group);
+      return groups;
+    }, new Map<string, typeof rows>());
+    const groupedRows = [...reviewGroups.values()].flat();
     const dialogs: string[] = [];
-    const table = rows.map((row) => {
+    const table = groupedRows.map((row, index, all) => {
       const dialogId = `edit-price-${row.id}`;
+      const sameNameRows = reviewGroups.get(row.productName) ?? [];
+      const firstSameNameIndex = all.indexOf(sameNameRows[0]!);
+      const productCell = index === firstSameNameIndex
+        ? `<td class="price-product product-name-group" rowspan="${sameNameRows.length}"><div>${multilineHtml(row.productName)}</div></td>`
+        : "";
       dialogs.push(`<dialog id="${dialogId}"><form method="post" action="/admin/products/price-pdf/edit"><div class="dialog-body"><h3>编辑 ${escapeHtml(row.sku)}</h3><input type="hidden" name="id" value="${row.id}"><input type="hidden" name="versionId" value="${id}"><label>SKU</label><input name="sku" value="${escapeHtml(row.sku)}" required><label>产品名称</label><textarea name="productName" required>${escapeHtml(row.productName)}</textarea><label>规格</label><textarea name="specification" required>${escapeHtml(row.specification)}</textarea><label>Price/USD（美元）</label><input name="priceUsd" type="number" step="0.01" min="0.01" value="${(row.priceUsdMinor / 100).toFixed(2)}" required><label>20+（美元，未提供可留空）</label><input name="price20" type="number" step="0.01" min="0.01" value="${row.price20 === null ? "" : (row.price20 / 100).toFixed(2)}"><label>50+（美元，未提供可留空）</label><input name="price50" type="number" step="0.01" min="0.01" value="${row.price50 === null ? "" : (row.price50 / 100).toFixed(2)}"><label>报告链接（没有就留空）</label><input name="report" type="url" value="${escapeHtml(row.report ?? "")}"><div class="price-actions"><button type="submit">保存</button><button type="button" class="secondary" onclick="this.closest('dialog').close()">取消</button></div></div></form></dialog>`);
       const rowActions = version.status === "published" ? '<span class="status muted">只读</span>' : `<div class="price-actions"><button type="button" class="secondary" onclick="document.getElementById('${dialogId}').showModal()">编辑</button><form method="post" action="/admin/products/price-pdf/delete" onsubmit="return confirm('确定删除这条记录吗？')"><input type="hidden" name="id" value="${row.id}"><input type="hidden" name="versionId" value="${id}"><button type="submit" class="danger">删除</button></form></div>`;
-      return `<tr id="price-row-${row.id}"><td><code>${escapeHtml(row.sku)}</code></td><td class="price-product"><div>${escapeHtml(row.productName).replace(/\r\n?|\n/g, "<br>")}</div></td><td class="price-spec">${escapeHtml(row.specification)}</td><td>$${formatMinor(row.priceUsdMinor)}</td><td>${row.price20 === null ? "-" : `$${formatMinor(row.price20)}`} / ${row.price50 === null ? "-" : `$${formatMinor(row.price50)}`}</td><td>${row.report ? `<a href="${escapeHtml(row.report)}" target="_blank" rel="noreferrer">报告</a>` : "-"}</td><td>${row.sourcePage}</td><td>${rowActions}</td></tr>`;
+      return `<tr id="price-row-${row.id}"><td><code>${escapeHtml(row.sku)}</code></td>${productCell}<td class="price-spec">${multilineHtml(row.specification)}</td><td>$${formatMinor(row.priceUsdMinor)}</td><td>${row.price20 === null ? "-" : `$${formatMinor(row.price20)}`} / ${row.price50 === null ? "-" : `$${formatMinor(row.price50)}`}</td><td>${row.report ? `<a href="${escapeHtml(row.report)}" target="_blank" rel="noreferrer">报告</a>` : "-"}</td><td>${row.sourcePage}</td><td>${rowActions}</td></tr>`;
     }).join("");
     const issues = getPriceVersionValidationIssues(db, id);
     const changedDiffs = getPriceVersionDiff(db, id).filter((diff) => diff.kind === "conflict");
@@ -1009,10 +1035,14 @@ export function createAdminApp(options: AdminOptions): Hono {
     const issueBox = issues.length ? `<div class="error">${issues.map((issue) => `<div class="error-line"><span>${escapeHtml(formatPriceValidationIssue(issue))}</span><button type="button" class="error-jump" onclick="focusPriceRow(${byRow.get(`${issue.sku}|${issue.sourcePage}|${issue.sourceRowIndex}`) ?? 0})">定位</button></div>`).join("")}</div>` : "";
     const script = `<script>function focusPriceRow(id){const row=document.getElementById('price-row-'+id);if(!row)return;row.scrollIntoView({behavior:'smooth',block:'center'});row.classList.remove('price-row-alert');void row.offsetWidth;row.classList.add('price-row-alert');}function reviewPricePublish(event){const confirmed=document.getElementById('price-publish-confirmed');if(confirmed&&confirmed.value==='1')return true;const dialog=document.getElementById('price-publish-confirm');if(!dialog)return true;event.preventDefault();dialog.showModal();return false;}function confirmPricePublishNow(){const confirmed=document.getElementById('price-publish-confirmed');const form=document.getElementById('price-publish-form');if(confirmed&&form){confirmed.value='1';form.requestSubmit();}}</script>`;
     const statusLabels: Record<string, string> = { draft: "草稿", needs_review: "待修复", published: "已发布", superseded: "已被替代", rejected: "已拒绝" };
-    const notice = c.req.query("notice") === "published" ? okBox(`版本 ${id} 已发布，产品列表、价格规则和客服报价已同步更新。`) : "";
+    const notice = c.req.query("notice") === "published"
+      ? okBox(`版本 ${id} 已发布，产品列表、价格规则和客服报价已同步更新。`)
+      : c.req.query("notice") === "imported"
+        ? okBox(`价格表已导入为草稿，共识别 ${rows.length} 条记录。请审核后再发布。`)
+        : "";
     const actions = version.status === "published"
-      ? `<div class="review-actions"><span class="status success">已发布</span><form method="post" action="/admin/products/price-pdf/reparse"><input type="hidden" name="id" value="${id}"><button type="submit" class="secondary">重新解析为草稿</button></form><a class="cancel-link" href="/admin/products/price-pdf">返回列表</a></div>`
-      : rows.length ? `<div class="review-actions"><form id="price-publish-form" method="post" action="/admin/products/price-pdf/publish" onsubmit="return reviewPricePublish(event)"><input type="hidden" name="id" value="${id}"><input type="hidden" id="price-publish-confirmed" value="0"><button type="submit">人工确认并发布</button></form><a class="cancel-link" href="/admin/products/price-pdf">取消审核</a></div>` : `<div class="review-actions"><a class="cancel-link" href="/admin/products/price-pdf">取消审核</a></div>`;
+      ? `<div class="review-actions"><span class="status success">已发布</span><form method="post" action="/admin/products/price-pdf/reparse"><input type="hidden" name="id" value="${id}"><button type="submit" class="secondary">重新解析为草稿</button></form><a class="cancel-link" href="/admin/import">返回统一资料导入</a></div>`
+      : rows.length ? `<div class="review-actions"><form id="price-publish-form" method="post" action="/admin/products/price-pdf/publish" onsubmit="return reviewPricePublish(event)"><input type="hidden" name="id" value="${id}"><input type="hidden" id="price-publish-confirmed" value="0"><button type="submit">人工确认并发布</button></form><form method="post" action="/admin/products/price-pdf/cancel" onsubmit="return confirm('取消审核将删除本次价格草稿，确定继续吗？')"><input type="hidden" name="id" value="${id}"><button type="submit" class="secondary">取消审核</button></form></div>` : `<div class="review-actions"><form method="post" action="/admin/products/price-pdf/cancel" onsubmit="return confirm('取消审核将删除本次价格草稿，确定继续吗？')"><input type="hidden" name="id" value="${id}"><button type="submit" class="secondary">取消审核</button></form></div>`;
     return c.html(layout("审核 PDF 价格表", "/admin/products/price-pdf", `${notice}${issueBox}<style>.change-lines{border-top:1px solid #e2e8f0;margin-top:12px}.change-line{padding:12px 0;border-bottom:1px solid #e2e8f0}.change-title{display:flex;align-items:center;gap:10px;margin-bottom:8px}.change-title span{color:#64748b;font-size:13px}.change-values{display:grid;grid-template-columns:1fr 1fr;gap:12px}.change-values div{border-left:3px solid #cbd5e1;padding-left:10px}.change-values div:last-child{border-left-color:#2563eb}.change-values strong{display:block;font-size:12px;color:#475569;margin-bottom:3px}.change-values span{display:block;font-size:13px;line-height:1.45;overflow-wrap:anywhere}@media (max-width:760px){.change-values{grid-template-columns:1fr}}</style><div class="card"><div class="product-edit-heading" style="padding:0 0 14px"><p style="margin:0">版本 ${id} · ${escapeHtml(version.parserType)} · 状态：<span class="status ${version.status === "published" ? "success" : version.status === "needs_review" ? "warn" : "muted"}">${escapeHtml(statusLabels[version.status] ?? version.status)}</span></p></div><table class="price-review-table"><tr><th>SKU</th><th>产品</th><th>规格</th><th>Price/USD</th><th>20+ / 50+</th><th>报告</th><th>页码</th><th>操作</th></tr>${table || '<tr><td colspan="8" class="empty">未识别到可审核结构化行。</td></tr>'}</table></div>${dialogs.join("")}${actions}${changeConfirmDialog}${script}`));
   });
   app.post("/admin/products/price-pdf/edit", async (c) => {
@@ -1024,6 +1054,10 @@ export function createAdminApp(options: AdminOptions): Hono {
       return c.html(layout("审核 PDF 价格表", "/admin/products/price-pdf", errorBox(["已发布版本不可直接修改；请重新导入并审核新版本。"])), 409);
     }
     const report = String(body.report ?? "").trim();
+    const sku = normalizePriceVersionSku(String(body.sku ?? ""));
+    const productName = String(body.productName ?? "").trim();
+    const existingRow = db.prepare("SELECT product_name AS productName FROM price_version_items WHERE id = ? AND price_version_id = ?")
+      .get(id, versionId) as { productName: string } | undefined;
     const parsePrice = (key: string): number | null => {
       const value = String(body[key] ?? "").trim();
       return value ? Math.round(Number(value) * 100) : null;
@@ -1032,13 +1066,21 @@ export function createAdminApp(options: AdminOptions): Hono {
     const errors = [
       !Number.isInteger(id) || id <= 0 ? "编辑记录 ID 无效。" : "",
       !Number.isInteger(versionId) || versionId <= 0 ? "价格版本 ID 无效。" : "",
+      !sku ? "SKU 不能为空。" : "",
+      !productName ? "产品名称不能为空。" : "",
       !Number.isInteger(prices[0]) || prices[0]! <= 0 ? "USD 价格必须是正数。" : "",
       ...prices.slice(1).map((value, index) => value !== null && (!Number.isInteger(value) || value <= 0) ? `第 ${index + 2} 个价格必须是正数或留空。` : ""),
       report && !/^https?:\/\//iu.test(report) ? "报告链接必须是 HTTP(S) 地址；没有链接请留空。" : "",
     ].filter(Boolean);
     if (errors.length) return c.html(layout("审核 PDF 价格表", "/admin/products/price-pdf", errorBox(errors)), 400);
-    db.prepare("UPDATE price_version_items SET sku = ?, product_name = ?, specification = ?, price_usd_minor = ?, price_tier_20_minor = ?, price_tier_50_minor = ?, test_report_url = ? WHERE id = ? AND price_version_id = ?")
-      .run(String(body.sku ?? "").trim(), String(body.productName ?? "").trim(), String(body.specification ?? "").trim(), prices[0], prices[1], prices[2], report || null, id, versionId);
+    db.transaction(() => {
+      if (existingRow && existingRow.productName !== productName) {
+        db.prepare("UPDATE price_version_items SET product_name = ? WHERE price_version_id = ? AND product_name = ?")
+          .run(productName, versionId, existingRow.productName);
+      }
+      db.prepare("UPDATE price_version_items SET sku = ?, product_name = ?, specification = ?, price_usd_minor = ?, price_tier_20_minor = ?, price_tier_50_minor = ?, test_report_url = ? WHERE id = ? AND price_version_id = ?")
+        .run(sku, productName, String(body.specification ?? "").trim(), prices[0], prices[1], prices[2], report || null, id, versionId);
+    })();
     refreshPriceVersionValidation(db, versionId);
     return c.redirect(`/admin/products/price-pdf/review?id=${versionId}`, 303);
   });
@@ -1060,6 +1102,11 @@ export function createAdminApp(options: AdminOptions): Hono {
     const result = publishPriceVersion(db, id);
     if (result.ok) onCatalogChanged?.();
     return c.redirect(`${result.ok ? "/admin/products" : `/admin/products/price-pdf/review?id=${id}&notice=review`}${result.ok ? "?notice=published" : ""}`, 303);
+  });
+  app.post("/admin/products/price-pdf/cancel", async (c) => {
+    const id = Number((await c.req.parseBody()).id);
+    await discardPricePdfDraft(db, id);
+    return c.redirect("/admin/import", 303);
   });
 
   app.get("/admin/products/excel-import", (c) => c.html(layout("Excel/CSV 产品导入", "/admin/products/excel-import", `<div class="card"><h2>Excel/CSV 产品导入</h2><form method="post" action="/admin/products/excel-import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".xlsx,.xls,.csv" required><button type="submit">开始导入</button></form><p class="hint">一行对应一个价格档位；相同产品编码会合并为阶梯价。支持产品编码、名称、描述、规格、图片链接、数量上下限、单价、币种和起订量。</p></div>`)));

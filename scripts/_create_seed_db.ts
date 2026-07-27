@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
-import { statSync, unlinkSync, copyFileSync, readFileSync, createHash } from "fs";
+import { statSync, unlinkSync, copyFileSync, readFileSync } from "fs";
+import { createHash } from "node:crypto";
 
 const src = "data/app.sqlite";
 const dst = "scripts/seed.sqlite";
@@ -26,5 +27,5 @@ db.exec("DELETE FROM knowledge_vector_config");
 db.exec("VACUUM");
 db.close();
 
-const hash = createHash("md5").update(require("fs").readFileSync(dst)).digest("hex");
+const hash = createHash("md5").update(readFileSync(dst)).digest("hex");
 console.log(`Seed DB: ${(statSync(dst).size / 1024).toFixed(0)} KB  MD5: ${hash}`);

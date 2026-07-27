@@ -71,6 +71,8 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
             return;
           }
           chatSubmitting = true;
+          const chatMessage = document.getElementById("chat-message");
+          if (chatMessage instanceof HTMLInputElement) chatMessage.readOnly = true;
           if (chatSubmit) {
             chatSubmit.disabled = true;
             chatSubmit.textContent = "发送中...";

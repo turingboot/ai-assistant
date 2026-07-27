@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Db } from "../db/client.js";
@@ -43,4 +43,31 @@ export async function reparseStoredPricePdf(db: Db, versionId: number): Promise<
   const errors = [...result.errors];
   if (parsed.parserType === "ocr") errors.push("扫描件 OCR 结果需要人工录入结构化行；报告链接已置空。");
   return { versionId: result.versionId, errors };
+}
+
+/** Discard an unapproved draft and its source file when no version still uses it. */
+export async function discardPricePdfDraft(db: Db, versionId: number): Promise<boolean> {
+  const source = db.prepare(`SELECT v.status, p.id AS sourceId, p.storage_path AS storagePath
+    FROM price_versions v JOIN price_source_pdfs p ON p.id = v.source_pdf_id WHERE v.id = ?`)
+    .get(versionId) as { status: string; sourceId: number; storagePath: string } | undefined;
+  if (!source || !["draft", "needs_review"].includes(source.status)) return false;
+
+  const removeSource = db.transaction(() => {
+    db.prepare("DELETE FROM price_versions WHERE id = ?").run(versionId);
+    const remaining = db.prepare("SELECT COUNT(*) AS count FROM price_versions WHERE source_pdf_id = ?")
+      .get(source.sourceId) as { count: number };
+    if (remaining.count > 0) return false;
+    db.prepare("DELETE FROM price_source_pdfs WHERE id = ?").run(source.sourceId);
+    return true;
+  })();
+
+  if (removeSource) {
+    const storageRoot = resolve(process.env.PRICE_PDF_STORAGE_DIR ?? "data/price-pdfs");
+    const storedFile = resolve(source.storagePath);
+    const pathWithinStorage = relative(storageRoot, storedFile);
+    if (pathWithinStorage && !pathWithinStorage.startsWith("..") && !isAbsolute(pathWithinStorage)) {
+      await unlink(storedFile).catch(() => undefined);
+    }
+  }
+  return true;
 }
