@@ -132,6 +132,56 @@ function inbound(waId: string, text: string, wamid = `wamid.${waId}.${Math.rando
 }
 
 describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
+  it("英文 price list 不调用模型、不暴露目录或价格，并引导单品询价", async () => {
+    const h = makeHarness(() => createFauxBrainModel());
+
+    await h.post(inbound("8613800001100", "Please send me your price list"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("one product name or SKU");
+    expect(h.sent[0]!.text).not.toContain("SKU-001");
+    expect(h.sent[0]!.text).not.toMatch(/12\.00|9\.00/);
+    expect(listEscalations(db, "pending")).toHaveLength(0);
+  });
+
+  it("单一产品缺数量时只追问数量，不直接给价", async () => {
+    const h = makeHarness(() => createFauxBrainModel());
+
+    await h.post(inbound("8613800001101", "SKU-001 price"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("What quantity");
+    expect(h.sent[0]!.text).not.toMatch(/12\.00|9\.00/);
+  });
+
+  it("已确认产品和数量时直接按规则报价", async () => {
+    const h = makeHarness(() => createFauxBrainModel());
+
+    await h.post(inbound("8613800001102", "SKU-001 150 units price"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("9.00 CNY");
+    expect(h.sent[0]!.text).toContain("1350.00 CNY");
+  });
+
+  it("FAQ 或资料未命中时优先英文澄清，不直接转人工兜底", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.text("I will check with the team.")]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800001103", "What is your return policy?"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("product name, SKU, specification, or order details");
+    expect(listEscalations(db, "pending")).toHaveLength(0);
+  });
+
   it("客户消息进来,规则价被算出并发回", async () => {
     const h = makeHarness(() => {
       const faux = createFauxBrainModel();
@@ -271,7 +321,8 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
 
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).not.toContain("9.00");
-    expect(listEscalations(db, "pending")).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("采购多少");
+    expect(listEscalations(db, "pending")).toHaveLength(0);
   });
 
   it("模型说出工具没给过的价格 → 拦截不发,并自动转人工", async () => {
@@ -340,7 +391,7 @@ describe("整链路:转人工", () => {
       return faux;
     });
 
-    await h.post(inbound("8613800009999", "马克杯 100 个多少钱"));
+    await h.post(inbound("8613800009999", "请问运费怎么算"));
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(1);

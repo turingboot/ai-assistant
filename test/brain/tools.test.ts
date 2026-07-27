@@ -404,6 +404,24 @@ Conforms`;
     expect(reply).not.toContain("1.8〜2.2");
   });
 
+  it("returns the requested sodium-ion field instead of another COA field", () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+pH 6.5-8.5 7.2
+Sodium ion 1.0-2.0% 1.5%`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET ion COA", content });
+    saveDocumentAnalysis(db, documentId, "RET ion COA.pdf", analyzeDocument("RET ion COA", content));
+
+    const reply = resolveQualityReportText(db, "What is the Sodium ion result for Retatrutide batch RET-26032001?");
+    expect(reply).toContain("标准：1.0-2.0%");
+    expect(reply).toContain("实测结果：1.5%");
+    expect(reply).not.toContain("7.2");
+  });
+
   it("requires a batch number instead of mixing multiple COA reports", async () => {
     const content = `Certificate of Analysis
 Product Retatrutide CAS No.: 2381089-83-2

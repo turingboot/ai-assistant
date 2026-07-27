@@ -56,6 +56,163 @@ function ask(app: ReturnType<typeof makeApp>, message: string) {
 }
 
 describe("调试对话页", () => {
+  it("英文 price list 使用单品引导，不调用模型", async () => {
+    const app = makeApp(() => {});
+
+    await ask(app, "price list");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("To provide an accurate quote, please share one product name or SKU");
+    expect(html).not.toContain("get_quote");
+  });
+
+  it("finds colloquial product price questions and catalog category questions before FAQ fallback", async () => {
+    const app = makeApp(() => {});
+
+    await ask(app, "马克杯多少钱啊");
+    await ask(app, "你们有杯子类商品吗");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("陶瓷马克杯");
+    expect(html).toContain("有的，当前目录中找到");
+    expect(html).not.toContain("没有找到与\"杯子\"相关的商品");
+  });
+
+  it("keeps a displayed product list as quote context for Chinese and English ordinal choices", async () => {
+    upsertProduct(db, {
+      code: "BTK20",
+      name: "BPC 157 5mg+TB500 10mg+KPV 5mg",
+      spec: "20mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 8800, currency: "USD", moq: 1 }],
+    });
+    upsertProduct(db, {
+      code: "GLOW50",
+      name: "BPC 157 5mg+GHK-CU 35mg+TB500 10mg",
+      spec: "50mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 9900, currency: "USD", moq: 1 }],
+    });
+    const app = makeApp((f) => f.setScript([
+      f.text("1. BTK20 - BPC 157 5mg+TB500 10mg+KPV 5mg (20mg*10vials)\n2. GLOW50 - BPC 157 5mg+GHK-CU 35mg+TB500 10mg (50mg*10vials)"),
+      f.text("可以的，我已为您核对如下报价。\n\nBPC 157 5mg+TB500 10mg+KPV 5mg（20mg*10vials），1 件的单价是 88.00 USD，总价是 88.00 USD。"),
+      f.text("1. BTK20 - BPC 157 5mg+TB500 10mg+KPV 5mg (20mg*10vials)\n2. GLOW50 - BPC 157 5mg+GHK-CU 35mg+TB500 10mg (50mg*10vials)"),
+      f.text("I have confirmed the quote below for you.\n\nFor BPC 157 5mg+GHK-CU 35mg+TB500 10mg (50mg*10vials), the unit price for 1 units is 99.00 USD, with a total of 99.00 USD."),
+    ]));
+
+    await ask(app, "有哪些组合？");
+    await ask(app, "第一种吧，1个多少钱？");
+    await ask(app, "有哪些组合？");
+    await ask(app, "the second one, price for 1 unit");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("88.00 USD");
+    expect(html).toContain("99.00 USD");
+    expect(html).not.toContain("请告诉我您想了解的产品名称或 SKU");
+  });
+
+  it("lists ambiguous price options and retains them for specification and ordinal follow-ups", async () => {
+    upsertProduct(db, {
+      code: "BPC-5",
+      name: "BPC-157",
+      spec: "5mg x 10 vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 5500, currency: "USD", moq: 1 }],
+    });
+    upsertProduct(db, {
+      code: "BPC-10",
+      name: "BPC-157",
+      spec: "10mg x 10 vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 8500, currency: "USD", moq: 1 }],
+    });
+    const app = makeApp(() => {});
+
+    await ask(app, "BPC-157 how much");
+    await ask(app, "what specifications are available?");
+    await ask(app, "the second one, price for 1 unit");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("BPC-5 - BPC-157 (5mg x 10 vials)");
+    expect(html).toContain("BPC-10 - BPC-157 (10mg x 10 vials)");
+    expect(html).toContain("55.00 USD");
+    expect(html).not.toContain("Please send one exact SKU or full specification");
+  });
+
+  it("keeps a selected product bound across discount and quantity-only quote follow-ups", async () => {
+    upsertProduct(db, {
+      code: "GHK-100",
+      name: "GHK-CU",
+      spec: "100mg x 10 vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 5500, currency: "USD", moq: 1 }],
+    });
+    const app = makeApp(() => {});
+
+    await ask(app, "GHK-CU how much");
+    await ask(app, "Is there a volume discount?");
+    await ask(app, "I need 100 units, how much?");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("I found GHK-CU (100mg x 10 vials). What quantity");
+    expect(html).toContain("For GHK-CU (100mg x 10 vials), the unit price for 100 units is 55.00 USD");
+    expect(html).not.toContain("Please share the product name or SKU, specification, and estimated quantity");
+  });
+
+  it("commits a bare numeric choice and shows verified tiers before a quantity-only quote", async () => {
+    upsertProduct(db, {
+      code: "RT10",
+      name: "Retatrutide",
+      spec: "10mg x 10 vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 10000, currency: "USD", moq: 1 }],
+    });
+    upsertProduct(db, {
+      code: "RT20",
+      name: "Retatrutide",
+      spec: "20mg x 10 vials",
+      priceRules: [
+        { minQty: 1, maxQty: 49, unitPriceMinor: 12000, currency: "USD", moq: 1 },
+        { minQty: 50, maxQty: null, unitPriceMinor: 9000, currency: "USD", moq: 1 },
+      ],
+    });
+    const app = makeApp(() => {});
+
+    await ask(app, "Retatrutide how much");
+    await ask(app, "2吧");
+    await ask(app, "量大有优惠吗");
+    await ask(app, "我要100个多少钱");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("Retatrutide (20mg x 10 vials)");
+    expect(html).toContain("1-49: 120.00 USD/unit");
+    expect(html).toContain("50+: 90.00 USD/unit");
+    expect(html).toContain("数量达到更高档位后，单价会更低");
+    expect(html).toContain("100 件的单价是 90.00 USD，总价是 9000.00 USD");
+  });
+
+  it("检测报告按当前产品选择规格，不要求客户先提供 SKU，也不附带未经查询的检测结论", async () => {
+    upsertProduct(db, {
+      code: "RET-01",
+      name: "Retatrutide",
+      spec: "5mg x 10 vials",
+      testReportUrl: "https://example.com/ret-01-report.pdf",
+      priceRules: [],
+    });
+    upsertProduct(db, {
+      code: "RET-02",
+      name: "Retatrutide",
+      spec: "10mg x 10 vials",
+      testReportUrl: "https://example.com/ret-02-report.pdf",
+      priceRules: [],
+    });
+    const app = makeApp(() => {});
+
+    await ask(app, "Retatrutide 有检测报告吗");
+    await ask(app, "我不知道产品编码");
+    await ask(app, "第二种");
+
+    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    expect(html).toContain("多个规格");
+    expect(html).toContain("10mg x 10 vials");
+    expect(html).toContain("https://example.com/ret-02-report.pdf");
+    expect(html).not.toContain("氨基酸含量未记录");
+  });
+
   it("keeps a pending HPLC field question and resolves it after the product follow-up", async () => {
     const coa = `Certificate of Analysis
 Product Retatrutide CAS No.: 2381089-83-2
@@ -100,6 +257,8 @@ Processing method:
     expect(html).toContain('id="chat-form"');
     expect(html).toContain("chatSubmitting");
     expect(html).toContain("event.preventDefault()");
+    expect(html).not.toContain('chatMessage.value = ""');
+    expect(html).toContain("chatMessage.readOnly = true");
     expect(html).toContain("chatSubmit.disabled = true");
     expect(html).toContain('chatSubmit.textContent = "发送中..."');
     expect(html).toContain("chatLog.scrollTop = chatLog.scrollHeight");
@@ -123,14 +282,14 @@ Processing method:
   it("显示本轮调用了哪些工具(便于理解决策过程)", async () => {
     const app = makeApp((f) =>
       f.setScript([
-        f.toolCall("get_quote", { product_code: "SKU-001", quantity: 100 }),
-        f.text("9 元。"),
+        f.toolCall("search_products", { query: "马克杯" }),
+        f.text("找到了陶瓷马克杯。"),
       ]),
     );
-    await ask(app, "多少钱");
+    await ask(app, "马克杯有哪些产品资料？");
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain("get_quote");
+    expect(html).toContain("search_products");
   });
 
   it("显示当前模型标识", async () => {

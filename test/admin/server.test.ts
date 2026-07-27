@@ -113,6 +113,25 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
     expect(html).toContain("openProductEdit");
   });
 
+  it("same-name products remain separate on the current page and share edited descriptions", async () => {
+    upsertProduct(db, { code: "SAME-1", name: "Same product", description: "Old description", priceRules: [] });
+    upsertProduct(db, { code: "SAME-2", name: "Same product", description: "Old description", priceRules: [] });
+
+    const html = await (await get("/admin/products")).text();
+    expect(html).not.toContain('class="product-name-group"');
+    expect(html.match(/<td>Same product<div class="hint">/g)).toHaveLength(2);
+
+    const response = await form(app(), "/admin/products", {
+      code: "SAME-1",
+      name: "Same product",
+      description: "New description",
+      rules: "",
+    });
+    expect(response.status).toBe(302);
+    expect(db.prepare("SELECT description FROM products WHERE code = ?").get("SAME-1")).toMatchObject({ description: "New description" });
+    expect(db.prepare("SELECT description FROM products WHERE code = ?").get("SAME-2")).toMatchObject({ description: "New description" });
+  });
+
   it("产品编辑页预填产品信息和价格档位", async () => {
     upsertProduct(db, {
       code: "SKU-EDIT",
@@ -205,6 +224,41 @@ describe("PDF 价格表审核", () => {
 
     expect(html).toContain("NEW-ONLY");
     expect(html).not.toContain('id="price-publish-confirm"');
+    const imported = await (await get(`/admin/products/price-pdf/review?id=${version.versionId}&notice=imported`)).text();
+    expect(imported).toContain("价格表已导入为草稿");
+  });
+
+  it("审核页取消返回统一资料导入,同名合并且改名同步同名行", async () => {
+    const version = createPriceVersion(db, { filename: "same-name.pdf", storagePath: "same-name.pdf", sha256: "same-name", fileSize: 1 }, "native", [
+      { ...priceItem("SAME-1", 1000), productName: "Same name" },
+      { ...priceItem("SAME-2", 1100), productName: "Same name" },
+    ], "test");
+
+    const review = await (await get(`/admin/products/price-pdf/review?id=${version.versionId}`)).text();
+    expect(review).toContain('action="/admin/products/price-pdf/cancel"');
+    expect(review.match(/class="price-product product-name-group"/g)).toHaveLength(1);
+    expect(review).toContain('rowspan="2"');
+
+    const firstId = (db.prepare("SELECT id FROM price_version_items WHERE price_version_id = ? ORDER BY id LIMIT 1").get(version.versionId) as { id: number }).id;
+    const response = await form(app(), "/admin/products/price-pdf/edit", {
+      id: String(firstId),
+      versionId: String(version.versionId),
+      sku: "SAME-1",
+      productName: "Renamed",
+      specification: "1 pack",
+      priceUsd: "10.00",
+      price20: "",
+      price50: "",
+      report: "",
+    });
+    expect(response.status).toBe(303);
+    expect(db.prepare("SELECT product_name AS productName FROM price_version_items WHERE price_version_id = ? ORDER BY id").all(version.versionId))
+      .toEqual([{ productName: "Renamed" }, { productName: "Renamed" }]);
+
+    const cancel = await form(app(), "/admin/products/price-pdf/cancel", { id: String(version.versionId) });
+    expect(cancel.status).toBe(303);
+    expect(cancel.headers.get("location")).toBe("/admin/import");
+    expect(db.prepare("SELECT id FROM price_versions WHERE id = ?").get(version.versionId)).toBeUndefined();
   });
 });
 
@@ -288,11 +342,13 @@ describe("设置(FR3.3 可配置)", () => {
       delayMinMs: "1000",
       delayMaxMs: "4000",
       fallbackScript: "我确认一下再回复您。",
+      fallbackScriptEn: "I will confirm this and reply.",
     });
 
     expect(getSetting(db, "delayMinMs")).toBe("1000");
     expect(getSetting(db, "delayMaxMs")).toBe("4000");
     expect(getSetting(db, "fallbackScript")).toBe("我确认一下再回复您。");
+    expect(getSetting(db, "fallbackScriptEn")).toBe("I will confirm this and reply.");
   });
 
   it("非法延迟区间被拒", async () => {
@@ -371,7 +427,8 @@ describe("导入页(FR5.2 / AC10)", () => {
     const firstPage = await (await get("/admin/import?q=资料")).text();
     expect(firstPage).toContain('id="import-form"');
     expect(firstPage).toContain('id="import-submit"');
-    expect(firstPage).toContain("importSubmit.disabled=true");
+    expect(firstPage).toContain("importSubmit.disabled = true");
+    expect(firstPage).not.toContain("window.setTimeout");
     expect(firstPage).toContain("搜索资料");
     expect(firstPage).toContain("资料 11");
     expect(firstPage).not.toContain("资料 1</td>");

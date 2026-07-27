@@ -206,6 +206,15 @@ export function getProductByCode(db: Db, code: string): Product | undefined {
   return row ? toProduct(row) : undefined;
 }
 
+/** Keep the shared description for products that have the exact same name. */
+export function syncProductDescriptionByName(db: Db, name: string, description: string | null): number {
+  const trimmedName = name.trim();
+  if (!trimmedName) return 0;
+  const result = db.prepare("UPDATE products SET description = ?, updated_at = ? WHERE name = ?")
+    .run(description, Date.now(), trimmedName);
+  return Number(result.changes);
+}
+
 export function countProducts(db: Db, query = ""): number {
   const term = `%${query.trim()}%`;
   const row = db.prepare(`SELECT COUNT(*) AS count FROM products
@@ -314,15 +323,21 @@ export function searchProductsByKeyword(db: Db, keyword: string): Product[] {
   const normalized = keyword.trim().toLowerCase();
   const productQuery = normalized
     .replace(/多少钱|价格|报价|怎么卖|售价|询价|多少|how\s+much|price|quote/gu, "")
+    .replace(/\b(?:what\s+is\s+the|what's\s+the|could\s+you\s+tell\s+me\s+the|please|of)\b/giu, "")
     .replace(/\d+\s*(?:个|件|只)/gu, "")
     .replace(/\b\d+\s*(?:pcs?|units?)\b/giu, "")
     .replace(/\b(?:this|one|for|please)\b/giu, "")
+    .replace(/[?？!！,，。.]+$/gu, "")
+    .replace(/^(?:你们|你家|店里|店内)?(?:有|有没有|是否有)/gu, "")
+    .replace(/(?:类)?(?:商品|产品|款式)?(?:吗|么)?$/gu, "")
+    .replace(/(?:啊|呀|呢|嘛|吧)+$/gu, "")
+    .replace(/杯子/gu, "杯")
     .trim();
   if (!productQuery) return [];
   const compactProductQuery = productQuery.replace(/\s+/gu, "");
-  const catalog = db.prepare("SELECT id, code, name, description, spec, image_url, test_report_url FROM products ORDER BY code LIMIT ?")
-    .all(SEARCH_RESULT_LIMIT) as ProductRow[];
-  return catalog.filter((product) => [product.code, product.name, product.spec]
+  const catalog = db.prepare("SELECT id, code, name, description, spec, image_url, test_report_url FROM products ORDER BY code")
+    .all() as ProductRow[];
+  const matches = catalog.filter((product) => [product.code, product.name, product.spec]
     .filter((value): value is string => Boolean(value))
     .some((value) => {
       const normalizedValue = value.toLowerCase();
@@ -331,5 +346,11 @@ export function searchProductsByKeyword(db: Db, keyword: string): Product[] {
         || normalizedValue.includes(productQuery)
         || compactProductQuery.includes(compactValue)
         || compactValue.includes(compactProductQuery);
-    })).map(toProduct);
+    }));
+  const exactMatches = matches.filter((product) => {
+    const name = product.name.toLowerCase().replace(/\s+/gu, "");
+    const code = product.code.toLowerCase().replace(/\s+/gu, "");
+    return name === compactProductQuery || code === compactProductQuery;
+  });
+  return (exactMatches.length ? exactMatches : matches).slice(0, SEARCH_RESULT_LIMIT).map(toProduct);
 }

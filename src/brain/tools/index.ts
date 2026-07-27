@@ -107,6 +107,9 @@ const QUALITY_QUERY_FIELDS: ReadonlyArray<{ field: string; pattern: RegExp }> = 
   { field: "residual_solvent", pattern: /residual\s*solvent|残留溶剂/iu },
   { field: "bacterial_endotoxins", pattern: /endotoxin|内毒素/iu },
   { field: "ph", pattern: /\bph\b/iu },
+  { field: "sodium_ion", pattern: /sodium\s*ion|钠离子/iu },
+  { field: "acetate_ion", pattern: /acetate\s*ion|醋酸根/iu },
+  { field: "mass_spectrum", pattern: /mass\s*spectrum|质谱/iu },
   { field: "assay", pattern: /\bassay\b|含量测定/iu },
   { field: "processing_method", pattern: /processing\s*method|处理方法/iu },
   { field: "acquisition_method", pattern: /acq(?:uisition)?\.?\s*method|采集方法/iu },
@@ -138,11 +141,26 @@ function aminoAcidResultText(value: string): string {
   return [...rows, ...(conclusion ? [`- 总体结论: ${conclusion}`] : [])].join("\n");
 }
 
+function qualityResultText(value: string, language: "zh" | "en"): string {
+  if (/^Amino acid content(?:\n|$)/iu.test(value)) return aminoAcidResultText(value);
+  const fields = new Map(value.split("\n").map((line) => {
+    const [label, ...rest] = line.split(/:\s*/u);
+    return [label?.trim(), rest.join(":").trim()] as const;
+  }).filter(([label, fieldValue]) => Boolean(label && fieldValue)));
+  if (!fields.has("Specification") && !fields.has("Result") && !fields.has("Conclusion")) return value;
+  const lines = [
+    fields.get("Specification") ? `${language === "en" ? "Specification" : "标准"}：${fields.get("Specification")}` : undefined,
+    fields.get("Result") ? `${language === "en" ? "Observed result" : "实测结果"}：${fields.get("Result")}` : undefined,
+    fields.get("Conclusion") ? `${language === "en" ? "Conclusion" : "判定"}：${fields.get("Conclusion")}` : undefined,
+  ].filter((line): line is string => Boolean(line));
+  return lines.join("\n");
+}
+
 /**
  * Exact COA data is emitted from the verified fact store rather than being
  * paraphrased by the model, so ranges and observed values cannot be mixed.
  */
-export function resolveQualityReportText(db: Db, query: string): string | undefined {
+export function resolveQualityReportText(db: Db, query: string, language: "zh" | "en" = "zh"): string | undefined {
   const queryField = QUALITY_QUERY_FIELDS.find(({ pattern }) => pattern.test(query))?.field;
   if (!queryField) return undefined;
   const all = listDocumentFacts(db, { factType: "quality_result" });
@@ -168,6 +186,9 @@ export function resolveQualityReportText(db: Db, query: string): string | undefi
   const product = fact.productName ?? fact.productCode ?? "该产品";
   const labels: Record<string, string> = {
     amino_acid_content: "氨基酸含量",
+    sodium_ion: language === "en" ? "Sodium ion" : "钠离子",
+    acetate_ion: language === "en" ? "Acetate ion" : "醋酸根",
+    mass_spectrum: language === "en" ? "Mass spectrum" : "质谱",
     processing_method: "Processing method",
     acquisition_method: "Acq. method",
     injection_volume: "Inj. volume",
@@ -175,8 +196,9 @@ export function resolveQualityReportText(db: Db, query: string): string | undefi
     instrument: "Instrument",
   };
   const label = labels[queryField] ?? queryField;
-  const result = queryField === "amino_acid_content" ? aminoAcidResultText(fact.value) : fact.value;
+  const result = qualityResultText(fact.value, language);
   const hplcField = ["processing_method", "acquisition_method", "injection_volume", "injection_date", "instrument"].includes(queryField);
+  if (language === "en") return `${product}${fact.batchNo ? ` (batch: ${fact.batchNo})` : ""} ${label} ${hplcField ? "record" : "test result"}:\n${result}`;
   return `${product}${fact.batchNo ? `（批号：${fact.batchNo}）` : ""}的${label}${hplcField ? "记录值" : "检测结果"}：\n${result}`;
 }
 

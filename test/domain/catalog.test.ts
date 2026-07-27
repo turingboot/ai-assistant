@@ -144,6 +144,11 @@ describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
     expect(hits.map((p) => p.code)).toEqual(["SKU-001"]);
   });
 
+  it("removes Chinese conversational suffixes and category wrappers before searching", () => {
+    expect(searchProductsByKeyword(db, "马克杯多少钱啊").map((p) => p.code)).toEqual(["SKU-001"]);
+    expect(searchProductsByKeyword(db, "你们有杯子类商品吗").map((p) => p.code)).toContain("SKU-001");
+  });
+
   it("按描述关键词命中", () => {
     expect(searchProductsByKeyword(db, "保温").map((p) => p.code)).toEqual(["SKU-002"]);
   });
@@ -168,5 +173,23 @@ describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
       });
     }
     expect(searchProductsByKeyword(db, "杯").length).toBeLessThanOrEqual(10);
+  });
+
+  it("自然语言检索会匹配排序靠后的产品", () => {
+    for (let i = 0; i < 12; i += 1) {
+      upsertProduct(db, { code: `AAA-${i}`, name: `Other ${i}`, priceRules: [] });
+    }
+    upsertProduct(db, { code: "VIP5", name: "VIP", priceRules: [] });
+
+    expect(searchProductsByKeyword(db, "VIP这个多少钱").map((product) => product.code)).toEqual(["VIP5"]);
+  });
+
+  it("matches a full product name in an English price question", () => {
+    upsertProduct(db, { code: "RC10", name: "Retatrutide 5mg+Cagrilintide 5mg", priceRules: [] });
+    upsertProduct(db, { code: "RT5", name: "Retatrutide", priceRules: [] });
+    upsertProduct(db, { code: "CGL5", name: "Cagrilintide", priceRules: [] });
+
+    expect(searchProductsByKeyword(db, "What is the price of Retatrutide 5mg+Cagrilintide 5mg?").map((product) => product.code))
+      .toEqual(["RC10"]);
   });
 });

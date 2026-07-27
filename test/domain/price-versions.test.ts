@@ -46,6 +46,14 @@ describe("published PDF price versions", () => {
     expect(getPublishedPrices(db, "btl 500")).toHaveLength(1);
   });
 
+  it("removes PDF extraction whitespace inside SKUs before saving and publishing", () => {
+    const version = createPriceVersion(db, { filename: "a.pdf", storagePath: "data/a.pdf", sha256: "a", fileSize: 1 }, "native", [{ ...item(), sku: "VIP\n 5" }], "test");
+
+    expect(db.prepare("SELECT sku FROM price_version_items WHERE price_version_id = ?").get(version.versionId)).toEqual({ sku: "VIP5" });
+    expect(publishPriceVersion(db, version.versionId)).toEqual({ ok: true });
+    expect(getProductByCode(db, "VIP5")).toBeDefined();
+  });
+
   it("single-price PDF rows only publish the 1-19 tier so bulk quantities require human confirmation", () => {
     const version = createPriceVersion(db, { filename: "single.pdf", storagePath: "data/single.pdf", sha256: "single", fileSize: 1 }, "native", [{ ...item(6200), sku: "MS10", productName: "不无敌", specification: "10mg*10vials", priceTier20Minor: null, priceTier50Minor: null }], "test");
 

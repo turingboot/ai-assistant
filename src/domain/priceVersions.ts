@@ -38,6 +38,11 @@ export interface PriceValidationIssue {
   message: string;
 }
 
+/** PDF table extraction may split a SKU across lines; supplier punctuation remains intact. */
+export function normalizePriceVersionSku(sku: string): string {
+  return String(sku).replace(/\s+/gu, "");
+}
+
 export function formatPriceValidationIssue(issue: PriceValidationIssue): string {
   return `第 ${issue.sourcePage} 页，SKU ${issue.sku || "-"}：${issue.message}`;
 }
@@ -47,10 +52,11 @@ function validate(items: readonly PriceItemInput[]): PriceValidationIssue[] {
   const skus = new Set<string>();
   for (const [index, item] of items.entries()) {
     const sourceRowIndex = item.sourceRowIndex ?? index + 1;
-    const base = { sku: item.sku, sourcePage: item.sourcePage, sourceRowIndex };
-    if (!item.sku.trim()) issues.push({ ...base, field: "sku", message: "SKU 不能为空。" });
-    if (skus.has(item.sku.trim())) issues.push({ ...base, field: "sku", message: "SKU 重复。" });
-    skus.add(item.sku.trim());
+    const sku = normalizePriceVersionSku(item.sku);
+    const base = { sku, sourcePage: item.sourcePage, sourceRowIndex };
+    if (!sku) issues.push({ ...base, field: "sku", message: "SKU 不能为空。" });
+    if (skus.has(sku)) issues.push({ ...base, field: "sku", message: "SKU 重复。" });
+    skus.add(sku);
     if (!item.productName.trim()) issues.push({ ...base, field: "productName", message: "产品名称不能为空。" });
     if (!item.specification.trim()) issues.push({ ...base, field: "specification", message: "规格不能为空。" });
     if (!Number.isInteger(item.priceUsdMinor) || item.priceUsdMinor <= 0) issues.push({ ...base, field: "priceUsd", message: "USD 价格必须为正数。" });
@@ -86,9 +92,10 @@ export function createPriceVersion(db: Db, source: { filename: string; storagePa
     const insert = db.prepare("INSERT INTO price_version_items (price_version_id, sku, product_name, specification, price_usd_minor, price_tier_20_minor, price_tier_50_minor, test_report_url, source_pdf_id, source_page, source_row_index, source_row_bbox, parse_confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     const insertedSkus = new Set<string>();
     for (const [index, item] of items.entries()) {
-      if (insertedSkus.has(item.sku.trim())) continue;
-      insertedSkus.add(item.sku.trim());
-      insert.run(versionId, item.sku.trim(), item.productName.trim(), item.specification.trim(), item.priceUsdMinor, item.priceTier20Minor, item.priceTier50Minor, item.testReportUrl, pdfId, item.sourcePage, item.sourceRowIndex ?? index + 1, JSON.stringify(item.sourceRowBbox), item.parseConfidence);
+      const sku = normalizePriceVersionSku(item.sku);
+      if (insertedSkus.has(sku)) continue;
+      insertedSkus.add(sku);
+      insert.run(versionId, sku, item.productName.trim(), item.specification.trim(), item.priceUsdMinor, item.priceTier20Minor, item.priceTier50Minor, item.testReportUrl, pdfId, item.sourcePage, item.sourceRowIndex ?? index + 1, JSON.stringify(item.sourceRowBbox), item.parseConfidence);
     }
     return { versionId, errors: issues.map(formatPriceValidationIssue) };
   })();
@@ -102,9 +109,10 @@ export function createPriceVersionFromExistingSource(db: Db, sourcePdfId: number
     const insert = db.prepare("INSERT INTO price_version_items (price_version_id, sku, product_name, specification, price_usd_minor, price_tier_20_minor, price_tier_50_minor, test_report_url, source_pdf_id, source_page, source_row_index, source_row_bbox, parse_confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     const insertedSkus = new Set<string>();
     for (const [index, item] of items.entries()) {
-      if (insertedSkus.has(item.sku.trim())) continue;
-      insertedSkus.add(item.sku.trim());
-      insert.run(versionId, item.sku.trim(), item.productName.trim(), item.specification.trim(), item.priceUsdMinor, item.priceTier20Minor, item.priceTier50Minor, item.testReportUrl, sourcePdfId, item.sourcePage, item.sourceRowIndex ?? index + 1, JSON.stringify(item.sourceRowBbox), item.parseConfidence);
+      const sku = normalizePriceVersionSku(item.sku);
+      if (insertedSkus.has(sku)) continue;
+      insertedSkus.add(sku);
+      insert.run(versionId, sku, item.productName.trim(), item.specification.trim(), item.priceUsdMinor, item.priceTier20Minor, item.priceTier50Minor, item.testReportUrl, sourcePdfId, item.sourcePage, item.sourceRowIndex ?? index + 1, JSON.stringify(item.sourceRowBbox), item.parseConfidence);
     }
     return { versionId, errors: issues.map(formatPriceValidationIssue) };
   })();
