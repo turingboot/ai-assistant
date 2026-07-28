@@ -61,10 +61,8 @@ describe("能力清单", () => {
       "get_product_details",
       "get_quote",
       "load_skill",
-      "lookup_product_facts",
-      "lookup_quality_report",
-      "lookup_quality_report_link",
-      "search_faq",
+      "lookup_verified_fact",
+      "retrieve_knowledge",
       "search_products",
     ]);
   });
@@ -294,14 +292,14 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
   });
 });
 
-describe("search_faq(FR3.1 / FR3.2)", () => {
+describe("retrieve_knowledge(FR3.1 / FR3.2)", () => {
   beforeEach(() => {
     upsertFaq(db, { question: "支持定制 logo 吗", answer: "支持,起订量 100 件,需提供矢量图。" });
     upsertFaq(db, { question: "发货时间", answer: "现货 48 小时内发出,定制款 7–10 个工作日。" });
   });
 
   it("命中时返回库内标准答案", async () => {
-    const out = await call("search_faq", { query: "定制 logo" });
+    const out = await call("retrieve_knowledge", { query: "定制 logo" });
     expect(out).toContain("起订量 100 件");
   });
 
@@ -312,12 +310,12 @@ describe("search_faq(FR3.1 / FR3.2)", () => {
       content: "外箱如有破损，请在签收后 24 小时内拍照并联系客服处理。",
     });
 
-    const out = await call("search_faq", { query: "外箱如有破损，请在签收后 24 小时内拍照" });
+    const out = await call("retrieve_knowledge", { query: "外箱如有破损，请在签收后 24 小时内拍照" });
     expect(out).toContain("签收后 24 小时内拍照");
   });
 
   it("未命中时只返回内部控制信号，不把检索状态交给客户", async () => {
-    const output = await call("search_faq", { query: "你们公司股价多少" });
+    const output = await call("retrieve_knowledge", { query: "你们公司股价多少" });
     expect(output).toContain("内部检索结果");
     expect(output).toContain("不得向客户提及");
   });
@@ -332,7 +330,7 @@ describe("scanned report retrieval", () => {
     });
     saveDocumentAnalysis(db, documentId, "RET-26032001 HPLC.pdf", analyzeDocument("RET-26032001 HPLC.pdf", "-- 1 of 1 --"));
 
-    const out = await call("search_faq", { query: "RET-26032001 HPLC tests" });
+    const out = await call("retrieve_knowledge", { query: "RET-26032001 HPLC tests" });
 
     expect(out).toContain("扫描型 HPLC 报告");
     expect(out).toContain("不要编造检测项目");
@@ -348,13 +346,13 @@ describe("confirmed document fact tools", () => {
   });
 
   it("returns only exact confirmed quality fields", async () => {
-    const out = await call("lookup_quality_report", { product: "Retatrutide", batch_no: "RET-26032001", field: "cas_number" });
+    const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "cas_number" });
     expect(out).toContain("2381089-83-2");
     expect(out).toContain("RET-26032001");
   });
 
   it("does not substitute a report for another batch", async () => {
-    const out = await call("lookup_quality_report", { product: "Retatrutide", batch_no: "OTHER" });
+    const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", batch_no: "OTHER" });
     expect(out).toContain("未找到已确认");
     expect(out).not.toContain("2381089-83-2");
   });
@@ -376,7 +374,8 @@ Purity(HPLC) NLT 98.0% 99.3%`;
     const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET amino COA", content });
     saveDocumentAnalysis(db, documentId, "RET amino COA.pdf", analyzeDocument("RET amino COA", content));
 
-    const out = await call("lookup_quality_report", {
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report",
       product: "Retatrutide",
       batch_no: "RET-26032001",
       field: "Amino acid content",
@@ -441,7 +440,7 @@ Purity(HPLC) NLT 98.0% 99.1%`;
     const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET second COA", content });
     saveDocumentAnalysis(db, documentId, "RET second COA.pdf", analyzeDocument("RET second COA", content));
 
-    const out = await call("lookup_quality_report", { product: "Retatrutide", field: "purity_hplc" });
+    const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "purity_hplc" });
 
     expect(out).toContain("NO_VERIFIED_EVIDENCE");
     expect(out).toContain("多个批次");

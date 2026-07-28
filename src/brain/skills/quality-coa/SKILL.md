@@ -9,9 +9,9 @@ description: >
 
 ## Tools
 
-1. Concrete quality fields → `lookup_quality_report` (pass `batch_no` when the customer gave one).
-2. “Do you have a report / send the link” → `lookup_quality_report_link`.
-3. Unstructured fallback → `search_faq` only after precise tools miss; never invent numbers.
+1. Concrete quality fields → `lookup_verified_fact` with `kind=quality_report` (pass `batch_no` when the customer gave one; optional `field`).
+2. “Do you have a report / send the link” → `lookup_verified_fact` with `kind=report_link`.
+3. Unstructured fallback → `retrieve_knowledge` only after precise tools miss; never invent numbers.
 4. Escalate if data is missing or conflicting after clarification.
 
 ## Reply strategy

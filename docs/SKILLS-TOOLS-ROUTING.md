@@ -1,7 +1,7 @@
 # Skills / 提示词驱动方案（Skill-first）
 
-> 状态：**已落地（Phase 1 + Phase 2 主路径）** — 分支 `feat/skills-tools-routing`。  
-> 关联：`docs/ARCHITECTURE.md`、`src/brain/*`、`src/runtime.ts`。  
+> 状态：**已全量落地（Phase 0–3）** — 分支 `feat/skills-tools-routing`。  
+> 关联：`docs/ARCHITECTURE.md`、`src/brain/*`、`src/runtime.ts`、`src/admin/server.ts`。  
 
 ## 目标
 
@@ -245,11 +245,15 @@ if (isPriceQuestion) return bulkPriceGuidance(zh|en|es)
 
 1. [x] 主路径 `session.prompt(text)`；不再优先 `routePriceInquiry` / 固定三语回复  
 2. [x] 保留结构护栏：出站价格 lint、空回复转人工+配置兜底  
-3. [ ] Admin 可编辑全局策略 markdown（可选，未做）  
+3. [x] Admin 可编辑全局策略 markdown（`replyStrategy` / `multiTurnStrategy` 设置项）  
+4. [x] 清理 `runtime.ts` 死代码（路由捷径/固定话术）  
 
-### Phase 3 — Tools 命名收敛（可选）
+### Phase 3 — Tools 命名收敛
 
-与语言/策略无关的清理。
+1. [x] `search_faq` → `retrieve_knowledge`  
+2. [x] `lookup_product_facts` / `lookup_quality_report` / `lookup_quality_report_link` → `lookup_verified_fact(kind=…)`  
+3. [x] Skills 与测试同步新工具名  
+4. [x] 保留：`load_skill`、`get_quote`、`search_products`、`get_product_details`、`escalate_to_human`
 
 ### 明确不做
 

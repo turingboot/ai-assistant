@@ -229,10 +229,10 @@ describe("调试对话页", () => {
     });
     const app = makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
-      f.toolCall("lookup_quality_report_link", { product: "Retatrutide" }),
+      f.toolCall("lookup_verified_fact", { kind: "report_link", product: "Retatrutide" }),
       f.text("Retatrutide 有多个规格：RET-01 (5mg) 与 RET-02 (10mg x 10 vials)。请告诉我要哪一个。"),
       f.text("请选规格编号即可。"),
-      f.toolCall("lookup_quality_report_link", { product: "RET-02" }),
+      f.toolCall("lookup_verified_fact", { kind: "report_link", product: "RET-02" }),
       f.text("RET-02 (10mg x 10 vials) 报告链接：https://example.com/ret-02-report.pdf"),
     ]));
 
@@ -266,7 +266,7 @@ Processing method:
     const app = makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.text("请提供产品名称或批号。"),
-      f.toolCall("lookup_quality_report", { product: "Retatrutide", field: "processing_method" }),
+      f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "processing_method" }),
       f.text("Retatrutide batch RET-26032001 Processing method: *Sample.pmx"),
     ]));
 
@@ -336,11 +336,11 @@ Processing method:
     expect(html).toContain("deepseek/deepseek-chat");
   });
 
-  it("FAQ 经 search_faq 后由 agent 转述", async () => {
+  it("FAQ 经 retrieve_knowledge 后由 agent 转述", async () => {
     upsertFaq(db, { question: "支持无理由退货吗", answer: "不支持" });
     const app = makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "knowledge-rag" }),
-      f.toolCall("search_faq", { query: "支持无理由退货吗" }),
+      f.toolCall("retrieve_knowledge", { query: "支持无理由退货吗" }),
       f.text("关于您咨询的问题，不支持无理由退货。如需结合订单确认，请告诉我相关信息。"),
     ]));
 
@@ -348,17 +348,17 @@ Processing method:
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("不支持");
-    expect(html).toContain("search_faq");
+    expect(html).toContain("retrieve_knowledge");
   });
 
-  it("agent 通过 search_faq 取知识库资料作答", async () => {
+  it("agent 通过 retrieve_knowledge 取知识库资料作答", async () => {
     importKnowledgeDocument(db, {
       scope: "general",
       title: "售后包装说明",
       content: "外箱如有破损，请在签收后 24 小时内拍照并联系客服处理。",
     });
     const app = makeApp((f) => f.setScript([
-      f.toolCall("search_faq", { query: "售后外箱如有破损，请在签收后 24 小时内拍照" }),
+      f.toolCall("retrieve_knowledge", { query: "售后外箱如有破损，请在签收后 24 小时内拍照" }),
       f.text("请在签收后 24 小时内拍照并联系客服处理。"),
     ]));
 
@@ -372,8 +372,8 @@ Processing method:
     setSetting(db, "fallbackScript", "CUSTOM_FALLBACK_REPLY");
     const app = makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
-      f.toolCall("lookup_quality_report", { product: "Retatrutide", field: "amino_acid_content" }),
-      f.toolCall("search_faq", { query: "Retatrutide的氨基酸含量多少", query_zh: "Retatrutide 氨基酸含量" }),
+      f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "amino_acid_content" }),
+      f.toolCall("retrieve_knowledge", { query: "Retatrutide的氨基酸含量多少", query_zh: "Retatrutide 氨基酸含量" }),
       f.text("CUSTOM_FALLBACK_REPLY"),
     ]));
 
@@ -394,8 +394,8 @@ Processing method:
     setSetting(db, "fallbackScript", "NO_REPORT_DATA_FALLBACK");
     const app = makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
-      f.toolCall("lookup_quality_report", { product: "Retatrutide", field: "purity_hplc" }),
-      f.toolCall("lookup_quality_report_link", { product: "Retatrutide" }),
+      f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "purity_hplc" }),
+      f.toolCall("lookup_verified_fact", { kind: "report_link", product: "Retatrutide" }),
       f.text("NO_REPORT_DATA_FALLBACK"),
     ]));
 
@@ -409,7 +409,7 @@ Processing method:
   it("保存设置后会重置调试会话", async () => {
     const app = makeApp((f) => f.setScript([
       f.text("您好"),
-      f.toolCall("search_faq", { query: "Retatrutide的氨基酸含量多少" }),
+      f.toolCall("retrieve_knowledge", { query: "Retatrutide的氨基酸含量多少" }),
       f.text("UPDATED_FALLBACK_REPLY"),
     ]));
     await ask(app, "你好");
@@ -459,13 +459,13 @@ Processing method:
     expect(html).toContain("第二轮");
   });
 
-  it("FAQ 修改后，同一调试会话下一条消息经 search_faq 取新答案", async () => {
+  it("FAQ 修改后，同一调试会话下一条消息经 retrieve_knowledge 取新答案", async () => {
     const faqId = upsertFaq(db, { question: "支持退换货吗", answer: "支持，签收后 7 天内可申请。" });
     const app = makeApp((f) => f.setScript([
       f.text("你好，有什么可以帮您？"),
-      f.toolCall("search_faq", { query: "支持退换货吗" }),
+      f.toolCall("retrieve_knowledge", { query: "支持退换货吗" }),
       f.text("支持，签收后 7 天内可申请。"),
-      f.toolCall("search_faq", { query: "支持退换货吗" }),
+      f.toolCall("retrieve_knowledge", { query: "支持退换货吗" }),
       f.text("暂不支持退换货。"),
     ]));
 

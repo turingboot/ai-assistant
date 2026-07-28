@@ -195,7 +195,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
       const faux = createFauxBrainModel();
       faux.setScript([
         faux.toolCall("load_skill", { name: "knowledge-rag" }),
-        faux.toolCall("search_faq", { query: "What is your return policy?" }),
+        faux.toolCall("retrieve_knowledge", { query: "What is your return policy?" }),
         faux.text("Could you share the product name, SKU, or order details so I can confirm?"),
       ]);
       return faux;
@@ -345,7 +345,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
       const faux = createFauxBrainModel();
       // Model uses tools; if it only echoes FAQ price without get_quote, lint blocks.
       faux.setScript([
-        faux.toolCall("search_faq", { query: "马克杯多少钱" }),
+        faux.toolCall("retrieve_knowledge", { query: "马克杯多少钱" }),
         faux.text("请问您要采购多少件马克杯？我确认后给您正式报价。"),
       ]);
       return faux;

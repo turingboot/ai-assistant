@@ -10,9 +10,9 @@ beforeEach(() => {
 });
 
 async function reportLookup(product: string): Promise<string> {
-  const tool = createCustomerTools({ db, waId: "8613800001111" }).find((entry) => entry.name === "lookup_quality_report_link");
+  const tool = createCustomerTools({ db, waId: "8613800001111" }).find((entry) => entry.name === "lookup_verified_fact");
   if (!tool) throw new Error("Missing report-link tool");
-  const result = await tool.execute("call-1", { product } as never, undefined, undefined, undefined as never);
+  const result = await tool.execute("call-1", { kind: "report_link", product } as never, undefined, undefined, undefined as never);
   return result.content.map((item) => ("text" in item ? item.text : "")).join("");
 }
 

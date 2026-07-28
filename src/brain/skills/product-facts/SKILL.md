@@ -9,10 +9,10 @@ description: >
 
 ## Tools
 
-1. `lookup_product_facts` when product code or full name is clear.
+1. `lookup_verified_fact` with `kind=product` when product code or full name is clear.
 2. `get_product_details` / `search_products` to resolve identity.
-3. `search_faq` only as supplementary unstructured material.
-4. Pricing questions → switch to skill `pricing` / `get_quote`.
+3. `retrieve_knowledge` only as supplementary unstructured material.
+4. Pricing questions → skill `pricing` / `get_quote`.
 
 ## Reply strategy
 

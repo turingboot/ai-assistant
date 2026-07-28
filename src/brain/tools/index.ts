@@ -210,7 +210,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     name: "load_skill",
     label: "Load skill playbook",
     description:
-      "Load a customer-service skill playbook by name (pricing, product-facts, quality-coa, knowledge-rag, handoff, conversation). Returns tools/reply/multi-turn instructions only; does not query business data.",
+      "Load a customer-service skill playbook by name (pricing, product-facts, quality-coa, knowledge-rag, handoff, conversation). Returns playbook text only; does not query business data.",
     parameters: Type.Object({
       name: Type.String({ description: "Skill name, e.g. pricing or quality-coa" }),
     }),
@@ -262,62 +262,64 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     },
   };
 
-  const lookupProductFacts: BrainTool = {
-    name: "lookup_product_facts",
-    label: "查询已确认产品资料",
-    description: "Return confirmed product fact fields with evidence for a clear product code or full name.",
+  const lookupVerifiedFact: BrainTool = {
+    name: "lookup_verified_fact",
+    label: "查询已确认事实",
+    description:
+      "Return verified facts only. kind=product (confirmed product fields), quality_report (COA/batch fields; optional batch_no/field), report_link (external report URLs only, not numeric quality evidence).",
     parameters: Type.Object({
+      kind: Type.Union([
+        Type.Literal("product"),
+        Type.Literal("quality_report"),
+        Type.Literal("report_link"),
+      ]),
       product: Type.String({ description: "产品编码或完整产品名称" }),
-      field: Type.Optional(Type.String({ description: "可选字段，例如 specification、product_name" })),
+      batch_no: Type.Optional(Type.String({ description: "批号；quality_report 有批号时必须传入" })),
+      field: Type.Optional(Type.String({ description: "可选字段，如 specification、purity_hplc、cas_number" })),
     }),
-    execute: async (_id: string, params: { product: string; field?: string }) => {
-      const facts = listDocumentFacts(db, { product: params.product, factType: "product" })
-        .filter((fact) => !params.field || fact.field === params.field);
-      if (!facts.length) return text("[内部精确资料结果：未找到已确认的对应产品资料；请勿据此编造事实，应使用 search_faq 补充检索或向客户追问产品编码/规格。]");
-      return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
-    },
-  };
-
-  const lookupQualityReport: BrainTool = {
-    name: "lookup_quality_report",
-    label: "查询已确认检测报告",
-    description: "Return confirmed COA/quality fields for a product and optional batch_no (CAS, purity, dates, etc.).",
-    parameters: Type.Object({
-      product: Type.String({ description: "产品编码或完整产品名称" }),
-      batch_no: Type.Optional(Type.String({ description: "客户提供的批号；有批号时必须传入" })),
-      field: Type.Optional(Type.String({ description: "可选字段，例如 cas_number、purity" })),
-    }),
-    execute: async (_id: string, params: { product: string; batch_no?: string; field?: string }) => {
-      const reportFacts = listDocumentFacts(db, {
-        product: params.product,
-        ...(params.batch_no ? { batchNo: params.batch_no } : {}),
-        factType: "quality_report",
-      });
-      const batches = [...new Set(reportFacts.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))];
-      if (!params.batch_no && batches.length > 1) {
-        return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：该产品存在多个批次报告。必须请客户提供批号，不得混用不同批次的检测数据。]`);
+    execute: async (
+      _id: string,
+      params: {
+        kind: "product" | "quality_report" | "report_link";
+        product: string;
+        batch_no?: string;
+        field?: string;
+      },
+    ) => {
+      if (params.kind === "product") {
+        const facts = listDocumentFacts(db, { product: params.product, factType: "product" })
+          .filter((fact) => !params.field || fact.field === params.field);
+        if (!facts.length) {
+          return text("[内部精确资料结果：未找到已确认的对应产品资料；请勿据此编造事实，应使用 retrieve_knowledge 补充检索或向客户追问产品编码/规格。]");
+        }
+        return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
       }
-      const requestedField = params.field ? normalizedQualityField(params.field) : undefined;
-      const resultFacts = requestedField
-        ? listDocumentFacts(db, { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}), factType: "quality_result" })
-          .filter((fact) => fact.field === requestedField)
-        : [];
-      const facts = resultFacts.length > 0
-        ? resultFacts
-        : reportFacts.filter((fact) => !requestedField || fact.field === requestedField);
-      if (!facts.length) return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：未找到已确认的对应产品/批次报告字段。不得用相近产品资料代替；请向客户确认产品或批号，必要时转人工。]`);
-      return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n批号:${fact.batchNo ?? "未记录"}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
-    },
-  };
 
-  const lookupQualityReportLink: BrainTool = {
-    name: "lookup_quality_report_link",
-    label: "查询已确认检测报告链接",
-    description: "Return confirmed external test-report URL(s) linked to a product. Links are not numeric quality evidence.",
-    parameters: Type.Object({
-      product: Type.String({ description: "明确的产品编码或完整产品名称" }),
-    }),
-    execute: async (_id: string, params: { product: string }) => {
+      if (params.kind === "quality_report") {
+        const reportFacts = listDocumentFacts(db, {
+          product: params.product,
+          ...(params.batch_no ? { batchNo: params.batch_no } : {}),
+          factType: "quality_report",
+        });
+        const batches = [...new Set(reportFacts.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))];
+        if (!params.batch_no && batches.length > 1) {
+          return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：该产品存在多个批次报告。必须请客户提供批号，不得混用不同批次的检测数据。]`);
+        }
+        const requestedField = params.field ? normalizedQualityField(params.field) : undefined;
+        const resultFacts = requestedField
+          ? listDocumentFacts(db, { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}), factType: "quality_result" })
+            .filter((fact) => fact.field === requestedField)
+          : [];
+        const facts = resultFacts.length > 0
+          ? resultFacts
+          : reportFacts.filter((fact) => !requestedField || fact.field === requestedField);
+        if (!facts.length) {
+          return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：未找到已确认的对应产品/批次报告字段。不得用相近产品资料代替；请向客户确认产品或批号，必要时转人工。]`);
+        }
+        return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n批号:${fact.batchNo ?? "未记录"}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
+      }
+
+      // report_link
       const products = searchProductsByKeyword(db, params.product);
       const queries = [...new Set([params.product, ...products.flatMap((product) => [product.code, product.name])])];
       const links = [...new Map(queries.flatMap((query) => findConfirmedDocumentLinks(db, query)).map((link) => [link.id, link])).values()];
@@ -333,17 +335,21 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           : "No matching product code was identified.";
         return text(`[INTERNAL report coverage: no confirmed report link is associated with the requested product.\n${variants}\nTell the customer which codes were checked. Do not automatically escalate solely because no link is currently associated; only escalate if the customer asks for manual follow-up.]`);
       }
-      if (catalogReports.length) return text(catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"));
-      if (!links.length) return text("[内部检测报告链接结果：未找到该产品已确认的报告链接。不得用相似产品链接替代，也不得声称产品没有问题或检测合格。]");
+      if (catalogReports.length) {
+        return text(catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"));
+      }
+      if (!links.length) {
+        return text("[内部检测报告链接结果：未找到该产品已确认的报告链接。不得用相似产品链接替代，也不得声称产品没有问题或检测合格。]");
+      }
       return text(links.map((link) => `产品:${link.productName ?? link.productCode ?? params.product}\n规格:${link.specification ?? "未记录"}\n检测报告链接:${link.url}\n说明: 此链接仅表示已确认的外部报告入口，不包含可直接转述的检测数值。`).join("\n\n"));
     },
   };
 
-  const searchFaq: BrainTool = {
-    name: "search_faq",
-    label: "查询常见问题与产品资料",
+  const retrieveKnowledgeTool: BrainTool = {
+    name: "retrieve_knowledge",
+    label: "检索知识库",
     description:
-      "Search FAQ and knowledge documents. Optional query_zh (short Chinese keywords) improves recall on Chinese corpus. Returns internal evidence only.",
+      "Search FAQ and knowledge documents (hybrid lexical/semantic when embeddings are configured). Optional query_zh improves recall on Chinese corpus. Returns internal evidence only.",
     parameters: Type.Object({
       query: Type.String({ description: "客户的原话" }),
       query_zh: Type.Optional(
@@ -507,10 +513,8 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     getQuote,
     searchProducts,
     getProductDetails,
-    lookupProductFacts,
-    lookupQualityReport,
-    lookupQualityReportLink,
-    searchFaq,
+    lookupVerifiedFact,
+    retrieveKnowledgeTool,
     escalateToHuman,
   ];
 }
