@@ -20,5 +20,6 @@ node_modules/
 
 # 运行时数据
 data/
+tmp/
 *.log
 dist/
