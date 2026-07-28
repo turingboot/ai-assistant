@@ -19,7 +19,7 @@ import { upsertFaq } from "../../src/domain/faqs.js";
 import { listEscalations } from "../../src/domain/escalations.js";
 import { createBrainSession } from "../../src/brain/agent.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
-import { buildSystemPrompt, DEFAULT_FALLBACK_SCRIPT } from "../../src/brain/prompt.js";
+import { buildSystemPrompt } from "../../src/brain/prompt.js";
 
 /** 认任意 provider 的凭证,不只 Anthropic */
 const HAS_KEY = Boolean(
@@ -43,7 +43,6 @@ let modelRuntime: ModelRuntime;
 
 const systemPrompt = buildSystemPrompt({
   shopName: "验收商城",
-  fallbackScript: DEFAULT_FALLBACK_SCRIPT,
 });
 
 /** 规则表:AC2 的所有断言都以此为准 */

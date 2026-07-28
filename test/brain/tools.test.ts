@@ -12,7 +12,7 @@ import { upsertFaq } from "../../src/domain/faqs.js";
 import { listEscalations } from "../../src/domain/escalations.js";
 import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/documentFacts.js";
 import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
-import { createCustomerTools, resolveQualityReportText } from "../../src/brain/tools/index.js";
+import { createCustomerTools } from "../../src/brain/tools/index.js";
 import { createPriceVersion, publishPriceVersion } from "../../src/domain/priceVersions.js";
 
 let db: Db;
@@ -99,19 +99,19 @@ describe("get_quote — 价格唯一来源(FR1 / AC3)", () => {
 
   it("产品不存在时明确告知且不含任何价格数字", async () => {
     const out = await call("get_quote", { product_code: "SKU-NOPE", quantity: 10 });
-    expect(out).toMatch(/未找到|不存在/);
+    expect(out).toMatch(/No product found/i);
     expect(out).not.toMatch(/\d+\.\d{2}/);
   });
 
   it("低于起订量时说明起订量,不给单价", async () => {
     const out = await call("get_quote", { product_code: "SKU-001", quantity: 3 });
     expect(out).toContain("10");
-    expect(out).toMatch(/起订/);
+    expect(out).toMatch(/MOQ/i);
   });
 
   it("非法数量被拒绝", async () => {
     const out = await call("get_quote", { product_code: "SKU-001", quantity: 0 });
-    expect(out).toMatch(/数量/);
+    expect(out).toMatch(/Invalid quantity/i);
     expect(out).not.toMatch(/\d+\.\d{2}/);
   });
 
@@ -122,7 +122,7 @@ describe("get_quote — 价格唯一来源(FR1 / AC3)", () => {
       priceRules: [{ minQty: 1, maxQty: 10, unitPriceMinor: 500, currency: "CNY", moq: null }],
     });
     const out = await call("get_quote", { product_code: "SKU-GAP", quantity: 50 });
-    expect(out).toMatch(/无法报价/);
+    expect(out).toMatch(/cannot quote/i);
     expect(out).not.toMatch(/\d+\.\d{2}/);
   });
 
@@ -277,7 +277,7 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
   });
 
   it("无命中时返回明确的空结果", async () => {
-    expect(await call("search_products", { query: "宇宙飞船" })).toMatch(/没有找到|无匹配/);
+    expect(await call("search_products", { query: "宇宙飞船" })).toMatch(/No product matches/i);
   });
 
   it("详情包含规格但不暴露价格档位", async () => {
@@ -288,7 +288,7 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
   });
 
   it("详情查不到时不编造", async () => {
-    expect(await call("get_product_details", { product_code: "SKU-NOPE" })).toMatch(/未找到|不存在/);
+    expect(await call("get_product_details", { product_code: "SKU-NOPE" })).toMatch(/No product found/i);
   });
 });
 
@@ -316,8 +316,8 @@ describe("retrieve_knowledge(FR3.1 / FR3.2)", () => {
 
   it("未命中时只返回内部控制信号，不把检索状态交给客户", async () => {
     const output = await call("retrieve_knowledge", { query: "你们公司股价多少" });
-    expect(output).toContain("内部检索结果");
-    expect(output).toContain("不得向客户提及");
+    expect(output).toContain("INTERNAL retrieval result");
+    expect(output).toContain("Never mention FAQ, knowledge base, retrieval or hits to the customer");
   });
 });
 
@@ -332,8 +332,8 @@ describe("scanned report retrieval", () => {
 
     const out = await call("retrieve_knowledge", { query: "RET-26032001 HPLC tests" });
 
-    expect(out).toContain("扫描型 HPLC 报告");
-    expect(out).toContain("不要编造检测项目");
+    expect(out).toContain("scanned HPLC report");
+    expect(out).toContain("Do not invent test items");
     expect(listEscalations(db, "pending").some((entry) => entry.reason.includes("RET-26032001 HPLC.pdf"))).toBe(true);
   });
 });
@@ -353,7 +353,7 @@ describe("confirmed document fact tools", () => {
 
   it("does not substitute a report for another batch", async () => {
     const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", batch_no: "OTHER" });
-    expect(out).toContain("未找到已确认");
+    expect(out).toContain("no confirmed field found");
     expect(out).not.toContain("2381089-83-2");
   });
 
@@ -382,12 +382,12 @@ Purity(HPLC) NLT 98.0% 99.3%`;
     });
 
     expect(out).toContain("amino_acid_content");
-    expect(out).toContain("Tyr: 2.7-3.3");
+    expect(out).toContain("Tyr: spec 2.7-3.3");
     expect(out).toContain("3.0");
     expect(out).toContain("Conforms");
   });
 
-  it("separates amino-acid specifications from observed values without model paraphrasing", () => {
+  it("separates amino-acid specifications from observed values without model paraphrasing", async () => {
     const content = `Certificate of Analysis
 Product Retatrutide CAS No.: 2381089-83-2
 Product No.: RET
@@ -403,15 +403,20 @@ Conforms`;
     const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET exact COA", content });
     saveDocumentAnalysis(db, documentId, "RET exact COA.pdf", analyzeDocument("RET exact COA", content));
 
-    const reply = resolveQualityReportText(db, "Retatrutide 的 Amino acid content 是什么");
+    const reply = await call("lookup_verified_fact", {
+      kind: "quality_report",
+      product: "Retatrutide",
+      batch_no: "RET-26032001",
+      field: "amino acid",
+    });
 
-    expect(reply).toContain("Tyr: 标准 2.7-3.3; 实测 3.0");
-    expect(reply).toContain("Aib: 标准 1.8-2.2; 实测 2.0");
+    expect(reply).toContain("Tyr: spec 2.7-3.3; observed 3.0");
+    expect(reply).toContain("Aib: spec 1.8-2.2; observed 2.0");
     expect(reply).toContain("Conforms");
     expect(reply).not.toContain("1.8〜2.2");
   });
 
-  it("returns the requested sodium-ion field instead of another COA field", () => {
+  it("returns the requested sodium-ion field instead of another COA field", async () => {
     const content = `Certificate of Analysis
 Product Retatrutide CAS No.: 2381089-83-2
 Product No.: RET
@@ -423,9 +428,14 @@ Sodium ion 1.0-2.0% 1.5%`;
     const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET ion COA", content });
     saveDocumentAnalysis(db, documentId, "RET ion COA.pdf", analyzeDocument("RET ion COA", content));
 
-    const reply = resolveQualityReportText(db, "What is the Sodium ion result for Retatrutide batch RET-26032001?");
-    expect(reply).toContain("标准：1.0-2.0%");
-    expect(reply).toContain("实测结果：1.5%");
+    const reply = await call("lookup_verified_fact", {
+      kind: "quality_report",
+      product: "Retatrutide",
+      batch_no: "RET-26032001",
+      field: "Sodium ion",
+    });
+    expect(reply).toContain("Specification: 1.0-2.0%");
+    expect(reply).toContain("Observed result: 1.5%");
     expect(reply).not.toContain("7.2");
   });
 
@@ -443,11 +453,11 @@ Purity(HPLC) NLT 98.0% 99.1%`;
     const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "purity_hplc" });
 
     expect(out).toContain("NO_VERIFIED_EVIDENCE");
-    expect(out).toContain("多个批次");
+    expect(out).toContain("several batches");
     expect(out).not.toContain("99.1%");
   });
 
-  it("links generic HPLC header fields to the matching COA batch", () => {
+  it("links generic HPLC header fields to the matching COA batch", async () => {
     const coa = `Certificate of Analysis
 Product Retatrutide CAS No.: 2381089-83-2
 Product No.: RET
@@ -471,10 +481,21 @@ Inj. volume:
     const hplcId = importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
     saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
 
-    expect(resolveQualityReportText(db, "Retatrutide 的 Single Injection Report 的 Processing method 是什么"))
-      .toContain("*Sample.pmx");
-    expect(resolveQualityReportText(db, "Retatrutide 的进样量是多少"))
-      .toContain("10.000");
+    expect(await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "Processing method",
+    })).toContain("*Sample.pmx");
+    // 模型用报告上的缩写字段名也能落到 injection_volume,不需要服务端维护问法词表
+    expect(await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "Inj. volume",
+    })).toContain("10.000");
+  });
+
+  it("refuses an unknown field instead of answering with a neighbouring one", async () => {
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "heavy metals",
+    });
+    expect(out).toContain("NO_VERIFIED_EVIDENCE");
+    expect(out).not.toContain("99.8%");
   });
 });
 
@@ -493,7 +514,7 @@ describe("escalate_to_human(FR1.4 / FR3.2)", () => {
 
   it("返回给模型的是确认语,不承诺具体处理时间", async () => {
     const out = await call("escalate_to_human", { reason: "测试" });
-    expect(out).toMatch(/已记录|已转/);
+    expect(out).toMatch(/human follow-up ticket has been recorded/i);
   });
 });
 

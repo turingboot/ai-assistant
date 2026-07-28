@@ -369,7 +369,6 @@ Processing method:
   });
 
   it("lookup/search 无证据时 agent 按 skill 使用兜底语义（不编造 COA 数字）", async () => {
-    setSetting(db, "fallbackScript", "CUSTOM_FALLBACK_REPLY");
     const app = makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "amino_acid_content" }),
@@ -391,7 +390,6 @@ Processing method:
       testReportUrl: "https://example.com/retatrutide-coa.pdf",
       priceRules: [],
     });
-    setSetting(db, "fallbackScript", "NO_REPORT_DATA_FALLBACK");
     const app = makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "purity_hplc" }),
@@ -417,7 +415,7 @@ Processing method:
     const settings = await app.request("/admin/settings", {
       method: "post",
       headers: { authorization: auth, "content-type": "application/x-www-form-urlencoded" },
-      body: "fallbackScript=UPDATED_FALLBACK_REPLY&shopName=Updated+Shop",
+      body: "shopName=Updated+Shop",
     });
     expect(settings.status).toBe(200);
 
