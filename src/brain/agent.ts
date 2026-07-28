@@ -1,11 +1,11 @@
 /**
- * 受限客服大脑:每个客户(wa_id)一个 pi-agent 会话。
+ * 受限客服大脑:每个客户(wa_id)一个 pi-agent（agent-core 循环）会话。
  *
- * 三条结构性约束在此落地(对应 SPEC §3.1 / FR7.4):
- *   1. 能力白名单 = 传入的 tools 即全集。noTools:"all" 关掉全部内建工具
- *      (read/bash/edit/write/grep/find/ls),再用 tools 显式列出允许的名字。
- *   2. 系统提示由调用方完全提供;ResourceLoader 的所有发现能力(技能、
- *      AGENTS.md、提示模板、扩展)一律置空,避免开发机上的文件混入客服人设。
+ * 三条结构性约束(对应 SPEC §3.1 / FR7.4):
+ *   1. 能力白名单 = 传入的 tools 即全集。noTools:"all" 关掉全部内建工具,
+ *      再用 tools + customTools 只放行客服 tools（含 load_skill）。
+ *   2. 系统提示由调用方完全提供（含 skill catalog）;本机 AGENTS.md /
+ *      ~/.pi skills 不自动混入。场景剧本由 load_skill 按需拉取。
  *   3. 客户身份由调用方在构造工具时闭包注入,模型无从覆盖。
  */
 import {
@@ -58,8 +58,8 @@ export async function createBrainSession(
     retry: { enabled: true, maxRetries: 2 },
   });
 
-  // 关闭一切基于文件系统的资源发现:客服进程不应受开发机/部署机上的
-  // AGENTS.md、.pi/skills、扩展影响。
+  // 关闭本机资源发现;skills 仅用 src/brain/skills（与 load_skill 同源）。
+  // 正文不依赖 pi 的 read：system 已含 catalog，完整剧本走 load_skill tool。
   const resourceLoader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: getAgentDir(),

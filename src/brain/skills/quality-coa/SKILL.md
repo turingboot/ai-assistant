@@ -1,0 +1,31 @@
+---
+name: quality-coa
+description: >
+  Use when the customer asks about COA, batch/lot, purity, CAS, assay results,
+  HPLC fields, or test-report links — in any language.
+---
+
+# Quality / COA
+
+## Tools
+
+1. Concrete quality fields → `lookup_quality_report` (pass `batch_no` when the customer gave one).
+2. “Do you have a report / send the link” → `lookup_quality_report_link`.
+3. Unstructured fallback → `search_faq` only after precise tools miss; never invent numbers.
+4. Escalate if data is missing or conflicting after clarification.
+
+## Reply strategy
+
+- Reply in the customer’s language.
+- Restate only values returned by tools; keep units and ranges exact.
+- A report **link** is not proof of purity or pass/fail by itself.
+
+## Multi-turn strategy
+
+- Multiple batches without a batch number → ask for batch before mixing data.
+- Keep product context from earlier turns when they only supply a batch or field name.
+
+## Forbidden
+
+- Using another product’s or batch’s results.
+- Claiming “qualified / passed” without tool evidence.

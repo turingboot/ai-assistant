@@ -25,6 +25,7 @@ import type { SemanticIndex } from "../../domain/semanticIndex.js";
 import { createEscalation } from "../../domain/escalations.js";
 import { getPublishedPrices } from "../../domain/priceVersions.js";
 import type { BrainTool } from "../agent.js";
+import { formatLoadSkillResult } from "../skills/loader.js";
 
 export interface CustomerToolContext {
   db: Db;
@@ -205,60 +206,21 @@ export function resolveQualityReportText(db: Db, query: string, language: "zh" |
 export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const { db, waId, semanticSearch } = ctx;
 
-  const searchAndQuote: BrainTool = {
-    name: "search_and_quote",
-    label: "搜索产品并报价",
+  const loadSkill: BrainTool = {
+    name: "load_skill",
+    label: "Load skill playbook",
     description:
-      "按关键词搜索产品，如果客户给了数量就直接返回报价。一次调用完成搜产品和报价两步。" +
-      "客户问价格/询价时，优先使用本工具而不是分别调用其他工具。",
+      "Load a customer-service skill playbook by name (pricing, product-facts, quality-coa, knowledge-rag, handoff, conversation). Returns tools/reply/multi-turn instructions only; does not query business data.",
     parameters: Type.Object({
-      query: Type.String({ description: "产品关键词，例如产品名称、编码或型号" }),
-      quantity: Type.Optional(Type.Number({ description: "客户想要的数量（可选）。如果已知数量请传入；如果客户没给数量则不传" })),
+      name: Type.String({ description: "Skill name, e.g. pricing or quality-coa" }),
     }),
-    execute: async (_id: string, params: { query: string; quantity?: number }) => {
-      const hits = productMatches(db, params.query);
-      if (hits.length === 0) {
-        return text(`没有找到与「${params.query}」匹配的产品。`);
-      }
-      // If quantity is given, try to quote the best-matching product
-      if (params.quantity && params.quantity > 0) {
-        const code = hits[0]!.code;
-        const result = quoteForProduct(db, code, params.quantity);
-        switch (result.status) {
-          case "ok": {
-            const lines = [
-              `产品:${hits[0]!.name} (${code})`,
-              `数量:${result.qty} 件`,
-              `单价:${formatMinor(result.unitPriceMinor)} ${result.currency}`,
-              `总价:${formatMinor(result.totalMinor)} ${result.currency}`,
-            ];
-            if (result.moq !== null && result.moq > result.tier.minQty) lines.push(`起订量:${result.moq} 件`);
-            return text(lines.join("\n"));
-          }
-          case "product_not_found":
-            return text(`未找到编码为 ${result.code} 的产品，无法报价。`);
-          case "below_moq":
-            return text(`该产品起订量为 ${result.moq} 件，当前数量低于起订量，请询问客户是否愿意调整数量。`);
-          case "no_rule":
-            return text(`价格规则未覆盖 ${result.qty} 件这一数量，无法报价。`);
-          case "invalid_qty":
-            return text(`数量不合法，请向客户确认具体件数。`);
-        }
-      }
-      // No quantity: return product list with unit prices
-      const lines = hits.map((p) => {
-        const rules = getPriceRules(db, p.id);
-        const price = rules.length > 0 ? `$${formatMinor(rules[0]!.unitPriceMinor)}/件` : "价格未配置";
-        return `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""} — ${price}`;
-      });
-      return text(`找到 ${hits.length} 个产品，请告诉我要哪个、要多少件：\n${lines.join("\n")}`);
-    },
+    execute: async (_id: string, params: { name: string }) => text(formatLoadSkillResult(params.name)),
   };
 
   const searchProducts: BrainTool = {
     name: "search_products",
     label: "搜索产品",
-    description: "按关键词搜索产品编码、名称和规格；只用于识别产品，不返回价格。客户问价格时必须继续调用 get_quote。",
+    description: "Search catalog by keyword; returns codes, names, specs. Does not return authoritative quotes.",
     parameters: Type.Object({
       query: Type.String({ description: "产品关键词、名称、规格或编码" }),
     }),
@@ -279,7 +241,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const getProductDetails: BrainTool = {
     name: "get_product_details",
     label: "产品详情",
-    description: "按产品编码返回该产品的产品资料:名称、描述、规格与图片链接。涉及价格、数量档位或总价时，必须改用 get_quote。",
+    description: "Return catalog details for one product code: name, description, spec, image URL.",
     parameters: Type.Object({
       product_code: Type.String({ description: "产品编码" }),
     }),
@@ -303,7 +265,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const lookupProductFacts: BrainTool = {
     name: "lookup_product_facts",
     label: "查询已确认产品资料",
-    description: "查询已经确认的产品规格和资料字段。产品编码或名称必须明确；只返回带来源证据的已确认字段。价格必须使用 get_quote。",
+    description: "Return confirmed product fact fields with evidence for a clear product code or full name.",
     parameters: Type.Object({
       product: Type.String({ description: "产品编码或完整产品名称" }),
       field: Type.Optional(Type.String({ description: "可选字段，例如 specification、product_name" })),
@@ -319,7 +281,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const lookupQualityReport: BrainTool = {
     name: "lookup_quality_report",
     label: "查询已确认检测报告",
-    description: "按产品和可选批号查询已确认 COA/检测报告字段，例如 CAS、批号、纯度、生产日期。没有精确结果时不得用其他产品或批次的报告代替。",
+    description: "Return confirmed COA/quality fields for a product and optional batch_no (CAS, purity, dates, etc.).",
     parameters: Type.Object({
       product: Type.String({ description: "产品编码或完整产品名称" }),
       batch_no: Type.Optional(Type.String({ description: "客户提供的批号；有批号时必须传入" })),
@@ -351,7 +313,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const lookupQualityReportLink: BrainTool = {
     name: "lookup_quality_report_link",
     label: "查询已确认检测报告链接",
-    description: "仅返回管理员确认、且明确关联到该产品的外部检测报告链接。链接本身不是纯度、合格或检测数值的证据，不能据此作出质量结论。",
+    description: "Return confirmed external test-report URL(s) linked to a product. Links are not numeric quality evidence.",
     parameters: Type.Object({
       product: Type.String({ description: "明确的产品编码或完整产品名称" }),
     }),
@@ -381,10 +343,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     name: "search_faq",
     label: "查询常见问题与产品资料",
     description:
-      "在知识库中查找常见问题答案、产品介绍、规格参数、质检报告等资料。**所有业务咨询的第一步都应该调用本工具**。" +
-      "包括:产品有什么规格、产品介绍、使用方法、成分、质检报告、售后政策、运费、发货时间等。命中时必须以库内答案为准转述,不得自行编造。" +
-      "知识库以中文维护,所以客户用外语或口语提问时,请同时给出 query_zh:" +
-      "把客户问题归纳成简短的中文关键词(如「运费」「退换货」「最小起订量」),这能显著提高命中率。",
+      "Search FAQ and knowledge documents. Optional query_zh (short Chinese keywords) improves recall on Chinese corpus. Returns internal evidence only.",
     parameters: Type.Object({
       query: Type.String({ description: "客户的原话" }),
       query_zh: Type.Optional(
@@ -461,8 +420,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const escalateToHuman: BrainTool = {
     name: "escalate_to_human",
     label: "转人工",
-    description:
-      "把当前会话标记为待人工跟进。适用于:规则无法覆盖的报价、客户坚持议价、FAQ 无法回答的业务问题、客户明确要求人工。",
+    description: "Create a human-follow-up ticket for this conversation. Server injects customer identity.",
     parameters: Type.Object({
       reason: Type.String({ description: "转人工的原因,简明描述客户诉求" }),
     }),
@@ -476,7 +434,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const getQuote: BrainTool = {
     name: "get_quote",
     label: "查询已发布价格",
-    description: "客户问价格、报价或批量价时必须调用。可按 SKU、产品名称或规格查询已发布 PDF 价格；若没有 PDF 发布价，可回退到后台产品表中已配置的正式价格规则。不要改用产品资料工具，也不得猜测价格。",
+    description: "Sole source of customer-facing prices. Query by SKU, product name, or spec; optional quantity for tier totals.",
     parameters: Type.Object({
       query: Type.Optional(Type.String({ description: "客户提供的 SKU、产品名称或规格" })),
       product_code: Type.Optional(Type.String({ description: "兼容旧链路的产品编码；新调用优先使用 query" })),
@@ -544,5 +502,15 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     },
   };
 
-  return [getQuote, searchProducts, getProductDetails, lookupProductFacts, lookupQualityReport, lookupQualityReportLink, searchFaq, escalateToHuman];
+  return [
+    loadSkill,
+    getQuote,
+    searchProducts,
+    getProductDetails,
+    lookupProductFacts,
+    lookupQualityReport,
+    lookupQualityReportLink,
+    searchFaq,
+    escalateToHuman,
+  ];
 }

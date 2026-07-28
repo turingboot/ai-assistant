@@ -2,6 +2,8 @@
 
 > 需求来源 `docs/SPEC.md`;任务与闸门见 `tasks/plan.md` / `tasks/todo.md`。
 > 本文只记录**已验证的技术事实与决策**,不记录尚未验证的设想。
+>
+> 相关: Skill-first（`load_skill` + agent-core 主路径，无词表意图）见 [`docs/SKILLS-TOOLS-ROUTING.md`](./SKILLS-TOOLS-ROUTING.md)。
 
 ## 总体形态
 
