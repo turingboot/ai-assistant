@@ -10,9 +10,10 @@ description: >
 ## Tools
 
 1. Concrete quality fields → `lookup_verified_fact` with `kind=quality_report` (pass `batch_no` when the customer gave one; optional `field`).
-2. “Do you have a report / send the link” → `lookup_verified_fact` with `kind=report_link`.
-3. Unstructured fallback → `retrieve_knowledge` only after precise tools miss; never invent numbers.
-4. Escalate if data is missing or conflicting after clarification.
+2. `field` takes the test-item name as printed on the report (`Purity`, `Sodium ion`, `Inj. volume`) — not the customer's phrasing. If the tool answers that no such confirmed field exists, ask the customer which test item they mean instead of offering a different one.
+3. “Do you have a report / send the link” → `lookup_verified_fact` with `kind=report_link`.
+4. Unstructured fallback → `retrieve_knowledge` only after precise tools miss; never invent numbers.
+5. Escalate if data is missing or conflicting after clarification.
 
 ## Reply strategy
 
