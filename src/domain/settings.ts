@@ -12,8 +12,6 @@ export const SETTING_DEFAULTS = {
   delayPerCharMs: "20",
   delayCapMs: "15000",
   debounceMs: "2500",
-  fallbackScript: "这个问题我需要跟同事确认一下,稍后给您准确答复。",
-  fallbackScriptEn: "I need to confirm this with our team and will get back to you with an accurate answer.",
   shopName: "本店",
   /** Optional global reply-strategy markdown appended to the system prompt (language-neutral). */
   replyStrategy: "",

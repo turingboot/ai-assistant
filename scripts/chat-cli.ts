@@ -39,7 +39,6 @@ if (!model) {
 
 const systemPrompt = buildSystemPrompt({
   shopName: getSetting(db, "shopName"),
-  fallbackScript: getSetting(db, "fallbackScript"),
 });
 
 async function newSession(): Promise<BrainSession> {
