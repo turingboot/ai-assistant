@@ -85,18 +85,20 @@ describe("询价整链路", () => {
 });
 
 describe("系统提示接入", () => {
-  it("会话的系统提示含价格铁律,且不含 pi 编码助手内容", async () => {
+  it("会话的系统提示含价格铁律、skill catalog,且不含 pi 编码助手内容", async () => {
     const faux = createFauxBrainModel();
     const brain = await brainFor("8613800004444", faux);
 
     const prompt = brain.session.agent.state.systemPrompt;
-    expect(prompt).toContain("没有定价权");
-    expect(prompt).toContain("一字不改");
+    expect(prompt).toMatch(/no pricing authority|get_quote/i);
+    expect(prompt).toContain("Available skills");
+    expect(prompt).toContain("pricing");
+    expect(prompt).toContain("load_skill");
     expect(prompt.toLowerCase()).not.toContain("coding agent");
     brain.dispose();
   });
 
-  it("受限业务工具全部挂上,且无内建工具", async () => {
+  it("受限业务工具全部挂上(含 load_skill),且无内建工具", async () => {
     const faux = createFauxBrainModel();
     const brain = await brainFor("8613800005555", faux);
 
@@ -104,12 +106,28 @@ describe("系统提示接入", () => {
       "escalate_to_human",
       "get_product_details",
       "get_quote",
+      "load_skill",
       "lookup_product_facts",
       "lookup_quality_report",
       "lookup_quality_report_link",
       "search_faq",
       "search_products",
     ]);
+    brain.dispose();
+  });
+
+  it("模型可 load_skill 后再 get_quote", async () => {
+    const faux = createFauxBrainModel();
+    faux.setScript([
+      faux.toolCall("load_skill", { name: "pricing" }),
+      faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+      faux.text("150 units: 9 CNY each, 1350 total."),
+    ]);
+    const brain = await brainFor("8613800005556", faux);
+    await brain.session.prompt("mug 150 price");
+    const history = JSON.stringify(brain.session.agent.state.messages);
+    expect(history).toContain("get_quote");
+    expect(history).toContain("9.00");
     brain.dispose();
   });
 });

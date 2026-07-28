@@ -60,12 +60,20 @@ describe("能力清单", () => {
       "escalate_to_human",
       "get_product_details",
       "get_quote",
+      "load_skill",
       "lookup_product_facts",
       "lookup_quality_report",
       "lookup_quality_report_link",
       "search_faq",
       "search_products",
     ]);
+  });
+
+  it("load_skill returns playbook body for registered skills", async () => {
+    const body = await call("load_skill", { name: "pricing" });
+    expect(body).toContain("get_quote");
+    expect(body).toContain("Reply strategy");
+    expect(await call("load_skill", { name: "nope" })).toMatch(/Unknown skill/i);
   });
 
   it("没有任何工具接受客户身份参数(身份只能来自服务端)", () => {

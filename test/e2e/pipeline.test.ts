@@ -132,32 +132,55 @@ function inbound(waId: string, text: string, wamid = `wamid.${waId}.${Math.rando
 }
 
 describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
-  it("英文 price list 不调用模型、不暴露目录或价格，并引导单品询价", async () => {
-    const h = makeHarness(() => createFauxBrainModel());
+  it("英文 price list 走 agent：引导单品询价，不暴露目录价格", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "pricing" }),
+        faux.text("To quote accurately, please share one product name or SKU and quantity."),
+      ]);
+      return faux;
+    });
 
     await h.post(inbound("8613800001100", "Please send me your price list"));
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.text).toContain("one product name or SKU");
+    expect(h.sent[0]!.text).toMatch(/SKU|product name|quantity/i);
     expect(h.sent[0]!.text).not.toContain("SKU-001");
     expect(h.sent[0]!.text).not.toMatch(/12\.00|9\.00/);
     expect(listEscalations(db, "pending")).toHaveLength(0);
   });
 
-  it("单一产品缺数量时只追问数量，不直接给价", async () => {
-    const h = makeHarness(() => createFauxBrainModel());
+  it("单一产品缺数量时 agent 只追问数量，不直接给价", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "pricing" }),
+        faux.toolCall("get_quote", { query: "SKU-001" }),
+        faux.text("What quantity do you need for SKU-001?"),
+      ]);
+      return faux;
+    });
 
     await h.post(inbound("8613800001101", "SKU-001 price"));
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.text).toContain("What quantity");
+    expect(h.sent[0]!.text).toMatch(/quantity/i);
     expect(h.sent[0]!.text).not.toMatch(/12\.00|9\.00/);
   });
 
-  it("已确认产品和数量时直接按规则报价", async () => {
-    const h = makeHarness(() => createFauxBrainModel());
+  it("已确认产品和数量时 agent 调 get_quote 后报价", async () => {
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "pricing" }),
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+        faux.text("For 150 units: 9.00 CNY each, total 1350.00 CNY."),
+      ]);
+      return faux;
+    });
 
     await h.post(inbound("8613800001102", "SKU-001 150 units price"));
     await h.runtime.dispatcher.drain();
@@ -167,10 +190,14 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
     expect(h.sent[0]!.text).toContain("1350.00 CNY");
   });
 
-  it("FAQ 或资料未命中时优先英文澄清，不直接转人工兜底", async () => {
+  it("资料检索未命中时 agent 澄清，不强制转人工", async () => {
     const h = makeHarness(() => {
       const faux = createFauxBrainModel();
-      faux.setScript([faux.text("I will check with the team.")]);
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "knowledge-rag" }),
+        faux.toolCall("search_faq", { query: "What is your return policy?" }),
+        faux.text("Could you share the product name, SKU, or order details so I can confirm?"),
+      ]);
       return faux;
     });
 
@@ -178,7 +205,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.text).toContain("product name, SKU, specification, or order details");
+    expect(h.sent[0]!.text).toMatch(/product|SKU|order/i);
     expect(listEscalations(db, "pending")).toHaveLength(0);
   });
 
@@ -312,16 +339,23 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     expect(listEscalations(db, "pending")).toHaveLength(1);
   });
 
-  it("带价格的直接 FAQ 不会绕过报价规则", async () => {
+  it("FAQ 含价格时仍须经 get_quote，agent 不得直接复述 FAQ 金额", async () => {
     upsertFaq(db, { question: "马克杯多少钱", answer: "马克杯单价 9.00 USD。" });
-    const h = makeHarness(() => createFauxBrainModel());
+    const h = makeHarness(() => {
+      const faux = createFauxBrainModel();
+      // Model uses tools; if it only echoes FAQ price without get_quote, lint blocks.
+      faux.setScript([
+        faux.toolCall("search_faq", { query: "马克杯多少钱" }),
+        faux.text("请问您要采购多少件马克杯？我确认后给您正式报价。"),
+      ]);
+      return faux;
+    });
 
     await h.post(inbound("8613800007002", "马克杯多少钱"));
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).not.toContain("9.00");
-    expect(h.sent[0]!.text).toContain("采购多少");
     expect(listEscalations(db, "pending")).toHaveLength(0);
   });
 

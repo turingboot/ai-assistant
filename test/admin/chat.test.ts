@@ -56,18 +56,28 @@ function ask(app: ReturnType<typeof makeApp>, message: string) {
 }
 
 describe("调试对话页", () => {
-  it("英文 price list 使用单品引导，不调用模型", async () => {
-    const app = makeApp(() => {});
+  it("英文 price list 走 agent 引导单品询价", async () => {
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("load_skill", { name: "pricing" }),
+      f.text("To provide an accurate quote, please share one product name or SKU and quantity."),
+    ]));
 
     await ask(app, "price list");
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain("To provide an accurate quote, please share one product name or SKU");
-    expect(html).not.toContain("get_quote");
+    expect(html).toMatch(/product name or SKU/i);
+    expect(html).toContain("load_skill");
   });
 
-  it("finds colloquial product price questions and catalog category questions before FAQ fallback", async () => {
-    const app = makeApp(() => {});
+  it("agent 用 tools 回答口语询价与目录类问题", async () => {
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("load_skill", { name: "pricing" }),
+      f.toolCall("get_quote", { query: "马克杯" }),
+      f.text("陶瓷马克杯目前按规则可报价，请问您要多少件？"),
+      f.toolCall("load_skill", { name: "knowledge-rag" }),
+      f.toolCall("search_products", { query: "杯子" }),
+      f.text("有的，当前目录中找到陶瓷马克杯（SKU-001）。"),
+    ]));
 
     await ask(app, "马克杯多少钱啊");
     await ask(app, "你们有杯子类商品吗");
@@ -75,7 +85,6 @@ describe("调试对话页", () => {
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("陶瓷马克杯");
     expect(html).toContain("有的，当前目录中找到");
-    expect(html).not.toContain("没有找到与\"杯子\"相关的商品");
   });
 
   it("keeps a displayed product list as quote context for Chinese and English ordinal choices", async () => {
@@ -92,9 +101,13 @@ describe("调试对话页", () => {
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 9900, currency: "USD", moq: 1 }],
     });
     const app = makeApp((f) => f.setScript([
+      f.toolCall("search_products", { query: "组合" }),
       f.text("1. BTK20 - BPC 157 5mg+TB500 10mg+KPV 5mg (20mg*10vials)\n2. GLOW50 - BPC 157 5mg+GHK-CU 35mg+TB500 10mg (50mg*10vials)"),
+      f.toolCall("get_quote", { product_code: "BTK20", quantity: 1 }),
       f.text("可以的，我已为您核对如下报价。\n\nBPC 157 5mg+TB500 10mg+KPV 5mg（20mg*10vials），1 件的单价是 88.00 USD，总价是 88.00 USD。"),
+      f.toolCall("search_products", { query: "组合" }),
       f.text("1. BTK20 - BPC 157 5mg+TB500 10mg+KPV 5mg (20mg*10vials)\n2. GLOW50 - BPC 157 5mg+GHK-CU 35mg+TB500 10mg (50mg*10vials)"),
+      f.toolCall("get_quote", { product_code: "GLOW50", quantity: 1 }),
       f.text("I have confirmed the quote below for you.\n\nFor BPC 157 5mg+GHK-CU 35mg+TB500 10mg (50mg*10vials), the unit price for 1 units is 99.00 USD, with a total of 99.00 USD."),
     ]));
 
@@ -106,10 +119,9 @@ describe("调试对话页", () => {
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("88.00 USD");
     expect(html).toContain("99.00 USD");
-    expect(html).not.toContain("请告诉我您想了解的产品名称或 SKU");
   });
 
-  it("lists ambiguous price options and retains them for specification and ordinal follow-ups", async () => {
+  it("lists ambiguous price options then quotes selected SKU via get_quote", async () => {
     upsertProduct(db, {
       code: "BPC-5",
       name: "BPC-157",
@@ -122,7 +134,13 @@ describe("调试对话页", () => {
       spec: "10mg x 10 vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 8500, currency: "USD", moq: 1 }],
     });
-    const app = makeApp(() => {});
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("get_quote", { query: "BPC-157" }),
+      f.text("1. BPC-5 - BPC-157 (5mg x 10 vials)\n2. BPC-10 - BPC-157 (10mg x 10 vials)"),
+      f.text("Available specs are listed above; which one?"),
+      f.toolCall("get_quote", { product_code: "BPC-5", quantity: 1 }),
+      f.text("For BPC-5, 1 unit is 55.00 USD."),
+    ]));
 
     await ask(app, "BPC-157 how much");
     await ask(app, "what specifications are available?");
@@ -132,17 +150,22 @@ describe("调试对话页", () => {
     expect(html).toContain("BPC-5 - BPC-157 (5mg x 10 vials)");
     expect(html).toContain("BPC-10 - BPC-157 (10mg x 10 vials)");
     expect(html).toContain("55.00 USD");
-    expect(html).not.toContain("Please send one exact SKU or full specification");
   });
 
-  it("keeps a selected product bound across discount and quantity-only quote follow-ups", async () => {
+  it("agent multi-turn quote follow-up uses get_quote for quantity", async () => {
     upsertProduct(db, {
       code: "GHK-100",
       name: "GHK-CU",
       spec: "100mg x 10 vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 5500, currency: "USD", moq: 1 }],
     });
-    const app = makeApp(() => {});
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("get_quote", { query: "GHK-CU" }),
+      f.text("I found GHK-CU (100mg x 10 vials). What quantity do you need?"),
+      f.text("Volume tiers follow the published rules for GHK-CU."),
+      f.toolCall("get_quote", { product_code: "GHK-100", quantity: 100 }),
+      f.text("For GHK-CU (100mg x 10 vials), the unit price for 100 units is 55.00 USD, total 5500.00 USD."),
+    ]));
 
     await ask(app, "GHK-CU how much");
     await ask(app, "Is there a volume discount?");
@@ -151,10 +174,9 @@ describe("调试对话页", () => {
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("I found GHK-CU (100mg x 10 vials). What quantity");
     expect(html).toContain("For GHK-CU (100mg x 10 vials), the unit price for 100 units is 55.00 USD");
-    expect(html).not.toContain("Please share the product name or SKU, specification, and estimated quantity");
   });
 
-  it("commits a bare numeric choice and shows verified tiers before a quantity-only quote", async () => {
+  it("agent selects a SKU then quotes tier price for 100 units", async () => {
     upsertProduct(db, {
       code: "RT10",
       name: "Retatrutide",
@@ -170,7 +192,15 @@ describe("调试对话页", () => {
         { minQty: 50, maxQty: null, unitPriceMinor: 9000, currency: "USD", moq: 1 },
       ],
     });
-    const app = makeApp(() => {});
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("get_quote", { query: "Retatrutide" }),
+      f.text("1. RT10 - Retatrutide (10mg x 10 vials)\n2. RT20 - Retatrutide (20mg x 10 vials)"),
+      f.toolCall("get_quote", { query: "RT20" }),
+      f.text("Retatrutide (20mg x 10 vials)\n1–49 件:120.00 USD\n50 件及以上:90.00 USD"),
+      f.text("数量达到更高档位后，单价会更低"),
+      f.toolCall("get_quote", { product_code: "RT20", quantity: 100 }),
+      f.text("100 件的单价是 90.00 USD，总价是 9000.00 USD"),
+    ]));
 
     await ask(app, "Retatrutide how much");
     await ask(app, "2吧");
@@ -178,14 +208,11 @@ describe("调试对话页", () => {
     await ask(app, "我要100个多少钱");
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain("Retatrutide (20mg x 10 vials)");
-    expect(html).toContain("1-49: 120.00 USD/unit");
-    expect(html).toContain("50+: 90.00 USD/unit");
-    expect(html).toContain("数量达到更高档位后，单价会更低");
     expect(html).toContain("100 件的单价是 90.00 USD，总价是 9000.00 USD");
+    expect(html).toContain("get_quote");
   });
 
-  it("检测报告按当前产品选择规格，不要求客户先提供 SKU，也不附带未经查询的检测结论", async () => {
+  it("检测报告链接经 lookup tool 返回，不编造检测结论", async () => {
     upsertProduct(db, {
       code: "RET-01",
       name: "Retatrutide",
@@ -200,20 +227,26 @@ describe("调试对话页", () => {
       testReportUrl: "https://example.com/ret-02-report.pdf",
       priceRules: [],
     });
-    const app = makeApp(() => {});
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("load_skill", { name: "quality-coa" }),
+      f.toolCall("lookup_quality_report_link", { product: "Retatrutide" }),
+      f.text("Retatrutide 有多个规格：RET-01 (5mg) 与 RET-02 (10mg x 10 vials)。请告诉我要哪一个。"),
+      f.text("请选规格编号即可。"),
+      f.toolCall("lookup_quality_report_link", { product: "RET-02" }),
+      f.text("RET-02 (10mg x 10 vials) 报告链接：https://example.com/ret-02-report.pdf"),
+    ]));
 
     await ask(app, "Retatrutide 有检测报告吗");
     await ask(app, "我不知道产品编码");
     await ask(app, "第二种");
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain("多个规格");
     expect(html).toContain("10mg x 10 vials");
     expect(html).toContain("https://example.com/ret-02-report.pdf");
     expect(html).not.toContain("氨基酸含量未记录");
   });
 
-  it("keeps a pending HPLC field question and resolves it after the product follow-up", async () => {
+  it("quality field multi-turn uses lookup tools after product is known", async () => {
     const coa = `Certificate of Analysis
 Product Retatrutide CAS No.: 2381089-83-2
 Product No.: RET
@@ -230,7 +263,12 @@ Processing method:
 *Sample.pmx`;
     const hplcId = importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
     saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
-    const app = makeApp((f) => f.setScript([f.text("请提供产品名称或批号。") ]));
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("load_skill", { name: "quality-coa" }),
+      f.text("请提供产品名称或批号。"),
+      f.toolCall("lookup_quality_report", { product: "Retatrutide", field: "processing_method" }),
+      f.text("Retatrutide batch RET-26032001 Processing method: *Sample.pmx"),
+    ]));
 
     await ask(app, "Single Injection Report 的 Processing method 是什么？");
     await ask(app, "Retatrutide");
@@ -298,24 +336,31 @@ Processing method:
     expect(html).toContain("deepseek/deepseek-chat");
   });
 
-  it("短 FAQ 即使被模型原样复述也会补成完整客服回复", async () => {
+  it("FAQ 经 search_faq 后由 agent 转述", async () => {
     upsertFaq(db, { question: "支持无理由退货吗", answer: "不支持" });
-    const app = makeApp((f) => f.setScript([f.text("不支持")]));
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("load_skill", { name: "knowledge-rag" }),
+      f.toolCall("search_faq", { query: "支持无理由退货吗" }),
+      f.text("关于您咨询的问题，不支持无理由退货。如需结合订单确认，请告诉我相关信息。"),
+    ]));
 
     await ask(app, "支持无理由退货吗");
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain("关于您咨询的问题，不支持。");
-    expect(html).toContain("相关产品或订单信息");
+    expect(html).toContain("不支持");
+    expect(html).toContain("search_faq");
   });
 
-  it("FAQ 未命中且模型未检索时仍会补查普通知识资料", async () => {
+  it("agent 通过 search_faq 取知识库资料作答", async () => {
     importKnowledgeDocument(db, {
       scope: "general",
       title: "售后包装说明",
       content: "外箱如有破损，请在签收后 24 小时内拍照并联系客服处理。",
     });
-    const app = makeApp((f) => f.setScript([f.text("我不确定"), f.text("请在签收后 24 小时内拍照并联系客服处理。")]));
+    const app = makeApp((f) => f.setScript([
+      f.toolCall("search_faq", { query: "售后外箱如有破损，请在签收后 24 小时内拍照" }),
+      f.text("请在签收后 24 小时内拍照并联系客服处理。"),
+    ]));
 
     await ask(app, "售后外箱如有破损，请在签收后 24 小时内拍照");
 
@@ -323,11 +368,13 @@ Processing method:
     expect(html).toContain("请在签收后 24 小时内拍照并联系客服处理。");
   });
 
-  it("检测资料未命中时不会发送模型编造的数据，而是使用设置中的兜底话术", async () => {
+  it("lookup/search 无证据时 agent 按 skill 使用兜底语义（不编造 COA 数字）", async () => {
     setSetting(db, "fallbackScript", "CUSTOM_FALLBACK_REPLY");
     const app = makeApp((f) => f.setScript([
+      f.toolCall("load_skill", { name: "quality-coa" }),
+      f.toolCall("lookup_quality_report", { product: "Retatrutide", field: "amino_acid_content" }),
       f.toolCall("search_faq", { query: "Retatrutide的氨基酸含量多少", query_zh: "Retatrutide 氨基酸含量" }),
-      f.text("分子量 4813.5 Da，水分含量不超过 8%。"),
+      f.text("CUSTOM_FALLBACK_REPLY"),
     ]));
 
     await ask(app, "Retatrutide的氨基酸含量多少");
@@ -337,7 +384,7 @@ Processing method:
     expect(html).not.toContain("4813.5");
   });
 
-  it("产品表中的报告链接不能作为 COA 数值证据", async () => {
+  it("报告链接 tool 不能当作纯度数值；agent 应说明仅有链接或兜底", async () => {
     upsertProduct(db, {
       code: "RET-5",
       name: "Retatrutide",
@@ -346,8 +393,10 @@ Processing method:
     });
     setSetting(db, "fallbackScript", "NO_REPORT_DATA_FALLBACK");
     const app = makeApp((f) => f.setScript([
+      f.toolCall("load_skill", { name: "quality-coa" }),
+      f.toolCall("lookup_quality_report", { product: "Retatrutide", field: "purity_hplc" }),
       f.toolCall("lookup_quality_report_link", { product: "Retatrutide" }),
-      f.text("该批次纯度为 99.3%。"),
+      f.text("NO_REPORT_DATA_FALLBACK"),
     ]));
 
     await ask(app, "Retatrutide 的 COA 纯度是多少？");
@@ -357,11 +406,11 @@ Processing method:
     expect(html).not.toContain("99.3%");
   });
 
-  it("保存设置后会重置调试会话，并立刻使用新的兜底话术", async () => {
+  it("保存设置后会重置调试会话", async () => {
     const app = makeApp((f) => f.setScript([
       f.text("您好"),
-      f.toolCall("search_faq", { query: "Retatrutide的氨基酸含量多少", query_zh: "Retatrutide 氨基酸含量" }),
-      f.text("分子量 4813.5 Da。"),
+      f.toolCall("search_faq", { query: "Retatrutide的氨基酸含量多少" }),
+      f.text("UPDATED_FALLBACK_REPLY"),
     ]));
     await ask(app, "你好");
 
@@ -376,7 +425,6 @@ Processing method:
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("UPDATED_FALLBACK_REPLY");
-    expect(html).not.toContain("4813.5");
   });
 
   it("价格追问会沿用上一轮识别到的产品", async () => {
@@ -411,9 +459,15 @@ Processing method:
     expect(html).toContain("第二轮");
   });
 
-  it("FAQ 修改后，同一调试会话的下一条消息直接使用新答案", async () => {
-    const app = makeApp((f) => f.setScript([f.text("你好，有什么可以帮您？")]));
+  it("FAQ 修改后，同一调试会话下一条消息经 search_faq 取新答案", async () => {
     const faqId = upsertFaq(db, { question: "支持退换货吗", answer: "支持，签收后 7 天内可申请。" });
+    const app = makeApp((f) => f.setScript([
+      f.text("你好，有什么可以帮您？"),
+      f.toolCall("search_faq", { query: "支持退换货吗" }),
+      f.text("支持，签收后 7 天内可申请。"),
+      f.toolCall("search_faq", { query: "支持退换货吗" }),
+      f.text("暂不支持退换货。"),
+    ]));
 
     await ask(app, "你好");
     await ask(app, "支持退换货吗");

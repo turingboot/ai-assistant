@@ -776,7 +776,6 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   } = options;
   const log = createLogger(config.logLevel);
   const customerLanguages = new Map<string, CustomerLanguage>();
-  const conversationContexts = new Map<string, ConversationContext>();
   const syncedProducts = syncCurrentPricesToProducts(db);
   if (syncedProducts > 0) log.info({ products: syncedProducts }, "synced current prices into product catalog");
   const backfilledDocuments = backfillDocumentAnalyses(db);
@@ -791,7 +790,6 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       provider: new OpenAiCompatibleEmbeddingProvider(config.embedding),
     }
     : undefined;
-  const pendingQualityQueries = new Map<string, string>();
   if (semanticSearch) {
     void indexActiveKnowledgeDocuments(db, semanticSearch.provider, semanticSearch.index)
       .catch((error: unknown) => log.warn({ err: error }, "semantic knowledge reindex deferred"));
@@ -873,78 +871,18 @@ Use this exact shape where values may be null:
         tools: createCustomerTools({ db, waId, ...(semanticSearch ? { semanticSearch } : {}) }),
       });
       return {
+        /**
+         * Agent-core main path: no regex intent router, no fixed multi-language
+         * reply templates. Skills + tools + system prompt own soft strategy.
+         */
         async prompt(text: string): Promise<string> {
           const language = resolveCustomerLanguage(customerLanguages, waId, text);
-          const context = contextFor(conversationContexts, waId);
-          if (isSimpleGreeting(text)) return localizedText(language, {
-            zh: "您好，请问有什么可以帮您？",
-            en: "Hello, how can I help you?",
-            es: "Hola, en que puedo ayudarle?",
-          });
-          const priceReply = routePriceInquiry(db, waId, text, language, context, fallbackForLanguage);
-          if (priceReply !== undefined) return presentLockedQuoteReply(brain, language, priceReply);
-          const productBrowseReply = routeProductBrowse(db, text, language, context);
-          if (productBrowseReply !== undefined) return productBrowseReply;
-          const reportReply = routeReportInquiry(db, text, language, context);
-          if (reportReply !== undefined) return reportReply;
-          const qualityReply = routeQualityInquiry(db, text, context, language);
-          if (qualityReply !== undefined) return qualityReply;
-          const pendingQualityQuery = pendingQualityQueries.get(waId);
-          const exactQualityResult = resolveQualityReportText(db, pendingQualityQuery ? `${pendingQualityQuery}\n${text}` : text);
-          if (exactQualityResult) {
-            pendingQualityQueries.delete(waId);
-            return exactQualityResult;
-          }
-          if (isQualityDataQuestion(text) || isHplcFieldQuestion(text)) pendingQualityQueries.set(waId, text);
-          // FAQ answers are operational data, not model knowledge. Resolve a
-          // clear match before the LLM can answer from stale assumptions.
-          const faq = semanticSearch
-            ? await findDirectFaqMatchSemantic(db, text, semanticSearch.provider, semanticSearch.index)
-            : findDirectFaqMatch(db, text);
-          if (faq) {
-            const lint = lintOutboundPrices(faq.answer, []);
-            if (lint.ok) { /* The model will rephrase the protected FAQ fact below. */ } else {
-            createEscalation(db, {
-              waId,
-              reason: `系统拦截: FAQ 含未配置报价 ${lint.suspicious.join("、")}`,
-              snapshot: faq.answer,
-            });
-            return fallbackForLanguage(language);
-            }
-          }
-
           const before = brain.session.agent.state.messages.length;
-          const promptText = faq
-            ? faqPrompt(text, faq.answer)
-            : withConversationContext(withPriceFollowUpContext(db, text, brain.session.agent.state.messages), context);
-          await brain.session.prompt(withCustomerLanguageInstruction(promptText, language));
+          await brain.session.prompt(text);
 
-          let messages = brain.session.agent.state.messages;
+          const messages = brain.session.agent.state.messages;
           const outcome = lastAssistantOutcome(messages.slice(before));
           let reply = outcome.text;
-
-          if (faq) reply = finalizeFaqReply(language, faq.answer, reply);
-
-          const needsEvidenceFallback = isQualityDataQuestion(text)
-            ? !hasVerifiedQualityReportEvidence(messages, before)
-            : !hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before));
-          if (!faq && !outcome.errorMessage && isBusinessQuestion(text) && needsEvidenceFallback) {
-            const evidence = await findKnowledgeEvidence(db, text, semanticSearch, isQualityDataQuestion(text));
-            if (evidence.length > 0) {
-              const secondBefore = brain.session.agent.state.messages.length;
-              await brain.session.prompt(withCustomerLanguageInstruction(knowledgePrompt(text, evidence), language));
-              messages = brain.session.agent.state.messages;
-              const secondOutcome = lastAssistantOutcome(messages.slice(secondBefore));
-              if (secondOutcome.text) {
-                reply = secondOutcome.text;
-              } else {
-                createEscalation(db, { waId, reason: `知识资料转述失败: ${text}`, snapshot: reply ?? undefined });
-                reply = clarificationFallback(language);
-              }
-            } else {
-              reply = clarificationFallback(language);
-            }
-          }
 
           if (!reply) {
             const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
@@ -953,12 +891,10 @@ Use this exact shape where values may be null:
               waId,
               reason: `系统转人工: ${reason}`,
             });
-            // 向客户只发送运营配置的兜底话术,不暴露供应商或认证错误。
             reply = fallbackForLanguage(language);
           }
 
-          // 第三道价格防线:回复里的金额必须是本轮 get_quote 给过的。
-          // 前两道(价格只从工具出、工具白名单)是结构性的;这道是运行时兜底。
+          // Structural price guard: amounts in the reply must come from get_quote this turn.
           const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
           const lint = lintOutboundPrices(reply, quoted);
           if (!lint.ok) {
@@ -973,18 +909,10 @@ Use this exact shape where values may be null:
             });
             return "";
           }
-          rememberQuotedCandidates(db, reply, context);
           return reply;
         },
         async followUp(text: string): Promise<void> {
-          const language = resolveCustomerLanguage(customerLanguages, waId, text);
-          const context = contextFor(conversationContexts, waId);
-          const reference = productReference(db, text);
-          if (reference.productName) {
-            context.activeProduct = reference.product;
-            context.activeProductName = reference.productName;
-          }
-          await brain.session.followUp(withCustomerLanguageInstruction(text, language));
+          await brain.session.followUp(text);
         },
         dispose: brain.dispose,
       };
@@ -1033,20 +961,17 @@ Use this exact shape where values may be null:
           refreshRuntimeSettings();
           dispatcher.resetSessions();
           customerLanguages.clear();
-          conversationContexts.clear();
           debugChat.resetAll();
         },
         onCatalogChanged: () => {
           dispatcher.resetSessions();
           customerLanguages.clear();
-          conversationContexts.clear();
           debugChat.resetAll();
         },
         onKnowledgeChanged: () => {
           // Knowledge tools query the database for every turn, so customer
           // conversations retain context while admin debugging starts fresh.
           debugChat.resetAll();
-          pendingQualityQueries.clear();
         },
         ...(semanticSearch ? {
           knowledgeIndex: {
@@ -1083,9 +1008,7 @@ function createDebugChat(deps: {
 }): ChatBackend {
   const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
   const lastUserText = new Map<string, string>();
-  const pendingQualityQueries = new Map<string, string>();
   const customerLanguages = new Map<string, CustomerLanguage>();
-  const conversationContexts = new Map<string, ConversationContext>();
 
   async function sessionFor(sessionId: string) {
     const existing = sessions.get(sessionId);
@@ -1106,31 +1029,7 @@ function createDebugChat(deps: {
   return {
     async send(sessionId, text) {
       const started = Date.now();
-      const language = resolveCustomerLanguage(customerLanguages, sessionId, text);
-      const context = contextFor(conversationContexts, sessionId);
-      const priceReply = routePriceInquiry(deps.db, sessionId, text, language, context, deps.getFallbackScriptForLanguage);
-      if (priceReply !== undefined) {
-        const reply = await presentLockedQuoteReply(await sessionFor(sessionId), language, priceReply);
-        return { reply, tools: [], ms: Date.now() - started };
-      }
-      const productBrowseReply = routeProductBrowse(deps.db, text, language, context);
-      if (productBrowseReply !== undefined) return { reply: productBrowseReply, tools: [], ms: Date.now() - started };
-      const reportReply = routeReportInquiry(deps.db, text, language, context);
-      if (reportReply !== undefined) return { reply: reportReply, tools: [], ms: Date.now() - started };
-      const qualityReply = routeQualityInquiry(deps.db, text, context, language);
-      if (qualityReply !== undefined) return { reply: qualityReply, tools: [], ms: Date.now() - started };
-      const pendingQualityQuery = pendingQualityQueries.get(sessionId);
-      const exactQualityResult = resolveQualityReportText(deps.db, pendingQualityQuery ? `${pendingQualityQuery}\n${text}` : text);
-      if (exactQualityResult) {
-        pendingQualityQueries.delete(sessionId);
-        return { reply: exactQualityResult, tools: [], ms: Date.now() - started };
-      }
-      if (isQualityDataQuestion(text) || isHplcFieldQuestion(text)) pendingQualityQueries.set(sessionId, text);
-      const faq = deps.semanticSearch
-        ? await findDirectFaqMatchSemantic(deps.db, text, deps.semanticSearch.provider, deps.semanticSearch.index)
-        : findDirectFaqMatch(deps.db, text);
       lastUserText.set(sessionId, text);
-
       const brain = await sessionFor(sessionId);
       const tools: string[] = [];
       const unsubscribe = brain.session.subscribe((event: { type: string; toolName?: string }) => {
@@ -1139,44 +1038,21 @@ function createDebugChat(deps: {
 
       try {
         const before = brain.session.agent.state.messages.length;
-        const promptText = faq
-          ? faqPrompt(text, faq.answer)
-          : withConversationContext(withPriceFollowUpContext(deps.db, text, brain.session.agent.state.messages), context);
-        await brain.session.prompt(withCustomerLanguageInstruction(promptText, language));
+        await brain.session.prompt(text);
         const outcome = lastAssistantOutcome(brain.session.agent.state.messages.slice(before));
-        if (outcome.errorMessage && !faq) throw new Error(outcome.errorMessage);
-        if (outcome.errorMessage && faq) outcome.text = faq.answer;
-        if (faq) outcome.text = finalizeFaqReply(language, faq.answer, outcome.text);
-        let messages = brain.session.agent.state.messages;
-        const needsEvidenceFallback = isQualityDataQuestion(text)
-          ? !hasVerifiedQualityReportEvidence(messages, before)
-          : !hasReliableLookup(messages, before) || (hasNoMaterialResult(messages, before) && !hasEscalated(messages, before));
-        if (!faq && isBusinessQuestion(text) && needsEvidenceFallback) {
-          const evidence = await findKnowledgeEvidence(deps.db, text, deps.semanticSearch, isQualityDataQuestion(text));
-          if (evidence.length > 0) {
-            const secondBefore = brain.session.agent.state.messages.length;
-            await brain.session.prompt(withCustomerLanguageInstruction(knowledgePrompt(text, evidence), language));
-            messages = brain.session.agent.state.messages;
-            const secondOutcome = lastAssistantOutcome(messages.slice(secondBefore));
-            if (secondOutcome.text) {
-              outcome.text = secondOutcome.text;
-            } else {
-              createEscalation(deps.db, { waId: sessionId, reason: `知识资料转述失败: ${text}`, snapshot: outcome.text });
-              outcome.text = isQualityDataQuestion(text)
-                ? deps.getFallbackScriptForLanguage(language)
-                : clarificationFallback(language);
-            }
-          } else {
-            if (isQualityDataQuestion(text)) {
-              createEscalation(deps.db, { waId: sessionId, reason: `未找到可核验资料: ${text}`, snapshot: outcome.text });
-              outcome.text = deps.getFallbackScriptForLanguage(language);
-            } else {
-              outcome.text = clarificationFallback(language);
-            }
-          }
+        if (outcome.errorMessage) throw new Error(outcome.errorMessage);
+        const messages = brain.session.agent.state.messages;
+        let reply = outcome.text || "(模型没有返回文本)";
+        const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
+        const lint = lintOutboundPrices(reply, quoted);
+        if (!lint.ok) {
+          createEscalation(deps.db, {
+            waId: sessionId,
+            reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
+            snapshot: reply,
+          });
+          reply = deps.getFallbackScriptForLanguage(resolveCustomerLanguage(customerLanguages, sessionId, text));
         }
-        const reply = outcome.text || "(模型没有返回文本)";
-        rememberQuotedCandidates(deps.db, reply, context);
         return { reply, tools, ms: Date.now() - started };
       } finally {
         unsubscribe();
@@ -1186,17 +1062,13 @@ function createDebugChat(deps: {
       sessions.get(sessionId)?.dispose();
       sessions.delete(sessionId);
       lastUserText.delete(sessionId);
-      pendingQualityQueries.delete(sessionId);
       customerLanguages.delete(sessionId);
-      conversationContexts.delete(sessionId);
     },
     resetAll() {
       for (const session of sessions.values()) session.dispose();
       sessions.clear();
       lastUserText.clear();
-      pendingQualityQueries.clear();
       customerLanguages.clear();
-      conversationContexts.clear();
     },
   };
 }
