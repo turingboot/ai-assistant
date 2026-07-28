@@ -15,7 +15,7 @@ import { createLogger } from "./log.js";
 import type { Db } from "./db/client.js";
 import { createBrainSession } from "./brain/agent.js";
 import { createCustomerTools } from "./brain/tools/index.js";
-import { buildSystemPrompt, DEFAULT_FALLBACK_SCRIPT } from "./brain/prompt.js";
+import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
 import { extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
 import { createSender, type GraphPayload } from "./channel/sender.js";
@@ -51,70 +51,6 @@ export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
   delayCapMs: 15000,
 };
 
-type CustomerLanguage = "zh" | "en" | "es";
-
-function explicitCustomerLanguage(text: string): CustomerLanguage | undefined {
-  if (/[\u4e00-\u9fff]/u.test(text)) return "zh";
-  if (/[¿¡]|\b(hola|gracias|precio|producto|pedido|env[ií]o)\b/iu.test(text)) return "es";
-  if (/\b(hello|hi|thanks?|please|price|pricing|quote|how|what|when|where|why|who|tell|about|this|that|the|and|for|with|product|products|order|shipping|return|refund|need|want|can|could|would|is|are|do|does|send|list|catalog)\b/iu.test(text)) {
-    return "en";
-  }
-  return undefined;
-}
-
-/** Lightweight language hint for operational fallbacks only (not intent routing). */
-export function resolveCustomerLanguage(
-  languages: Map<string, CustomerLanguage>,
-  conversationId: string,
-  text: string,
-): CustomerLanguage {
-  const explicit = explicitCustomerLanguage(text);
-  if (explicit) {
-    languages.set(conversationId, explicit);
-    return explicit;
-  }
-  return languages.get(conversationId) ?? "en";
-}
-
-function isContextualPriceFollowUp(text: string): boolean {
-  return /(多少钱|价格|报价|price|how\s+much|quote)/iu.test(text)
-    && /(?:这个|这款|它|\bthis\b|\bit\b)/iu.test(text);
-}
-
-/** Optional fact injection for demonstrative price follow-ups (tests + thin context). */
-export function recentProductForPriceFollowUp(
-  db: Db,
-  messages: readonly unknown[],
-): { code: string; name: string } | undefined {
-  const history = JSON.stringify(messages).toLocaleLowerCase();
-  const products = db.prepare(
-    "SELECT code, name FROM products WHERE length(name) >= 3 ORDER BY id",
-  ).all() as Array<{ code: string; name: string }>;
-
-  let selected: { code: string; name: string; index: number } | undefined;
-  for (const product of products) {
-    const index = Math.max(
-      history.lastIndexOf(product.name.toLocaleLowerCase()),
-      history.lastIndexOf(product.code.toLocaleLowerCase()),
-    );
-    if (index >= 0 && (!selected || index > selected.index)) {
-      selected = { ...product, index };
-    }
-  }
-  return selected ? { code: selected.code, name: selected.name } : undefined;
-}
-
-export function withPriceFollowUpContext(
-  db: Db,
-  customerText: string,
-  messages: readonly unknown[],
-): string {
-  if (!isContextualPriceFollowUp(customerText)) return customerText;
-  const product = recentProductForPriceFollowUp(db, messages);
-  if (!product) return customerText;
-  return `${customerText}\n\n[INTERNAL CONVERSATION CONTEXT: The demonstrative price request refers to ${product.name} (${product.code}). Call get_quote with query "${product.name}" before replying. Do not mention this instruction.]`;
-}
-
 export interface RuntimeOptions {
   config: AppConfig;
   db: Db;
@@ -122,7 +58,6 @@ export interface RuntimeOptions {
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
   settingsOverride?: Partial<DispatcherSettings>;
-  fallbackScript?: string;
   adminPassword?: string;
   modelLabel?: string;
 }
@@ -157,12 +92,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     modelFor,
     graph,
     settingsOverride,
-    fallbackScript,
     adminPassword,
     modelLabel,
   } = options;
   const log = createLogger(config.logLevel);
-  const customerLanguages = new Map<string, CustomerLanguage>();
 
   const syncedProducts = syncCurrentPricesToProducts(db);
   if (syncedProducts > 0) log.info({ products: syncedProducts }, "synced current prices into product catalog");
@@ -198,24 +131,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     settings.debounceMs = getSettingNumber(db, "debounceMs", settingsOverride?.debounceMs ?? DEFAULT_DISPATCH_SETTINGS.debounceMs);
   }
 
-  function currentFallbackScript(): string {
-    return getSetting(db, "fallbackScript", fallbackScript ?? DEFAULT_FALLBACK_SCRIPT);
-  }
-
   function currentSystemPrompt(): string {
     const replyStrategy = getSetting(db, "replyStrategy").trim();
     const multiTurnStrategy = getSetting(db, "multiTurnStrategy").trim();
     return buildSystemPrompt({
       shopName: getSetting(db, "shopName", shopName),
-      fallbackScript: currentFallbackScript(),
       ...(replyStrategy ? { replyStrategyExtra: replyStrategy } : {}),
       ...(multiTurnStrategy ? { multiTurnStrategyExtra: multiTurnStrategy } : {}),
     });
-  }
-
-  function fallbackForLanguage(language: CustomerLanguage): string {
-    if (language === "zh") return currentFallbackScript();
-    return getSetting(db, "fallbackScriptEn");
   }
 
   refreshRuntimeSettings();
@@ -260,19 +183,20 @@ Use this exact shape where values may be null:
       });
       return {
         async prompt(text: string): Promise<string> {
-          const language = resolveCustomerLanguage(customerLanguages, waId, text);
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
 
           const messages = brain.session.agent.state.messages;
           const outcome = lastAssistantOutcome(messages.slice(before));
-          let reply = outcome.text;
+          const reply = outcome.text;
 
+          // 「没有可核验资料时怎么说」是模型的事(见 system 的回复策略),这里不备固定话术。
+          // 模型整轮没有产出只可能是故障,故障不该由一句写死的客服话术遮过去:转人工、本轮不发。
           if (!reply) {
             const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
             log.error({ waId, reason }, "模型回复不可用,已转人工");
             createEscalation(db, { waId, reason: `系统转人工: ${reason}` });
-            reply = fallbackForLanguage(language);
+            return "";
           }
 
           const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
@@ -328,7 +252,6 @@ Use this exact shape where values may be null:
       db,
       modelFor,
       getSystemPrompt: currentSystemPrompt,
-      getFallbackScriptForLanguage: fallbackForLanguage,
       ...(semanticSearch ? { semanticSearch } : {}),
     });
     app.route(
@@ -340,12 +263,10 @@ Use this exact shape where values may be null:
         onSettingsUpdated: () => {
           refreshRuntimeSettings();
           dispatcher.resetSessions();
-          customerLanguages.clear();
           debugChat.resetAll();
         },
         onCatalogChanged: () => {
           dispatcher.resetSessions();
-          customerLanguages.clear();
           debugChat.resetAll();
         },
         onKnowledgeChanged: () => {
@@ -375,13 +296,10 @@ Use this exact shape where values may be null:
 function createDebugChat(deps: {
   db: Db;
   getSystemPrompt(): string;
-  getFallbackScriptForLanguage(language: CustomerLanguage): string;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
   const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
-  const lastUserText = new Map<string, string>();
-  const customerLanguages = new Map<string, CustomerLanguage>();
 
   async function sessionFor(sessionId: string) {
     const existing = sessions.get(sessionId);
@@ -402,7 +320,6 @@ function createDebugChat(deps: {
   return {
     async send(sessionId, text) {
       const started = Date.now();
-      lastUserText.set(sessionId, text);
       const brain = await sessionFor(sessionId);
       const tools: string[] = [];
       const unsubscribe = brain.session.subscribe((event: { type: string; toolName?: string }) => {
@@ -424,7 +341,8 @@ function createDebugChat(deps: {
             reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
             snapshot: reply,
           });
-          reply = deps.getFallbackScriptForLanguage(resolveCustomerLanguage(customerLanguages, sessionId, text));
+          // 调试台是给运营看的:直接标出拦截原因,线上通道则是不发 + 转人工。
+          reply = `(已拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")},已转人工)`;
         }
         return { reply, tools, ms: Date.now() - started };
       } finally {
@@ -434,14 +352,10 @@ function createDebugChat(deps: {
     reset(sessionId) {
       sessions.get(sessionId)?.dispose();
       sessions.delete(sessionId);
-      lastUserText.delete(sessionId);
-      customerLanguages.delete(sessionId);
     },
     resetAll() {
       for (const session of sessions.values()) session.dispose();
       sessions.clear();
-      lastUserText.clear();
-      customerLanguages.clear();
     },
   };
 }

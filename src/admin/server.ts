@@ -495,10 +495,6 @@ export function createAdminApp(options: AdminOptions): Hono {
         <label>连发合并窗口(毫秒)</label>
         <input name="debounceMs" value="${escapeHtml(s.debounceMs)}">
         <div class="hint">客户连着发几条时,在这个窗口内的消息会合并成一次回复,更像真人。</div>
-        <label>兜底话术(无可用资料时的语义锚点;模型按客户语种转述)</label>
-        <textarea name="fallbackScript">${escapeHtml(s.fallbackScript)}</textarea>
-        <label>Fallback reply (English / non-Chinese customers)</label>
-        <textarea name="fallbackScriptEn">${escapeHtml(s.fallbackScriptEn)}</textarea>
         <label>全局回复策略 (markdown, 可选)</label>
         <textarea name="replyStrategy" rows="6" placeholder="Language-neutral reply strategy appended to the system prompt…">${escapeHtml(s.replyStrategy)}</textarea>
         <div class="hint">例如语气、长度、是否列举目录。改完保存即进 system prompt,无需改代码。</div>
@@ -529,8 +525,6 @@ export function createAdminApp(options: AdminOptions): Hono {
     }
 
     const textKeys: SettingKey[] = [
-      "fallbackScript",
-      "fallbackScriptEn",
       "shopName",
       "replyStrategy",
       "multiTurnStrategy",
