@@ -360,7 +360,10 @@ function ocrContent(pages: OcrPage[]): string {
 async function extractScannedPdfText(buffer: Buffer, filename: string): Promise<string> {
   const tempDirectory = await mkdtemp(join(tmpdir(), "ai-assistant-ocr-"));
   const sourcePath = join(tempDirectory, filename.replace(/[^A-Za-z0-9._-]/gu, "_") || "document.pdf");
-  const python = process.env.KNOWLEDGE_OCR_PYTHON ?? resolve(".venv", "Scripts", "python.exe");
+  const python = process.env.KNOWLEDGE_OCR_PYTHON
+    ?? (process.platform === "win32"
+      ? resolve(".venv", "Scripts", "python.exe")
+      : resolve(".venv", "bin", "python"));
   const worker = resolve("scripts", "knowledge_ocr.py");
   try {
     await writeFile(sourcePath, buffer);
