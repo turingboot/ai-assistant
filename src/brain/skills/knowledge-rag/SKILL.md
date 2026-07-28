@@ -9,7 +9,7 @@ description: >
 
 ## Tools
 
-1. Always start with `search_faq` (`query` = customer text; optional `query_zh` short Chinese keywords to improve hit rate on Chinese corpus).
+1. Always start with `retrieve_knowledge` (`query` = customer text; optional `query_zh` short Chinese keywords).
 2. Use `search_products` / `get_product_details` if identity is needed.
 3. Prices in retrieved text are reference only → real quotes use `get_quote` / skill `pricing`.
 4. No verified material after a clear ask → optional `escalate_to_human`.

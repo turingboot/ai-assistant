@@ -107,10 +107,8 @@ describe("系统提示接入", () => {
       "get_product_details",
       "get_quote",
       "load_skill",
-      "lookup_product_facts",
-      "lookup_quality_report",
-      "lookup_quality_report_link",
-      "search_faq",
+      "lookup_verified_fact",
+      "retrieve_knowledge",
       "search_products",
     ]);
     brain.dispose();

@@ -76,7 +76,7 @@ pi-ai 自带 `fauxProvider` / `fauxAssistantMessage` / `fauxToolCall`,可脚本�
 ### 替代方案
 
 **跨语言这一层交给模型**:它本来就要把中文资料转述成客户语言(FR6.3),
-让它顺手在 `search_faq` 里多给一个 `query_zh`(中文关键词归纳)。
+让它顺手在 `retrieve_knowledge` 里多给一个 `query_zh`(中文关键词归纳)。
 翻译能力用现成的,检索层只需在中文语料内做模糊匹配。
 
 **检索层算法**:字符单字 + 二元组,按语料 IDF 加权,余弦相似度。三次迭代:

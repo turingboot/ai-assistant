@@ -124,7 +124,7 @@ describe("searchFaqsScored — 检索层裸性能(不含模型归一化)", () =>
 
 describe("searchFaqsScored — 生产路径:模型归一化后(AC6)", () => {
   /**
-   * 生产环境里 search_faq 的调用方是模型:它读得懂口语与外语,
+   * 生产环境里 retrieve_knowledge 的调用方是模型:它读得懂口语与外语,
    * 会同时给出客户原话和一个规范化的中文查询词。这才是 AC6 的验收路径。
    */
   const withNormalization: Array<[string, string, string]> = [

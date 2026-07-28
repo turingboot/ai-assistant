@@ -90,7 +90,7 @@ SQLite 保存 `products`、`price_rules`、`faqs`、`conversations`、`messages`
 
 1. `search_products` 从产品知识库做混合召回，返回候选产品编码。
 2. `get_product_details` 合并结构化字段和该产品的知识片段。
-3. `search_faq` 从带有来源、语言、版本和生效状态的知识片段中召回答案。
+3. `retrieve_knowledge` 从带有来源、语言、版本和生效状态的知识片段中召回答案。
 4. `get_quote` 仍然只读取结构化价格规则；知识库永远不能产生或修改价格。
 5. 低置信度、资料冲突或过期内容直接使用兜底话术并转人工。
 

@@ -495,10 +495,16 @@ export function createAdminApp(options: AdminOptions): Hono {
         <label>连发合并窗口(毫秒)</label>
         <input name="debounceMs" value="${escapeHtml(s.debounceMs)}">
         <div class="hint">客户连着发几条时,在这个窗口内的消息会合并成一次回复,更像真人。</div>
-        <label>兜底话术(FAQ 未命中时使用)</label>
+        <label>兜底话术(无可用资料时的语义锚点;模型按客户语种转述)</label>
         <textarea name="fallbackScript">${escapeHtml(s.fallbackScript)}</textarea>
-        <label>Fallback reply (English customers)</label>
+        <label>Fallback reply (English / non-Chinese customers)</label>
         <textarea name="fallbackScriptEn">${escapeHtml(s.fallbackScriptEn)}</textarea>
+        <label>全局回复策略 (markdown, 可选)</label>
+        <textarea name="replyStrategy" rows="6" placeholder="Language-neutral reply strategy appended to the system prompt…">${escapeHtml(s.replyStrategy)}</textarea>
+        <div class="hint">例如语气、长度、是否列举目录。改完保存即进 system prompt,无需改代码。</div>
+        <label>全局多轮策略 (markdown, 可选)</label>
+        <textarea name="multiTurnStrategy" rows="6" placeholder="Language-neutral multi-turn strategy…">${escapeHtml(s.multiTurnStrategy)}</textarea>
+        <div class="hint">例如缺槽位如何追问、换话题以最新意图为准。场景细节仍由 skills 控制。</div>
         <button type="submit">保存</button>
       </form></div>`,
     );
@@ -522,7 +528,14 @@ export function createAdminApp(options: AdminOptions): Hono {
       return c.html(settingsPage(errors), 400);
     }
 
-    for (const key of [...numeric, "fallbackScript", "fallbackScriptEn", "shopName"] as SettingKey[]) {
+    const textKeys: SettingKey[] = [
+      "fallbackScript",
+      "fallbackScriptEn",
+      "shopName",
+      "replyStrategy",
+      "multiTurnStrategy",
+    ];
+    for (const key of [...numeric, ...textKeys]) {
       if (body[key] !== undefined) {
         setSetting(db, key, String(body[key]));
       }
