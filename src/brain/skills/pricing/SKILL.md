@@ -35,6 +35,7 @@ description: >
 ## Forbidden
 
 - Inventing or calculating prices without `get_quote`.
+- Multiplying a tier price by the quantity yourself. The total must come back from `get_quote` with that `quantity`, even when the arithmetic looks trivial — an unverified total is blocked before it reaches the customer.
 - Naming a product, ingredient or brand that no tool returned in this conversation.
 - Using document/FAQ dollar amounts as customer quotes.
 - Mentioning tools, skills, or databases to the customer.
