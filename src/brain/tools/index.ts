@@ -58,71 +58,14 @@ function productMatches(db: Db, query: string) {
 }
 
 function describeTier(minQty: number, maxQty: number | null): string {
-  return maxQty === null ? `${minQty} 件及以上` : `${minQty}–${maxQty} 件`;
+  return maxQty === null ? `${minQty}+ units` : `${minQty}–${maxQty} units`;
 }
 
 /**
- * Resolve an explicit price question without relying on a model deciding to
- * call a tool. It reads the database on every call, so published catalog
- * changes are immediately visible to the debug conversation.
+ * Pair each specification line with its observed value so the model never has
+ * to align spec rows against a loose list of numbers (and never mixes a range
+ * with a result). Returns the raw value untouched when the shape is unexpected.
  */
-export function resolveQuoteText(db: Db, query: string): string {
-  const prices = getPublishedPrices(db, query);
-  if (prices.length) {
-    const lines = prices.slice(0, 8).map((price) => [
-      `SKU:${price.sku}`,
-      `产品:${price.productName}`,
-      `规格:${price.specification}`,
-      `Price/USD:$${formatMinor(price.priceUsdMinor)}`,
-      `20+ Kit:${price.priceTier20Minor === null ? "-" : `$${formatMinor(price.priceTier20Minor)}`}`,
-      `50+ Kit:${price.priceTier50Minor === null ? "-" : `$${formatMinor(price.priceTier50Minor)}`}`,
-      `报告链接:${price.testReportUrl ?? "-"}`,
-    ].join("\n"));
-    return prices.length > 1 ? `找到多个可报价规格，请客户确认 SKU 或规格：\n${lines.join("\n\n")}` : lines[0]!;
-  }
-
-  const hits = productMatches(db, query);
-  if (hits.length === 1) {
-    const product = hits[0]!;
-    const rules = getPriceRules(db, product.id);
-    if (rules.length) return [
-      `产品:${product.name} (${product.code})`,
-      product.spec ? `规格:${product.spec}` : null,
-      ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}:${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `，起订量:${rule.moq}` : ""}`),
-    ].filter((line): line is string => line !== null).join("\n");
-  }
-  if (hits.length > 1) return `找到多个产品，请客户确认 SKU 或规格：\n${hits.slice(0, 8).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`;
-  return "未找到已发布价格，无法报价；请核对产品、规格或转人工。";
-}
-
-export function isPriceQuestion(text: string): boolean {
-  return /(多少钱|价格|报价|price|how\s+much|quote)/iu.test(text);
-}
-
-const QUALITY_QUERY_FIELDS: ReadonlyArray<{ field: string; pattern: RegExp }> = [
-  { field: "amino_acid_content", pattern: /amino\s*acid|氨基酸/iu },
-  { field: "purity_hplc", pattern: /purity|纯度/iu },
-  { field: "related_substances_hplc", pattern: /related\s*substances|杂质/iu },
-  { field: "water_content_kf", pattern: /water\s*content|moisture|水分/iu },
-  { field: "peptide_content", pattern: /peptide\s*content|肽含量/iu },
-  { field: "residual_solvent", pattern: /residual\s*solvent|残留溶剂/iu },
-  { field: "bacterial_endotoxins", pattern: /endotoxin|内毒素/iu },
-  { field: "ph", pattern: /\bph\b/iu },
-  { field: "sodium_ion", pattern: /sodium\s*ion|钠离子/iu },
-  { field: "acetate_ion", pattern: /acetate\s*ion|醋酸根/iu },
-  { field: "mass_spectrum", pattern: /mass\s*spectrum|质谱/iu },
-  { field: "assay", pattern: /\bassay\b|含量测定/iu },
-  { field: "processing_method", pattern: /processing\s*method|处理方法/iu },
-  { field: "acquisition_method", pattern: /acq(?:uisition)?\.?\s*method|采集方法/iu },
-  { field: "injection_volume", pattern: /inj(?:ection)?\.?\s*volume|进样量/iu },
-  { field: "instrument", pattern: /\binstrument\b|仪器/iu },
-  { field: "injection_date", pattern: /injection\s*date|进样时间|进样日期/iu },
-];
-
-function normalizedQuery(value: string): string {
-  return value.toLocaleLowerCase().replace(/\s+/gu, " ").trim();
-}
-
 function aminoAcidResultText(value: string): string {
   const lines = value.split("\n").map((line) => line.trim()).filter(Boolean);
   const specificationLines = lines.slice(1).filter((line) => line.includes(":"));
@@ -135,14 +78,19 @@ function aminoAcidResultText(value: string): string {
   const rows = specificationLines.map((line, index) => {
     const [name, specification = ""] = line.split(/:\s*/u, 2);
     if (hasConformanceOnlyRow && index === specificationLines.length - 1) {
-      return `- ${name}: 标准 ${specification}; 结果 ${conclusion ?? "未单独记录"}`;
+      return `- ${name}: spec ${specification}; result ${conclusion ?? "not recorded separately"}`;
     }
-    return `- ${name}: 标准 ${specification}; 实测 ${numbers[index] ?? "未记录"}`;
+    return `- ${name}: spec ${specification}; observed ${numbers[index] ?? "not recorded"}`;
   });
-  return [...rows, ...(conclusion ? [`- 总体结论: ${conclusion}`] : [])].join("\n");
+  return [...rows, ...(conclusion ? [`- overall conclusion: ${conclusion}`] : [])].join("\n");
 }
 
-function qualityResultText(value: string, language: "zh" | "en"): string {
+/**
+ * Label the parts of a stored quality value so specification, observed result
+ * and conclusion stay separated. Language-neutral on purpose: the tool emits
+ * evidence, the model decides how to say it in the customer's language.
+ */
+function qualityResultText(value: string): string {
   if (/^Amino acid content(?:\n|$)/iu.test(value)) return aminoAcidResultText(value);
   const fields = new Map(value.split("\n").map((line) => {
     const [label, ...rest] = line.split(/:\s*/u);
@@ -150,57 +98,37 @@ function qualityResultText(value: string, language: "zh" | "en"): string {
   }).filter(([label, fieldValue]) => Boolean(label && fieldValue)));
   if (!fields.has("Specification") && !fields.has("Result") && !fields.has("Conclusion")) return value;
   const lines = [
-    fields.get("Specification") ? `${language === "en" ? "Specification" : "标准"}：${fields.get("Specification")}` : undefined,
-    fields.get("Result") ? `${language === "en" ? "Observed result" : "实测结果"}：${fields.get("Result")}` : undefined,
-    fields.get("Conclusion") ? `${language === "en" ? "Conclusion" : "判定"}：${fields.get("Conclusion")}` : undefined,
+    fields.get("Specification") ? `Specification: ${fields.get("Specification")}` : undefined,
+    fields.get("Result") ? `Observed result: ${fields.get("Result")}` : undefined,
+    fields.get("Conclusion") ? `Conclusion: ${fields.get("Conclusion")}` : undefined,
   ].filter((line): line is string => Boolean(line));
   return lines.join("\n");
 }
 
 /**
- * Exact COA data is emitted from the verified fact store rather than being
- * paraphrased by the model, so ranges and observed values cannot be mixed.
+ * Map the model's field wording onto a stored field key: exact match first,
+ * then a unique abbreviation match (`Inj. volume` → `injection_volume`,
+ * `purity` → `purity_hplc`). Ambiguous wording resolves to nothing, so the
+ * caller reports missing evidence instead of answering with a neighbouring
+ * field. Matching is against the fields this product actually has — no
+ * hardcoded question vocabulary.
  */
-export function resolveQualityReportText(db: Db, query: string, language: "zh" | "en" = "zh"): string | undefined {
-  const queryField = QUALITY_QUERY_FIELDS.find(({ pattern }) => pattern.test(query))?.field;
-  if (!queryField) return undefined;
-  const all = listDocumentFacts(db, { factType: "quality_result" });
-  const normalized = normalizedQuery(query);
-  const matchingProducts = all.filter((fact) => {
-    const product = fact.productName ? normalizedQuery(fact.productName) : "";
-    const code = fact.productCode ? normalizedQuery(fact.productCode) : "";
-    return (product.length >= 3 && normalized.includes(product)) || (code.length >= 3 && normalized.includes(code));
+function resolveFactField(requested: string, available: readonly string[]): string | undefined {
+  const normalized = normalizedQualityField(requested);
+  if (!normalized) return undefined;
+  if (available.includes(normalized)) return normalized;
+  const requestedTokens = normalized.split("_").filter(Boolean);
+  const matches = [...new Set(available)].filter((field) => {
+    const tokens = field.split("_").filter(Boolean);
+    if (tokens.length < requestedTokens.length) return false;
+    return requestedTokens.every((token, index) => tokens[index]!.startsWith(token));
   });
-  if (!matchingProducts.length) return undefined;
-  const products = [...new Set(matchingProducts.map((fact) => fact.productName ?? fact.productCode).filter(Boolean))];
-  if (products.length !== 1) return undefined;
-  const productFacts = matchingProducts.filter((fact) => (fact.productName ?? fact.productCode) === products[0]);
-  const queryBatch = [...new Set(productFacts.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))]
-    .find((batch) => normalized.includes(normalizedQuery(batch)));
-  const candidates = productFacts.filter((fact) => fact.field === queryField && (!queryBatch || fact.batchNo === queryBatch));
-  if (!candidates.length) return undefined;
-  const batches = [...new Set(candidates.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))];
-  if (!queryBatch && batches.length > 1) {
-    return `该产品有多个批次的检测报告。请提供批号后，我才能确认 ${queryField} 的对应检测结果。`;
-  }
-  const fact = candidates[0]!;
-  const product = fact.productName ?? fact.productCode ?? "该产品";
-  const labels: Record<string, string> = {
-    amino_acid_content: "氨基酸含量",
-    sodium_ion: language === "en" ? "Sodium ion" : "钠离子",
-    acetate_ion: language === "en" ? "Acetate ion" : "醋酸根",
-    mass_spectrum: language === "en" ? "Mass spectrum" : "质谱",
-    processing_method: "Processing method",
-    acquisition_method: "Acq. method",
-    injection_volume: "Inj. volume",
-    injection_date: "Injection date",
-    instrument: "Instrument",
-  };
-  const label = labels[queryField] ?? queryField;
-  const result = qualityResultText(fact.value, language);
-  const hplcField = ["processing_method", "acquisition_method", "injection_volume", "injection_date", "instrument"].includes(queryField);
-  if (language === "en") return `${product}${fact.batchNo ? ` (batch: ${fact.batchNo})` : ""} ${label} ${hplcField ? "record" : "test result"}:\n${result}`;
-  return `${product}${fact.batchNo ? `（批号：${fact.batchNo}）` : ""}的${label}${hplcField ? "记录值" : "检测结果"}：\n${result}`;
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Quality results carry spec/result structure worth preserving; other facts are already atomic. */
+function factValueText(fact: { factType: string; value: string }): string {
+  return fact.factType === "quality_result" ? qualityResultText(fact.value) : fact.value;
 }
 
 export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
@@ -219,10 +147,10 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
 
   const searchProducts: BrainTool = {
     name: "search_products",
-    label: "搜索产品",
+    label: "Search products",
     description: "Search catalog by keyword; returns codes, names, specs. Does not return authoritative quotes.",
     parameters: Type.Object({
-      query: Type.String({ description: "产品关键词、名称、规格或编码" }),
+      query: Type.String({ description: "Product keyword, name, specification or code" }),
     }),
     execute: async (_id: string, params: { query: string }) => {
       const hits = searchProductsByKeyword(db, params.query);
@@ -234,28 +162,28 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           .map((price) => `- ${price.sku} ${price.productName}${price.specification ? ` (${price.specification})` : ""}`)
           .join("\n"));
       }
-      return text(`没有找到与「${params.query}」匹配的产品。`);
+      return text(`No product matches "${params.query}".`);
     },
   };
 
   const getProductDetails: BrainTool = {
     name: "get_product_details",
-    label: "产品详情",
+    label: "Product details",
     description: "Return catalog details for one product code: name, description, spec, image URL.",
     parameters: Type.Object({
-      product_code: Type.String({ description: "产品编码" }),
+      product_code: Type.String({ description: "Product code" }),
     }),
     execute: async (_id: string, params: { product_code: string }) => {
       const product = getProductByCode(db, params.product_code);
       if (!product) {
-        return text(`未找到编码为 ${params.product_code} 的产品。`);
+        return text(`No product found with code ${params.product_code}.`);
       }
       const lines = [
-        `编码:${product.code}`,
-        `名称:${product.name}`,
-        product.description ? `描述:${product.description}` : null,
-        product.spec ? `规格:${product.spec}` : null,
-        product.imageUrl ? `图片:${product.imageUrl}` : null,
+        `Code: ${product.code}`,
+        `Name: ${product.name}`,
+        product.description ? `Description: ${product.description}` : null,
+        product.spec ? `Specification: ${product.spec}` : null,
+        product.imageUrl ? `Image: ${product.imageUrl}` : null,
       ].filter((l): l is string => l !== null);
 
       return text(lines.join("\n"));
@@ -264,7 +192,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
 
   const lookupVerifiedFact: BrainTool = {
     name: "lookup_verified_fact",
-    label: "查询已确认事实",
+    label: "Look up verified fact",
     description:
       "Return verified facts only. kind=product (confirmed product fields), quality_report (COA/batch fields; optional batch_no/field), report_link (external report URLs only, not numeric quality evidence).",
     parameters: Type.Object({
@@ -273,9 +201,9 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         Type.Literal("quality_report"),
         Type.Literal("report_link"),
       ]),
-      product: Type.String({ description: "产品编码或完整产品名称" }),
-      batch_no: Type.Optional(Type.String({ description: "批号；quality_report 有批号时必须传入" })),
-      field: Type.Optional(Type.String({ description: "可选字段，如 specification、purity_hplc、cas_number" })),
+      product: Type.String({ description: "Product code or full product name" }),
+      batch_no: Type.Optional(Type.String({ description: "Batch number; required for quality_report when the product has batches" })),
+      field: Type.Optional(Type.String({ description: "Optional field name as printed on the report, e.g. specification, purity_hplc, cas_number" })),
     }),
     execute: async (
       _id: string,
@@ -290,33 +218,36 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         const facts = listDocumentFacts(db, { product: params.product, factType: "product" })
           .filter((fact) => !params.field || fact.field === params.field);
         if (!facts.length) {
-          return text("[内部精确资料结果：未找到已确认的对应产品资料；请勿据此编造事实，应使用 retrieve_knowledge 补充检索或向客户追问产品编码/规格。]");
+          return text("[INTERNAL verified-fact result: no confirmed record for this product. Do not invent facts from this; either call retrieve_knowledge for supporting material or ask the customer for the product code/specification.]");
         }
-        return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
+        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}: ${fact.value}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
       }
 
       if (params.kind === "quality_report") {
-        const reportFacts = listDocumentFacts(db, {
-          product: params.product,
-          ...(params.batch_no ? { batchNo: params.batch_no } : {}),
-          factType: "quality_report",
-        });
-        const batches = [...new Set(reportFacts.map((fact) => fact.batchNo).filter((batch): batch is string => Boolean(batch)))];
+        const scope = { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}) };
+        const reportFacts = listDocumentFacts(db, { ...scope, factType: "quality_report" });
+        const qualityResults = listDocumentFacts(db, { ...scope, factType: "quality_result" });
+        const batches = [...new Set([...reportFacts, ...qualityResults]
+          .map((fact) => fact.batchNo)
+          .filter((batch): batch is string => Boolean(batch)))];
         if (!params.batch_no && batches.length > 1) {
-          return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：该产品存在多个批次报告。必须请客户提供批号，不得混用不同批次的检测数据。]`);
+          return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: this product has reports for several batches. Ask the customer for the batch number; never mix data across batches.]`);
         }
-        const requestedField = params.field ? normalizedQualityField(params.field) : undefined;
-        const resultFacts = requestedField
-          ? listDocumentFacts(db, { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}), factType: "quality_result" })
-            .filter((fact) => fact.field === requestedField)
-          : [];
+        let requestedField: string | undefined;
+        if (params.field) {
+          requestedField = resolveFactField(params.field, [...qualityResults, ...reportFacts].map((fact) => fact.field));
+          if (!requestedField) {
+            return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: this product/batch has no confirmed field named "${params.field}". Do not substitute a nearby field; ask the customer which test item they mean, and escalate if needed.]`);
+          }
+        }
+        const resultFacts = requestedField ? qualityResults.filter((fact) => fact.field === requestedField) : [];
         const facts = resultFacts.length > 0
           ? resultFacts
           : reportFacts.filter((fact) => !requestedField || fact.field === requestedField);
         if (!facts.length) {
-          return text(`${NO_VERIFIED_EVIDENCE}\n[内部精确检测结果：未找到已确认的对应产品/批次报告字段。不得用相近产品资料代替；请向客户确认产品或批号，必要时转人工。]`);
+          return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no confirmed field found for this product/batch. Do not substitute another product\u2019s data; confirm the product or batch with the customer, and escalate if needed.]`);
         }
-        return text(facts.map((fact) => `产品:${fact.productName ?? fact.productCode ?? params.product}\n批号:${fact.batchNo ?? "未记录"}\n${fact.field}:${fact.value}\n证据:${fact.evidence}\n来源文档:${fact.documentId}`).join("\n\n"));
+        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.batchNo ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
       }
 
       // report_link
@@ -339,21 +270,21 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         return text(catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"));
       }
       if (!links.length) {
-        return text("[内部检测报告链接结果：未找到该产品已确认的报告链接。不得用相似产品链接替代，也不得声称产品没有问题或检测合格。]");
+        return text("[INTERNAL report-link result: no confirmed report link for this product. Do not offer a similar product\u2019s link, and do not claim the product passed testing.]");
       }
-      return text(links.map((link) => `产品:${link.productName ?? link.productCode ?? params.product}\n规格:${link.specification ?? "未记录"}\n检测报告链接:${link.url}\n说明: 此链接仅表示已确认的外部报告入口，不包含可直接转述的检测数值。`).join("\n\n"));
+      return text(links.map((link) => `Product: ${link.productName ?? link.productCode ?? params.product}\nSpecification: ${link.specification ?? "not recorded"}\nReport link: ${link.url}\nNote: the link is only a confirmed external report entry point; it contains no test values you may quote.`).join("\n\n"));
     },
   };
 
   const retrieveKnowledgeTool: BrainTool = {
     name: "retrieve_knowledge",
-    label: "检索知识库",
+    label: "Retrieve knowledge",
     description:
       "Search FAQ and knowledge documents (hybrid lexical/semantic when embeddings are configured). Optional query_zh improves recall on Chinese corpus. Returns internal evidence only.",
     parameters: Type.Object({
-      query: Type.String({ description: "客户的原话" }),
+      query: Type.String({ description: "The customer's own wording" }),
       query_zh: Type.Optional(
-        Type.String({ description: "客户问题的中文关键词归纳,如「发货时间」「定制 logo」" }),
+        Type.String({ description: "Chinese keywords summarising the question, e.g. 发货时间 / 定制 logo (the corpus is Chinese; this only improves recall)" }),
       ),
     }),
     execute: async (_id: string, params: { query: string; query_zh?: string }) => {
@@ -383,12 +314,12 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
             waId,
             reason: `扫描型 HPLC 报告需要 OCR 或人工核对: ${unreadableHplc.title}`,
           });
-          return text(`[内部提示：已找到《${unreadableHplc.title}》，但它是扫描型 HPLC 报告，当前没有提取到可读的检测文本。不要编造检测项目、数值或质量结论；请自然说明这份报告暂时无法读取检测项目，已转人工核对原件。]`);
+          return text(`[INTERNAL note: "${unreadableHplc.title}" was found, but it is a scanned HPLC report with no readable test text extracted. Do not invent test items, values or quality conclusions; say naturally that this report cannot be read yet and a colleague is checking the original.]`);
         }
         if (documents.status === "ok") documents = { status: "empty", hits: [] };
       }
       if (hits.length > 0) {
-        return text(hits.map((f) => `问:${f.question}\n答:${f.answer}`).join("\n\n"));
+        return text(hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n"));
       }
       if (documents.status === "empty" || documents.status === "low_confidence") {
         if (documents.status === "low_confidence") {
@@ -399,7 +330,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           });
         }
         return text(
-          "[内部检索结果：没有可核验的业务资料。不得向客户提及 FAQ、知识库、检索或命中；不要编造业务事实。若无法自然回答，使用兜底话术并考虑转人工。]",
+          "[INTERNAL retrieval result: no verifiable material. Never mention FAQ, knowledge base, retrieval or hits to the customer, and do not invent business facts. Following the global reply strategy, say in your own words that you need to confirm with a colleague; escalate if needed.]",
         );
       }
       if (documents.status === "conflict") {
@@ -408,16 +339,16 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           reason: `资料存在待确认差异: ${params.query}`,
           snapshot: JSON.stringify(documents),
         });
-        return text("[内部检索结果：资料存在待确认差异。不得选择其中任一答案；请告知客户将由同事确认，并调用 escalate_to_human。]");
+        return text("[INTERNAL retrieval result: sources disagree and need confirmation. Do not pick either answer; tell the customer a colleague will confirm, and call escalate_to_human.]");
       }
       // Standard FAQs outrank supporting documents. Pricing in a document is
       // reference material only: get_quote remains the sole price source.
       // Warn the model that prices in documents are reference-only.
       const priceWarning = documents.hits.some((d) => /\$\s*\d+(?:\.\d+)?/u.test(d.content))
-        ? "\n[注意:以上资料中的价格仅作参考，实际报价必须使用 get_quote 工具，不得直接引用文档中的价格。]"
+        ? "\n[WARNING: prices in the material above are reference only. Real quotes must come from get_quote; never quote a price straight from a document.]"
         : "";
       const blocks = [
-        ...documents.hits.map((d) => `资料来源:${d.title} [文档${d.documentId}]\n${d.content}`),
+        ...documents.hits.map((d) => `Source: ${d.title} [document ${d.documentId}]\n${d.content}`),
       ];
       return text(blocks.join("\n\n") + priceWarning);
     },
@@ -425,26 +356,26 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
 
   const escalateToHuman: BrainTool = {
     name: "escalate_to_human",
-    label: "转人工",
+    label: "Escalate to human",
     description: "Create a human-follow-up ticket for this conversation. Server injects customer identity.",
     parameters: Type.Object({
-      reason: Type.String({ description: "转人工的原因,简明描述客户诉求" }),
+      reason: Type.String({ description: "Why a human is needed; briefly state what the customer wants" }),
     }),
     // 注意:即使模型在参数里塞了 wa_id 之类的字段也会被忽略——身份只来自闭包
     execute: async (_id: string, params: { reason: string }) => {
       createEscalation(db, { waId, reason: params.reason });
-      return text("已记录转人工工单,人工同事会跟进。请告知客户稍后会有同事联系,不要承诺具体时间。");
+      return text("A human follow-up ticket has been recorded. Tell the customer a colleague will contact them shortly; do not promise a specific time.");
     },
   };
 
   const getQuote: BrainTool = {
     name: "get_quote",
-    label: "查询已发布价格",
+    label: "Get published quote",
     description: "Sole source of customer-facing prices. Query by SKU, product name, or spec; optional quantity for tier totals.",
     parameters: Type.Object({
-      query: Type.Optional(Type.String({ description: "客户提供的 SKU、产品名称或规格" })),
-      product_code: Type.Optional(Type.String({ description: "兼容旧链路的产品编码；新调用优先使用 query" })),
-      quantity: Type.Optional(Type.Number({ description: "兼容旧链路的询价数量" })),
+      query: Type.Optional(Type.String({ description: "SKU, product name or specification given by the customer" })),
+      product_code: Type.Optional(Type.String({ description: "Legacy product code; prefer query for new calls" })),
+      quantity: Type.Optional(Type.Number({ description: "Legacy quantity for tier totals" })),
     }),
     execute: async (_id: string, params: { query?: string; product_code?: string; quantity?: number }) => {
       const query = params.query ?? params.product_code ?? "";
@@ -463,20 +394,20 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         switch (result.status) {
           case "ok":
             return text([
-              `产品编码:${productCode}`,
-              `数量:${result.qty}`,
-              `单价:${formatMinor(result.unitPriceMinor)} ${result.currency}`,
-              `总价:${formatMinor(result.totalMinor)} ${result.currency}`,
-              result.moq !== null && result.moq > result.tier.minQty ? `起订量:${result.moq}` : null,
+              `Product code: ${productCode}`,
+              `Quantity: ${result.qty}`,
+              `Unit price: ${formatMinor(result.unitPriceMinor)} ${result.currency}`,
+              `Total: ${formatMinor(result.totalMinor)} ${result.currency}`,
+              result.moq !== null && result.moq > result.tier.minQty ? `MOQ: ${result.moq}` : null,
             ].filter((line): line is string => line !== null).join("\n"));
           case "product_not_found":
-            return text(`未找到编码为 ${result.code} 的产品，无法报价。`);
+            return text(`No product found with code ${result.code}; cannot quote.`);
           case "below_moq":
-            return text(`该产品起订量为 ${result.moq}，当前数量低于起订量，无法报价。`);
+            return text(`MOQ for this product is ${result.moq}; the requested quantity is below it, so no quote can be given.`);
           case "no_rule":
-            return text(`价格规则未覆盖 ${result.qty} 这个数量，无法报价。`);
+            return text(`No price rule covers a quantity of ${result.qty}; cannot quote.`);
           case "invalid_qty":
-            return text("数量不合法，无法报价；请向客户确认具体件数。");
+            return text("Invalid quantity; cannot quote. Ask the customer for the exact number of units.");
         }
       }
       if (!prices.length) {
@@ -486,25 +417,25 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           const rules = getPriceRules(db, product.id);
           if (rules.length > 0) {
             return text([
-              `产品:${product.name} (${product.code})`,
-              product.spec ? `规格:${product.spec}` : null,
-              ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}:${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `，起订量:${rule.moq}` : ""}`),
+              `Product: ${product.name} (${product.code})`,
+              product.spec ? `Specification: ${product.spec}` : null,
+              ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}: ${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `, MOQ: ${rule.moq}` : ""}`),
             ].filter((line): line is string => line !== null).join("\n"));
           }
         }
-        if (hits.length > 1) return text(`找到多个产品，请客户确认 SKU 或规格：\n${hits.slice(0, 8).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
-        return text("未找到已发布价格，无法报价；请核对产品、规格或转人工。");
+        if (hits.length > 1) return text(`Several products match; ask the customer to confirm the SKU or specification:\n${hits.slice(0, 8).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
+        return text("No published price found; cannot quote. Re-check the product and specification, or escalate.");
       }
       const lines = prices.slice(0, 8).map((price) => [
         `SKU:${price.sku}`,
-        `产品:${price.productName}`,
-        `规格:${price.specification}`,
+        `Product: ${price.productName}`,
+        `Specification: ${price.specification}`,
         `Price/USD:$${formatMinor(price.priceUsdMinor)}`,
         `20+ Kit:${price.priceTier20Minor === null ? "-" : `$${formatMinor(price.priceTier20Minor)}`}`,
         `50+ Kit:${price.priceTier50Minor === null ? "-" : `$${formatMinor(price.priceTier50Minor)}`}`,
-        `报告链接:${price.testReportUrl ?? "-"}`,
+        `Report link: ${price.testReportUrl ?? "-"}`,
       ].join("\n"));
-      return text(prices.length > 1 ? `找到多个可报价规格，请客户确认 SKU 或规格：\n${lines.join("\n\n")}` : lines[0]!);
+      return text(prices.length > 1 ? `Several quotable specifications match; ask the customer to confirm the SKU or specification:\n${lines.join("\n\n")}` : lines[0]!);
     },
   };
 

@@ -1,77 +1,48 @@
 /**
- * Customer skills loader: scans each subdirectory under skills for SKILL.md.
- * Used by system catalog and load_skill; no arbitrary filesystem read.
+ * Customer skills: discovery/parsing comes from pi (`loadSkillsFromDir` +
+ * `stripFrontmatter`), so we do not maintain our own YAML/directory logic.
+ *
+ * What stays local is only what pi cannot do for this channel: pi delivers a
+ * skill by listing its file path and letting the model `read` it, and the
+ * customer session has no `read` (`noTools: "all"`). So the catalog points at
+ * the `load_skill` tool instead, and `load_skill` returns the body itself —
+ * the model never sees a filesystem path and can only reach skills discovered
+ * under this directory.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { loadSkillsFromDir, stripFrontmatter } from "@earendil-works/pi-coding-agent";
 
 export interface CustomerSkillMeta {
   name: string;
   description: string;
-  /** Body without YAML frontmatter */
+  /** Playbook text without frontmatter */
   body: string;
   filePath: string;
 }
 
 const SKILLS_DIR = fileURLToPath(new URL(".", import.meta.url));
 
-function parseFrontmatter(raw: string): { name?: string; description?: string; body: string } {
-  if (!raw.startsWith("---")) return { body: raw.trim() };
-  const end = raw.indexOf("\n---", 3);
-  if (end === -1) return { body: raw.trim() };
-  const fm = raw.slice(3, end).trim();
-  const body = raw.slice(end + 4).replace(/^\s+/, "").trim();
-  const result: { name?: string; description?: string; body: string } = { body };
-  // Simple YAML: name: x / description: > multiline or single line
-  const nameMatch = fm.match(/^name:\s*(.+)$/m);
-  if (nameMatch) result.name = nameMatch[1]!.trim().replace(/^["']|["']$/g, "");
-  const descBlock = fm.match(/^description:\s*>\s*\n([\s\S]*?)(?=^\w|\s*$)/m);
-  if (descBlock) {
-    result.description = descBlock[1]!.split("\n").map((line) => line.replace(/^\s+/, "").trim()).filter(Boolean).join(" ");
-  } else {
-    const descLine = fm.match(/^description:\s*(.+)$/m);
-    if (descLine) result.description = descLine[1]!.trim().replace(/^["']|["']$/g, "");
-  }
-  return result;
-}
-
 let cached: CustomerSkillMeta[] | undefined;
 
 /** Load all registered customer skills (cached for process lifetime). */
 export function listCustomerSkills(): CustomerSkillMeta[] {
   if (cached) return cached;
-  const skills: CustomerSkillMeta[] = [];
-  let entries: string[];
-  try {
-    entries = readdirSync(SKILLS_DIR);
-  } catch {
-    cached = [];
-    return cached;
-  }
-  for (const entry of entries) {
-    if (entry.startsWith("_") || entry === "loader.ts" || entry.endsWith(".ts") || entry.endsWith(".js")) continue;
-    const dir = join(SKILLS_DIR, entry);
-    try {
-      if (!statSync(dir).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    const filePath = join(dir, "SKILL.md");
-    try {
-      const raw = readFileSync(filePath, "utf8");
-      const parsed = parseFrontmatter(raw);
-      const name = parsed.name ?? entry;
-      const description = parsed.description ?? "";
-      if (!/^[a-z0-9-]+$/.test(name)) continue;
-      skills.push({ name, description, body: parsed.body, filePath });
-    } catch {
-      // skip unreadable skill dirs
-    }
-  }
-  skills.sort((a, b) => a.name.localeCompare(b.name));
-  cached = skills;
-  return skills;
+  const { skills } = loadSkillsFromDir({ dir: SKILLS_DIR, source: "customer-runtime" });
+  cached = skills
+    .flatMap((skill) => {
+      let body: string;
+      try {
+        body = stripFrontmatter(readFileSync(skill.filePath, "utf8")).trim();
+      } catch {
+        return [];
+      }
+      // 折叠式 YAML 描述末尾会带换行,catalog 是逐行列表,这里压平
+      const description = skill.description.replace(/\s+/gu, " ").trim();
+      return [{ name: skill.name, description, body, filePath: skill.filePath }];
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return cached;
 }
 
 /** Test helper: clear skill cache after filesystem changes. */

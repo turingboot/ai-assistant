@@ -16,11 +16,9 @@ import {
   SettingsManager,
   type AgentSession,
   type ToolDefinition,
-  loadSkillsFromDir,
 } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { fileURLToPath } from "node:url";
 
 export type BrainTool = ToolDefinition;
 
@@ -47,10 +45,6 @@ export async function createBrainSession(
   options: CreateBrainSessionOptions,
 ): Promise<BrainSession> {
   const { waId, model, modelRuntime, systemPrompt, tools, thinkingLevel = "off" } = options;
-  const runtimeSkills = loadSkillsFromDir({
-    dir: fileURLToPath(new URL("./skills", import.meta.url)),
-    source: "customer-runtime",
-  });
 
   const settingsManager = SettingsManager.inMemory({
     // 压缩由我们自己在 T7 按历史轮数控制,避免两套机制打架
@@ -58,14 +52,15 @@ export async function createBrainSession(
     retry: { enabled: true, maxRetries: 2 },
   });
 
-  // 关闭本机资源发现;skills 仅用 src/brain/skills（与 load_skill 同源）。
-  // 正文不依赖 pi 的 read：system 已含 catalog，完整剧本走 load_skill tool。
+  // 关闭本机资源发现(本机 AGENTS.md / ~/.pi skills 都不混入)。
+  // pi 只在 read 工具可用时才把 skills 段拼进 system,而这里没有 read;
+  // 客服剧本一律走自己的 catalog(prompt.ts)+ load_skill tool,所以这里给空表。
   const resourceLoader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: getAgentDir(),
     settingsManager,
     systemPromptOverride: () => systemPrompt,
-    skillsOverride: (current) => ({ skills: runtimeSkills.skills, diagnostics: [...current.diagnostics, ...runtimeSkills.diagnostics] }),
+    skillsOverride: (current) => ({ skills: [], diagnostics: current.diagnostics }),
     promptsOverride: (current) => ({ prompts: [], diagnostics: current.diagnostics }),
     agentsFilesOverride: () => ({ agentsFiles: [] }),
   });

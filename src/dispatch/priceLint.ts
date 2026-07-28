@@ -43,11 +43,16 @@ export function lintOutboundPrices(text: string, allowedAmounts: readonly string
   return suspicious.length > 0 ? { ok: false, suspicious } : { ok: true };
 }
 
-/** 从 get_quote 的工具输出里抽出它给过的金额,供上面比对 */
+/**
+ * Pull authorized amounts from get_quote tool text.
+ * Labels may be Chinese (单价/总价) or English (Unit price/Total); values may include a currency suffix.
+ */
 export function extractQuotedAmounts(toolOutputs: readonly string[]): string[] {
   const amounts: string[] = [];
+  const pattern =
+    /(?:单价|总价|Unit\s*price|Total)[:：]\s*(\d[\d,]*(?:\.\d{1,2})?)/gi;
   for (const output of toolOutputs) {
-    for (const match of output.matchAll(/(?:单价|总价)[::]\s*(\d[\d,]*(?:\.\d{1,2})?)/g)) {
+    for (const match of output.matchAll(pattern)) {
       const raw = match[1];
       if (raw !== undefined) amounts.push(raw);
     }
