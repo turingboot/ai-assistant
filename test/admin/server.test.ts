@@ -337,20 +337,16 @@ describe("转人工列表(FR1.4)", () => {
 });
 
 describe("设置(FR3.3 可配置)", () => {
-  it("修改回复延迟区间、兜底话术与全局策略,热生效", async () => {
+  it("修改回复延迟区间与全局策略,热生效", async () => {
     await form(app(), "/admin/settings", {
       delayMinMs: "1000",
       delayMaxMs: "4000",
-      fallbackScript: "我确认一下再回复您。",
-      fallbackScriptEn: "I will confirm this and reply.",
       replyStrategy: "Prefer one short WhatsApp question per turn.",
       multiTurnStrategy: "Do not re-ask confirmed SKU or quantity.",
     });
 
     expect(getSetting(db, "delayMinMs")).toBe("1000");
     expect(getSetting(db, "delayMaxMs")).toBe("4000");
-    expect(getSetting(db, "fallbackScript")).toBe("我确认一下再回复您。");
-    expect(getSetting(db, "fallbackScriptEn")).toBe("I will confirm this and reply.");
     expect(getSetting(db, "replyStrategy")).toBe("Prefer one short WhatsApp question per turn.");
     expect(getSetting(db, "multiTurnStrategy")).toBe("Do not re-ask confirmed SKU or quantity.");
   });

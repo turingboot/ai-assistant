@@ -418,7 +418,7 @@ describe("整链路:转人工", () => {
     expect(rows[0]).toMatchObject({ waId: "8613800006666" });
   });
 
-  it("模型请求失败时不向客户泄露错误,转人工并发送配置的兜底话术", async () => {
+  it("模型请求失败时不发任何话术,只转人工(不写死兜底句,也不泄露错误)", async () => {
     const h = makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([faux.error("invalid x-api-key")]);
@@ -428,8 +428,7 @@ describe("整链路:转人工", () => {
     await h.post(inbound("8613800009999", "请问运费怎么算"));
     await h.runtime.dispatcher.drain();
 
-    expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.text).not.toContain("x-api-key");
+    expect(h.sent).toHaveLength(0);
     const rows = listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.reason).toContain("模型请求失败");

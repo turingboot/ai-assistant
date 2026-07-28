@@ -92,6 +92,6 @@ SQLite 保存 `products`、`price_rules`、`faqs`、`conversations`、`messages`
 2. `get_product_details` 合并结构化字段和该产品的知识片段。
 3. `retrieve_knowledge` 从带有来源、语言、版本和生效状态的知识片段中召回答案。
 4. `get_quote` 仍然只读取结构化价格规则；知识库永远不能产生或修改价格。
-5. 低置信度、资料冲突或过期内容直接使用兜底话术并转人工。
+5. 低置信度、资料冲突或过期内容:工具只返回「无可核验资料」这一事实并转人工,具体怎么跟客户说由模型按全局回复策略决定(不存在固定兜底话术)。
 
 建议新增 `knowledge_documents` / `knowledge_chunks` 概念，至少保留 `source`、`product_id`、`language`、`version`、`updated_at` 和索引状态。单机阶段可以先保留 SQLite 作为事实库，并用 FTS/现有 TF-IDF 做词法召回；随后通过 `KnowledgeRetriever` 接口接入向量索引和混合重排，不让 Agent 工具绑定具体检索供应商。导入、更新和删除必须同步处理文档版本与索引，检索测试应覆盖同义词、跨语言、产品过滤、低置信度和价格不可越权。

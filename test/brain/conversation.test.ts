@@ -10,7 +10,7 @@ import { upsertProduct } from "../../src/domain/products.js";
 import { listEscalations } from "../../src/domain/escalations.js";
 import { createBrainSession } from "../../src/brain/agent.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
-import { buildSystemPrompt, DEFAULT_FALLBACK_SCRIPT } from "../../src/brain/prompt.js";
+import { buildSystemPrompt } from "../../src/brain/prompt.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 
 let db: Db;
@@ -32,7 +32,6 @@ beforeEach(() => {
 
 const systemPrompt = buildSystemPrompt({
   shopName: "测试商城",
-  fallbackScript: DEFAULT_FALLBACK_SCRIPT,
 });
 
 async function brainFor(waId: string, faux: ReturnType<typeof createFauxBrainModel>) {
@@ -79,7 +78,7 @@ describe("询价整链路", () => {
     const brain = await brainFor("8613800003333", faux);
     await brain.session.prompt("空隙商品 500 个什么价");
 
-    expect(JSON.stringify(brain.session.agent.state.messages)).toContain("无法报价");
+    expect(JSON.stringify(brain.session.agent.state.messages)).toContain("cannot quote");
     brain.dispose();
   });
 });

@@ -1,6 +1,6 @@
 # Skills / 提示词驱动方案（Skill-first）
 
-> 状态：**已全量落地（Phase 0–3）** — 分支 `feat/skills-tools-routing`。  
+> 状态：**已全量落地（Phase 0–3），2026-07-29 完成残留清理** — 分支 `feat/skills-tools-routing`。  
 > 关联：`docs/ARCHITECTURE.md`、`src/brain/*`、`src/runtime.ts`、`src/admin/server.ts`。  
 
 ## 目标
@@ -39,6 +39,10 @@
 | `withConversationContext` 往 user 消息塞内部上下文 | 可保留「事实上下文注入」，但**话术指令**应进 prompt/skill，而不是每种场景一段中文硬编码 |
 
 **原则：业务捷径若暂时保留，只能是可选加速，不能当架构中心；默认主路径应是 pi agent + 提示词/skills + tools。**
+
+> 2026-07-29 收尾：上表所列模式在 `src/` 已全部删除（含只剩测试引用的死代码：
+> `withPriceFollowUpContext` / `resolveQuoteText` / `isPriceQuestion` /
+> `resolveQualityReportText` 的问法词表 `QUALITY_QUERY_FIELDS`）。
 
 ---
 
@@ -177,12 +181,22 @@ description：**语种中立**触发语义（in any language），禁止写成�
 - `get_quote` 等工具实现与 DB  
 - `wa_id` 闭包、会话按客户隔离  
 - 价格数字不对客从非 quote 路径产生  
+- **COA 数值的结构化渲染在工具内完成**（`lookup_verified_fact`）：标准 / 实测 / 判定分行输出，
+  氨基酸多行报告按规格逐项配对，模型不需要自己对齐「一列范围 + 一列数字」。
+  这是取证正确性，不是回复策略——输出语种中立，怎么说仍由模型决定。
+- **字段名解析靠库内已有字段**：`Inj. volume` → `injection_volume` 用唯一缩写匹配，
+  匹配不上就返回「无已确认字段」，**不**维护「问法 → 字段」的中英词表。
 
-### 5.2 应从主路径移除或降级（策略）
+### 5.2 已从主路径移除（策略）
 
 - 正则意图分流后的**固定句回复**  
 - 三语 `localizedText` 作为默认客服回复源  
 - 「问候直接 return 中英西固定句」作为唯一寒暄实现  
+- **兜底话术本身**：原先有 `fallbackScript`(zh) + `fallbackScriptEn` 两份配置，外加一套
+  zh/en/es 正则判语种。现在**一句都不留**——「没有可核验资料时怎么说」是 system 里的一条
+  策略描述（*说明需要跟同事确认、不要编造*），措辞和语种由模型自己决定。  
+  模型整轮没有产出只可能是故障，故障不该由一句写死的客服话术盖过去：**本轮不发 + 转人工**，
+  与价格 lint 拦截的处理保持一致。后台不再有兜底话术输入框。
 
 ### 5.3 允许的「非策略」注入
 
@@ -247,13 +261,20 @@ if (isPriceQuestion) return bulkPriceGuidance(zh|en|es)
 2. [x] 保留结构护栏：出站价格 lint、空回复转人工+配置兜底  
 3. [x] Admin 可编辑全局策略 markdown（`replyStrategy` / `multiTurnStrategy` 设置项）  
 4. [x] 清理 `runtime.ts` 死代码（路由捷径/固定话术）  
+5. [x] 2026-07-29：删除只剩测试引用的残留（`withPriceFollowUpContext` 及其正则、
+   `resolveCustomerLanguage` 三语判定）  
+6. [x] 2026-07-29：删除全部固定兜底话术（`fallbackScript` / `fallbackScriptEn` 设置、
+   后台输入框、`DEFAULT_FALLBACK_SCRIPT`），改为 system 里的一条策略描述  
 
 ### Phase 3 — Tools 命名收敛
 
 1. [x] `search_faq` → `retrieve_knowledge`  
 2. [x] `lookup_product_facts` / `lookup_quality_report` / `lookup_quality_report_link` → `lookup_verified_fact(kind=…)`  
 3. [x] Skills 与测试同步新工具名  
-4. [x] 保留：`load_skill`、`get_quote`、`search_products`、`get_product_details`、`escalate_to_human`
+4. [x] 保留：`load_skill`、`get_quote`、`search_products`、`get_product_details`、`escalate_to_human`  
+5. [x] 2026-07-29：删除 `resolveQuoteText` / `isPriceQuestion` / `resolveQualityReportText`
+   三个只被测试引用的旧导出；其中值得留的 COA 结构化渲染搬进 `lookup_verified_fact`，
+   问法词表 `QUALITY_QUERY_FIELDS` 换成库内字段名解析
 
 ### 明确不做
 
@@ -273,6 +294,10 @@ if (isPriceQuestion) return bulkPriceGuidance(zh|en|es)
 | 多轮丢槽位 | skill 写清「结合历史」；可选事实缓存（SKU/qty）非话术 |
 | 改 prompt 导致行为漂 | skill/prompt 进 git；关键路径 e2e/抽检 |
 | 延迟多一次 load_skill | catalog 足够时模型可直接调 tool；skill 写「可跳过重复 load」 |
+| 模型完全不产出 | 本轮不发消息 + 转人工工单（宁可沉默让人接手，也不发一句写死的客服话术） |
+
+**已知盲区**：`test/e2e/adversarial.test.ts`（报价一致性、不编造价格、议价不改价、语言跟随）
+用 `skipIf(!HAS_KEY)`，没有模型 key 的环境会整体跳过——上表第 1、3 行的缓解目前只在有 key 时验证。
 
 ---
 
