@@ -45,14 +45,24 @@ export function lintOutboundPrices(text: string, allowedAmounts: readonly string
 
 /**
  * Pull authorized amounts from get_quote tool text.
- * Labels may be Chinese (单价/总价) or English (Unit price/Total); values may include a currency suffix.
+ *
+ * 用的是和出站扫描同一个「什么算价格」的定义(PRICE_PATTERN),两边不会漂:
+ * 凡是 get_quote 输出里带币种标记的数字都放行——它们本来就出自规则引擎。
+ * 这样单次报价(`Unit price: 88.00 USD`)、档位表(`20–49 units: 88.00 USD`)、
+ * 已发布价目(`Price/USD:$88.00`)三种格式都覆盖得到;
+ * 而 `Quantity: 20`、`20–49 units`、`5mg*10vials` 里的数字没有币种,不会被误放行。
+ *
+ * 额外保留标签式匹配(单价/总价/Unit price/Total),兜住将来出现的无币种格式。
  */
 export function extractQuotedAmounts(toolOutputs: readonly string[]): string[] {
   const amounts: string[] = [];
-  const pattern =
-    /(?:单价|总价|Unit\s*price|Total)[:：]\s*(\d[\d,]*(?:\.\d{1,2})?)/gi;
+  const labelled = /(?:单价|总价|Unit\s*price|Total)[:：]\s*(\d[\d,]*(?:\.\d{1,2})?)/gi;
   for (const output of toolOutputs) {
-    for (const match of output.matchAll(pattern)) {
+    for (const match of output.matchAll(PRICE_PATTERN)) {
+      const raw = match[1] ?? match[2];
+      if (raw !== undefined) amounts.push(raw);
+    }
+    for (const match of output.matchAll(labelled)) {
       const raw = match[1];
       if (raw !== undefined) amounts.push(raw);
     }
