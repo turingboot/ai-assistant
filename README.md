@@ -1,12 +1,24 @@
 # AI Assistant — WhatsApp 智能电商助手
 
-WhatsApp 电商客服/导购 agent。通道层 vendor 复用 hermes 的 WhatsApp Cloud API 适配器（只取"非个人助手"的通道能力），大脑为自研受限 tool-use 循环。
+WhatsApp 电商客服/导购 agent。全 TypeScript 单服务:Hono 收 webhook + pi-agent-core 大脑 + SQLite。通道层为自研 TS 实现,直连 Meta Graph API;hermes 只作正确性参照(入站纪律、验签、typing 的做法),**未 vendor 任何代码**。
 
-三条硬约束：
+三条硬约束:
 
-1. **稳定不封号** — 通道即官方 Cloud API 适配器（vendor 自 hermes，MIT）；合规运营（opt-in、24h 窗口、模板消息、质量分监控）
-2. **客户会话隔离** — 会话按 `wa_id` 外置存储；大脑无状态（架构保证，无任何全局记忆）；工具层服务端注入身份
-3. **能力收敛** — 大脑工具表 = 且仅 = 6 个电商工具，10 轮硬上限；hermes 的 AIAgent/记忆/技能/slash 命令等个人助手机制一概不引入
+1. **稳定不封号** — 直连官方 WhatsApp Cloud API;合规运营(opt-in、24h 客服窗口、质量分监控)。窗口实现为 23.5 小时安全边界,窗口外一律不发。
+2. **客户会话隔离** — 每个 `wa_id` 一个独立 `AgentSession`,进程内 LRU 持有、SQLite `messages` 表落库;大脑不跨客户共享任何状态;客户身份由工具层闭包注入,模型无从覆盖。
+3. **能力收敛** — 大脑工具表 = 且仅 = 7 个电商工具(`noTools:"all"` 先全关,再按白名单放行);本机 `AGENTS.md` 与 `~/.pi` skills 不混入客户会话;剧本由 `load_skill` 按需拉取。
 
-需求见 [docs/SPEC.md](docs/SPEC.md)；Skill-first 大脑见 [docs/SKILLS-TOOLS-ROUTING.md](docs/SKILLS-TOOLS-ROUTING.md)。  
+价格有三道独立防线:工具白名单 → 规则引擎(`src/domain/quote.ts`)→ 出站 lint(`src/dispatch/priceLint.ts`)。模型不得复述任何非本轮工具产出的金额,包括自己乘出来的总价。
+
+## 文档
+
+| 文件 | 用途 |
+|---|---|
+| [docs/SPEC.md](docs/SPEC.md) | 需求规格,FR / AC 唯一来源 |
+| [docs/REVIEW-2026-07-29.md](docs/REVIEW-2026-07-29.md) | 整改决议(逐项 做/目前不做/不做)+ 需甲方确认事项 |
+| [docs/SKILLS-TOOLS-ROUTING.md](docs/SKILLS-TOOLS-ROUTING.md) | Skill-first 大脑与工具路由 |
+| [docs/PGSQL-MIGRATION.md](docs/PGSQL-MIGRATION.md) | SQLite → PostgreSQL 迁移方案 |
+| [AGENTS.md](AGENTS.md) | 开发规范 + agent 实现原则(优先用 pi-agent-core 已有能力) |
+| [CLAUDE.md](CLAUDE.md) | 架构速览与不变量,供 AI 编码助手使用 |
+
 历史架构/部署/培训文稿见 [docs/archive/](docs/archive/)。

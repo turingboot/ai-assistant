@@ -6,6 +6,21 @@ Application code lives in `src/`, with `src/index.ts` as the entry point. Respon
 
 Tests in `test/` mirror source areas; cross-cutting scenarios are in `test/e2e/` and concurrency checks in `test/load/`. Utilities belong in `scripts/`, notes in `docs/`, and container configuration at the root. Keep databases and logs under ignored `data/` paths.
 
+## Agent Implementation Principle
+
+**Build agent behavior out of what pi-agent-core (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`) already provides, plus its extension points. Do not hand-roll what pi ships.**
+
+Before writing anything under `src/brain/` — or any cross-cutting logic around a turn — check pi's exports first. In particular:
+
+- **Session and turn loop**: `createAgentSession`, `AgentSession`, `SessionManager`, `SettingsManager`, `ModelRuntime`. Retry and thinking level are settings, not code to write.
+- **History**: `SessionManager.appendMessage()` / `buildSessionContext()`. Do not assemble message arrays by hand.
+- **Tools**: type them as pi's `ToolDefinition` and declare them with `defineTool` for parameter and detail inference.
+- **Skills**: `loadSkillsFromDir`, `stripFrontmatter`, `formatSkillsForPrompt`. Discovery and frontmatter parsing are pi's job.
+- **Extensions (the "peripheral plugin" path)**: `InlineExtension`, `createExtensionRuntime`, `wrapRegisteredTool`, and the turn/tool/provider events (`TurnStartEvent`, `ToolCallEvent`, `ToolResultEvent`, `AgentEndEvent`, `BeforeProviderRequestEvent`). Prefer an extension over bespoke wiring when adding cross-cutting behavior.
+- **Context sizing**: `estimateTokens`, `calculateContextTokens`, `findCutPoint`, `serializeConversation` are pure functions and are usable without enabling pi's model-calling compaction.
+
+Deviating is allowed when pi's mechanism genuinely does not fit this channel, but the deviation must be commented at the site with what pi does and why it does not apply. The existing example to follow is `src/brain/skills/loader.ts`: discovery uses pi, while delivery goes through the `load_skill` tool because pi hands a skill over as a file path for the model to `read`, and the customer session has no `read` under `noTools: "all"`.
+
 ## Build, Test, and Development Commands
 
 - `npm ci`: install locked dependencies (Node.js 22+).
