@@ -1,7 +1,8 @@
 # Skills / 提示词驱动方案（Skill-first）
 
 > 状态：**已全量落地（Phase 0–3），2026-07-29 完成残留清理** — 分支 `feat/skills-tools-routing`。  
-> 关联：`docs/ARCHITECTURE.md`、`src/brain/*`、`src/runtime.ts`、`src/admin/server.ts`。  
+> 关联：`docs/SPEC.md`、`src/brain/*`、`src/runtime.ts`、`src/admin/server.ts`。  
+> 早期 pi/FAQ 决策底稿见 `docs/archive/ARCHITECTURE.md`。  
 
 ## 目标
 

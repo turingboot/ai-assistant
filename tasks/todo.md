@@ -11,7 +11,7 @@
   - [x] 甲方确认清单已备好:docs/CLIENT-CONFIRM.md(Q1–Q6 + 档位闭区间语义,待用户发出)
   - [ ] 验证:Meta 控制台 GET verify 通过;真机发消息可见 payload 日志
 - [x] **T1 SPIKE:pi-agent 嵌入验证**(d1–2)✅
-  - 结论:**采用 pi-coding-agent SDK,不降级**。API 事实与两个踩坑点记入 docs/ARCHITECTURE.md
+  - 结论:**采用 pi-coding-agent SDK,不降级**。API 事实与两个踩坑点记入 docs/archive/ARCHITECTURE.md
   - 升级点:发现 pi-ai 自带 faux provider → spike 从"一次性脚本"升级为**可回归的自动化测试**
     (`test/brain/agent.test.ts` 6 项断言,零 key/零花费/确定性)
   - 验证:`npx vitest run test/brain` — 工具白名单收敛 ×2 / 系统提示全替换 / wa_id 服务端注入 /
@@ -36,7 +36,7 @@
 - [x] **T6 跨语言 FAQ**(d10–13)✅ 改用「模型归一化 + 字符级 TF-IDF」,不引向量
   - 已验证:`npx vitest run test/domain/faq-search.test.ts` 14 用例 —
     裸检索 88.9%(基线)/ **生产路径 100%(AC6)** / 跨语言 en·es 100% / 未命中走兜底 / 阈值可调 / 新增即时可检索
-  - 决策与三次迭代数据见 docs/ARCHITECTURE.md
+  - 决策与三次迭代数据见 docs/archive/ARCHITECTURE.md
 - [x] **T7 调度硬化(并发核心)**(d13–16)✅ 核心已完成
   - 已验证:`npx vitest run test/dispatch` 23 用例 — 连发合并/turn 中 followUp/跨客户并行(5 客户 <200ms)/
     20 客户零串线/全局限流不破上限/typing/故障隔离/会话复用 LRU/空回复不发送/延迟与生成耗时重叠
@@ -72,7 +72,7 @@
   - AC7 机制层已验证(test/dispatch);真机节奏观测待 Meta 测试号
 - [x] **T13 部署 + 文档 + 培训【CP-D】**(d27–30)✅ 文档与部署件完成
   - Dockerfile + docker-compose + Caddyfile(Meta 要求 HTTPS)
-  - docs/DEPLOY.md:环境变量表、webhook 注册、备份(sqlite .backup 而非 cp)、回滚、正式号切换、排障表
-  - docs/TRAINING.md:面向运营,含档位闭区间/不封顶/不可重叠三条易错点、导入失败对照表、日常检查清单
+  - docs/archive/DEPLOY.md:环境变量表、webhook 注册、备份(sqlite .backup 而非 cp)、回滚、正式号切换、排障表
+  - docs/archive/TRAINING.md:面向运营,含档位闭区间/不封顶/不可重叠三条易错点、导入失败对照表、日常检查清单
   - scripts/seed.ts 演示数据;scripts/make-template.ts 生成带填写说明的导入模板
   - 闸门 CP-D:⏸ 干净 VM 部署演练待真实服务器

@@ -1,6 +1,7 @@
 # 当前系统架构概览
 
-> 更新时间：2026-07-21。本文总结当前代码已经实现的架构；详细设计决策见 `docs/ARCHITECTURE.md`。
+> 更新时间：2026-07-21（归档）。当时代码快照；决策底稿见同目录 `ARCHITECTURE.md`。  
+> 现行文档：`docs/SPEC.md`、`docs/SKILLS-TOOLS-ROUTING.md`。
 
 ## 1. 总体形态
 
