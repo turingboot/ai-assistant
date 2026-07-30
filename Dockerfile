@@ -2,20 +2,25 @@ FROM node:22-slim
 
 WORKDIR /app
 
+# 依赖先装，便于复用 Docker 层缓存
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN npm ci --ignore-scripts && npm cache clean --force
 
+# 应用代码 + 库迁移 + seed + 启动脚本
 COPY src ./src
 COPY db ./db
 COPY scripts ./scripts
 COPY tsconfig.json ./
 
+RUN mkdir -p /app/data \
+  && chmod +x /app/scripts/startup.sh /app/scripts/deploy-local.sh
+
+ENV NODE_ENV=production
 ENV PORT=3000
 EXPOSE 3000
 
-RUN chmod +x /app/scripts/startup.sh
-
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD node -e "fetch('http://localhost:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+# start_period 放宽：首次可能导入较大 seed
+HEALTHCHECK --interval=10s --timeout=5s --start-period=300s --retries=30 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["/app/scripts/startup.sh"]
