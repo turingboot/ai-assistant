@@ -8,7 +8,6 @@ export interface AppConfig {
   databaseUrl: string | undefined;
   shopName: string;
   adminPassword: string | undefined;
-  anthropicApiKey: string | undefined;
   embedding: {
     apiUrl: string;
     apiKey: string | undefined;
@@ -25,12 +24,17 @@ export interface AppConfig {
 
 type Env = Record<string, string | undefined>;
 
+/** 未配置 MODEL 时的默认模型;scripts/ 下的调试工具复用同一个值。 */
+export const DEFAULT_MODEL = "anthropic/claude-opus-4-8";
+
 /**
  * MODEL 支持两种写法:
  *   "deepseek/deepseek-chat"   → provider + id
  *   "claude-opus-4-8"          → 省略 provider 时默认 anthropic
+ *
+ * 供 scripts/ 下的调试工具复用,确保它们与服务端认同一套写法。
  */
-function parseModel(raw: string): { modelProvider: string; model: string } {
+export function parseModel(raw: string): { modelProvider: string; model: string } {
   const slash = raw.indexOf("/");
   if (slash <= 0) return { modelProvider: "anthropic", model: raw };
   return { modelProvider: raw.slice(0, slash), model: raw.slice(slash + 1) };
@@ -69,11 +73,10 @@ export function loadConfig(env: Env): AppConfig {
   return {
     port,
     logLevel: env.LOG_LEVEL ?? "info",
-    ...parseModel(env.MODEL ?? "anthropic/claude-opus-4-8"),
+    ...parseModel(env.MODEL ?? DEFAULT_MODEL),
     databaseUrl: env.DATABASE_URL,
     shopName: env.SHOP_NAME ?? "本店",
     adminPassword: env.ADMIN_PASSWORD,
-    anthropicApiKey: env.ANTHROPIC_API_KEY,
     embedding,
     whatsapp: {
       verifyToken: required(env, "WHATSAPP_VERIFY_TOKEN"),
