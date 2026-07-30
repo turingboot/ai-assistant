@@ -1,28 +1,37 @@
 /**
- * 加载种子数据到 PostgreSQL——幂等,已有数据则跳过。
- *
- *   npx tsx scripts/load-seed.ts
- *
- * 部署时 DATABASE_URL 指向目标库后直接运行即可。
+ * Load PostgreSQL seed data after migrations have created the schema.
+ * The import is idempotent: if products already exist, it exits without changes.
  */
 import "dotenv/config";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createPostgresDb } from "../src/db/postgres.js";
 
+function sanitizePgDumpForNodeClient(sql: string): string {
+  return sql
+    .split(/\r?\n/u)
+    .filter((line) => {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith("\\")) return false;
+      if (/^SELECT pg_catalog\.setval\('test_[^']+'/u.test(trimmed)) return false;
+      return true;
+    })
+    .join("\n");
+}
+
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 
 const db = await createPostgresDb(process.env.DATABASE_URL);
 
-// 检查是否已有产品数据（幂等保护）
 const existing = (await db.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM products")).rows[0]!;
 if (Number(existing.count) > 0) {
-  console.log(`数据库已有 ${existing.count} 个产品，跳过种子导入`);
+  console.log(`Database already has ${existing.count} products; skipping seed import.`);
   await db.close();
   process.exit(0);
 }
 
-const sql = await readFile(resolve("db", "seed-data.sql"), "utf8");
+const rawSql = await readFile(resolve("db", "seed-data.sql"), "utf8");
+const sql = sanitizePgDumpForNodeClient(rawSql);
 await db.query(sql);
-console.log("✓ 种子数据已导入");
+console.log("Seed data imported.");
 await db.close();
