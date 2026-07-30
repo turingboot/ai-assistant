@@ -29,7 +29,7 @@ export class OpenAiCompatibleEmbeddingProvider implements EmbeddingProvider {
       body: JSON.stringify({
         model: this.options.model,
         input: inputs,
-        // Keep the provider response dimension aligned with sqlite-vec.
+        // Keep the provider response dimension aligned with the pgvector column.
         dimensions: this.options.dimension,
       }),
       signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),

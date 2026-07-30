@@ -1,7 +1,8 @@
 /**
  * Price version management — PostgreSQL edition.
- * Pure validation functions are re-exported from the shared SQLite module;
- * only DB I/O is specific to this adapter.
+ * Pure validation functions are re-exported from the shared module in
+ * `src/domain/`, which stays canonical for types and DB-free logic;
+ * only SQL I/O is specific to this adapter.
  */
 import type { Database, SqlClient } from "../../db/postgres.js";
 import {

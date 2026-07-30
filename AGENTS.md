@@ -2,9 +2,9 @@
 
 ## Project Structure & Module Organization
 
-Application code lives in `src/`, with `src/index.ts` as the entry point. Responsibilities are split across `brain/` (agent and tools), `channel/` (WhatsApp webhooks), `dispatch/` (scheduling and safeguards), `domain/` (catalog, FAQ, and quotes), `db/` (SQLite), and `admin/` (management UI and imports).
+Application code lives in `src/`, with `src/index.ts` as the entry point. Responsibilities are split across `brain/` (agent, model resolution, and tools), `channel/` (WhatsApp webhooks), `dispatch/` (scheduling and safeguards), `domain/` (catalog, FAQ, and quotes — pure logic and types at the top level, all SQL under `domain/postgres/`), `db/` (PostgreSQL pool and migrations), and `admin/` (management UI and imports). SQL schema changes go in a new numbered file under `db/migrations/`.
 
-Tests in `test/` mirror source areas; cross-cutting scenarios are in `test/e2e/` and concurrency checks in `test/load/`. Utilities belong in `scripts/`, notes in `docs/`, and container configuration at the root. Keep databases and logs under ignored `data/` paths.
+Tests in `test/` mirror source areas; cross-cutting scenarios are in `test/e2e/` and concurrency checks in `test/load/`. They run against a real PostgreSQL from `DATABASE_URL`, one private schema per test file. Utilities belong in `scripts/`, notes in `docs/`, and container configuration at the root. Keep logs and imported files under ignored `data/` paths.
 
 ## Agent Implementation Principle
 
@@ -28,8 +28,8 @@ Deviating is allowed when pi's mechanism genuinely does not fit this channel, bu
 - `npm run typecheck` or `npm run build`: validate TypeScript without emitting files.
 - `npm test`: run the complete Vitest suite.
 - `npm run test:watch`: rerun affected tests during development.
-- `npx tsx scripts/seed.ts [database-path]`: seed a local SQLite database.
-- `docker compose up -d --build`: build and launch the stack.
+- `npm run db:seed`: load `db/seed-data.sql` into `DATABASE_URL` (idempotent; `FORCE_SEED=1` re-imports).
+- `npm run deploy:local`: build and launch the stack (PostgreSQL + assistant) via `scripts/deploy-local.sh`.
 
 ## Coding Style & Naming Conventions
 
@@ -37,7 +37,9 @@ Use TypeScript ES modules with two-space indentation, double quotes, semicolons,
 
 ## Testing Guidelines
 
-Name Vitest files `*.test.ts` and place them in the matching `test/` area. Cover success, boundary, and failure paths; add regression tests for webhook, dispatch, and agent changes. No numeric coverage threshold is configured. Run `npm test` and `npm run typecheck` before a pull request. Provider-backed adversarial tests require `.env` credentials and do not replace deterministic tests.
+Name Vitest files `*.test.ts` and place them in the matching `test/` area. Cover success, boundary, and failure paths; add regression tests for webhook, dispatch, and agent changes. No numeric coverage threshold is configured. Brain tests script deterministic turns through `test/helpers/fauxModel.ts` and need no model credential; data-layer tests need `DATABASE_URL`.
+
+Run `npm test` and `npm run typecheck` before a pull request — but note that neither is currently clean: the PostgreSQL migration left many tests calling the now-`async` repositories without `await`. Capture a baseline before your change and compare against it, rather than treating the existing red as your own regression.
 
 ## Commit & Pull Request Guidelines
 
@@ -45,4 +47,4 @@ Recent subjects are short and outcome-focused, often prefixed with a scope or ta
 
 ## Security & Configuration
 
-Copy `.env.example` to `.env`. Never commit API keys, WhatsApp tokens, app secrets, customer data, SQLite files, or logs. Preserve webhook signature verification and the documented always-200 response after a valid signature; changing these invariants requires targeted tests and an architecture note.
+Copy `.env.example` to `.env` — it is the single configuration source for local runs, Docker compose interpolation, and the container's `env_file`. Never commit API keys, WhatsApp tokens, app secrets, customer data, database dumps, or logs. Model credentials are resolved by pi's `ModelRuntime`, not read from `process.env` in application code. Preserve webhook signature verification and the documented always-200 response after a valid signature; changing these invariants requires targeted tests and an architecture note.
