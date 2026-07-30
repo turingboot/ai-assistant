@@ -3,6 +3,7 @@ import { createPostgresTestDatabase } from "../helpers/postgres.js";
 import type { Database } from "../../src/db/database.js";
 import {
   getCompletedConversationHistory,
+  clearConversationHistory,
   recordInbound,
   recordOutbound,
 } from "../../src/domain/postgres/conversations.js";
@@ -33,5 +34,16 @@ describe("getCompletedConversationHistory", () => {
   it("does not return an incomplete conversation with no successful outbound", async () => {
     await recordInbound(db, { waId: "history-empty", wamid: "in-only", text: "Hello", ts: Date.now() });
     await expect(getCompletedConversationHistory(db, "history-empty")).resolves.toEqual([]);
+  });
+
+  it("clears only the selected customer's model-visible history", async () => {
+    await recordInbound(db, { waId: "reset-a", wamid: "reset-a-in", text: "old A", ts: Date.now() - 2_000 });
+    await recordOutbound(db, { waId: "reset-a", text: "old A reply" });
+    await recordInbound(db, { waId: "reset-b", wamid: "reset-b-in", text: "keep B", ts: Date.now() - 2_000 });
+    await recordOutbound(db, { waId: "reset-b", text: "keep B reply" });
+
+    await expect(clearConversationHistory(db, "reset-a")).resolves.toBe(2);
+    await expect(getCompletedConversationHistory(db, "reset-a")).resolves.toEqual([]);
+    await expect(getCompletedConversationHistory(db, "reset-b")).resolves.toHaveLength(2);
   });
 });

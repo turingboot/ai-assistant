@@ -458,7 +458,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
             ].filter((line): line is string => line !== null).join("\n"));
           }
         }
-        if (hits.length > 1) return text(`Several products match; ask the customer to confirm the SKU or specification:\n${hits.slice(0, 12).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
+        if (hits.length > 1) return text(`[INTERNAL required next reply: The product name is already resolved, but several SKUs/specifications match. Show these exact tool-supported specifications and ask the customer which specification they want. Do not ask which product they mean and do not invent prices.]\n${hits.slice(0, 12).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
         return text("No published price found; cannot quote. Re-check the product and specification, or escalate.");
       }
       const lines = prices.slice(0, 8).map((price) => [

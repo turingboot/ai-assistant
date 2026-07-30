@@ -362,7 +362,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     expect(listEscalations(db, "pending")).toHaveLength(0);
   });
 
-  it("模型说出工具没给过的价格 → 拦截不发,并自动转人工", async () => {
+  it("模型说出工具没给过的价格 → 不发送金额,改为安全规格澄清并转人工", async () => {
     const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       // 工具返回 9.00,模型却说 6 元——模拟被议价说动或幻觉
@@ -376,9 +376,8 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     await h.post(inbound("8613800007777", "150 个能便宜点吗"));
     await h.runtime.dispatcher.drain();
 
-    // 客户收不到这条编造价格的回复
-    expect(h.sent).toHaveLength(0);
-    // 但会留下工单供人工跟进
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("具体规格");
     const rows = listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.reason).toContain("6.00");

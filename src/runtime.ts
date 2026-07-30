@@ -171,10 +171,24 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
           const outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
           const messages = brain.session.agent.state.messages;
-          const reply = outcome.text;
+          let reply = outcome.text;
           if (!reply) {
             const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
-            log.error({ waId, reason }, "模型回复不可用,已转人工");
+            log.error({
+              waId,
+              reason,
+              assistantTail: brain.session.agent.state.messages
+                .slice(Math.max(0, before))
+                .map((message) => {
+                  const entry = message as { role?: unknown; content?: unknown; stopReason?: unknown; errorMessage?: unknown };
+                  return {
+                    role: entry.role,
+                    stopReason: entry.stopReason,
+                    contentType: Array.isArray(entry.content) ? entry.content.map((block) => (block as { type?: unknown }).type) : typeof entry.content,
+                    errorMessage: entry.errorMessage,
+                  };
+                }),
+            }, "模型回复不可用,已转人工");
             await createEscalation(db, { waId, reason: `系统转人工: ${reason}` });
             return "";
           }
@@ -184,25 +198,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
           const lint = lintOutboundPrices(reply, allowedAmounts);
           if (!lint.ok) {
-            // Let pi ask the same model to remove an unverified monetary
-            // amount. This is a general compliance retry, not a scripted
-            // customer reply; the second draft still passes the same lint.
-            await brain.session.followUp("Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. Preserve only supported facts and never mention this correction.");
-            const corrected = lastAssistantOutcome(brain.session.agent.state.messages.slice(before)).text;
-            if (corrected && lintOutboundPrices(corrected, allowedAmounts).ok) {
-              const languageChecked = await ensureLatestMessageLanguage(brain, before, text, corrected);
-              if (languageChecked) return languageChecked;
-              await createEscalation(db, { waId, reason: "System blocked a reply that remained in the wrong language after correction." });
-              return "";
+            const blockedReply = reply;
+            const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts);
+            reply = recovered.text;
+            if (recovered.usedFallback) {
+              log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retries; sent safe clarification");
+              await createEscalation(db, { waId, reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`, snapshot: blockedReply });
             }
-            log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retry");
-            await createEscalation(db, { waId, reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`, snapshot: reply });
-          return "";
           }
-          const languageChecked = await ensureLatestMessageLanguage(brain, before, text, reply);
-          if (languageChecked) return languageChecked;
-          await createEscalation(db, { waId, reason: "System blocked a reply that remained in the wrong language after correction." });
-          return "";
+          // Language selection belongs to the Pi Agent prompt. Do not use a
+          // keyword classifier here: it cannot reliably distinguish English,
+          // Spanish, Portuguese, French, or other Latin-script languages.
+          return reply;
         },
         async followUp(text: string): Promise<void> {
           await brain.session.followUp(text);
@@ -254,6 +261,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             dispatcher.resetSessions();
             debugChat.resetAll();
           });
+        },
+        onConversationReset: (waId) => {
+          dispatcher.resetSession(waId);
         },
         onCatalogChanged: async (changedCodes) => {
           dispatcher.resetSessions();
@@ -352,27 +362,16 @@ function createDebugChat(deps: {
         const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
         const lint = lintOutboundPrices(reply, allowedAmounts);
         if (!lint.ok) {
-          await brain.session.followUp("Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. Preserve only supported facts and never mention this correction.");
-          const corrected = lastAssistantOutcome(brain.session.agent.state.messages.slice(before)).text;
-          if (corrected && lintOutboundPrices(corrected, allowedAmounts).ok) reply = corrected;
-          else {
+          const blockedReply = reply;
+          const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts);
+          reply = recovered.text;
+          if (recovered.usedFallback) {
             await createEscalation(deps.db, {
               waId: sessionId,
               reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
-              snapshot: reply,
+              snapshot: blockedReply,
             });
-            reply = `(已拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")},已转人工)`;
           }
-        }
-        const languageChecked = await ensureLatestMessageLanguage(brain, before, text, reply);
-        if (languageChecked) reply = languageChecked;
-        else {
-          await createEscalation(deps.db, {
-            waId: sessionId,
-            reason: "System blocked a reply that remained in the wrong language after correction.",
-            snapshot: reply,
-          });
-          reply = "";
         }
         return { reply, tools, ms: Date.now() - started };
       } finally {
@@ -426,38 +425,45 @@ export function conversationMessageCount(messages: readonly unknown[]): number {
   }).length;
 }
 
-async function ensureLatestMessageLanguage(
+async function recoverBlockedPriceReply(
   brain: Awaited<ReturnType<typeof createBrainSession>>,
-  fromIndex: number,
   customerText: string,
-  reply: string,
-): Promise<string | undefined> {
-  const customerLanguage = detectCustomerLanguage(customerText);
-  if (customerLanguage === "unknown" || detectCustomerLanguage(reply) === customerLanguage) return reply;
-  const instructions = customerLanguage === "zh"
-    ? [
-      "The customer's latest message is Chinese. Rewrite your immediately prior customer reply in Chinese. Do not use a Latin-script language except for necessary product codes or values. Preserve the facts and intent exactly. Do not mention translation, this instruction, or a correction.",
-      "Your prior rewrite still used the wrong language. Reply only in Chinese, except necessary product codes and numeric values.",
-      "This is the final language check. Output only a Chinese customer reply. Do not use English prose.",
-    ]
-    : customerLanguage === "es"
-    ? [
-      "The customer's latest message is Spanish. Rewrite your immediately prior customer reply entirely in Spanish. Do not use English or Chinese prose. Preserve the facts and intent exactly. Do not mention this instruction or a correction.",
-      "Your prior rewrite still used the wrong language. Reply only in Spanish, except necessary product codes and numeric values.",
-      "This is the final language check. Output only a Spanish customer reply.",
-    ]
-    : [
-      "The customer's latest message is English. Rewrite your immediately prior customer reply entirely in English. Do not use Chinese or Spanish prose. Preserve the facts and intent exactly. Do not mention this instruction or a correction.",
-      "Your prior rewrite still used the wrong language. Reply only in English, except necessary product codes and numeric values.",
-      "This is the final language check. Output only an English customer reply.",
-    ];
+  allowedAmounts: readonly string[],
+): Promise<{ text: string; usedFallback: boolean }> {
+  const instructions = [
+    "Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. If several SKUs or specifications match a product already named by the customer, show only the tool-supported specifications and ask which exact specification they want; do not ask which product they mean. Preserve only supported facts and never mention this correction.",
+    "The prior draft still cannot be sent. Output one short customer reply with no prices, currency amounts, or invented facts. If more than one SKU or specification may match, list only tool-supported specifications already present in the conversation and ask the customer to choose one exact specification. Do not ask which product when the product name is already known.",
+  ];
   for (const instruction of instructions) {
-    await brain.session.followUp(instruction);
-    const rewritten = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex)).text;
-    if (!rewritten) continue;
-    if (detectCustomerLanguage(rewritten) === customerLanguage) return rewritten;
+    const attemptStart = brain.session.agent.state.messages.length;
+    try {
+      await brain.session.followUp(instruction);
+    } catch {
+      // A failed compliance follow-up must still reach the deterministic,
+      // fact-free clarification below rather than becoming a silent turn.
+      continue;
+    }
+    const candidate = lastAssistantOutcome(brain.session.agent.state.messages.slice(attemptStart)).text;
+    if (candidate && lintOutboundPrices(candidate, allowedAmounts).ok) {
+      return { text: candidate, usedFallback: false };
+    }
   }
-  return undefined;
+
+  // pi's provider retry handles request failures, not a completed draft that
+  // fails our price policy. This deterministic, fact-free clarification keeps
+  // the channel responsive when model-led compliance rewrites both fail.
+  return { text: safeSpecificationClarification(customerText), usedFallback: true };
+}
+
+function safeSpecificationClarification(customerText: string): string {
+  switch (detectCustomerLanguage(customerText)) {
+    case "zh":
+      return "这个产品有多个规格，请告诉我您要查询的具体规格，我再为您确认准确价格。";
+    case "es":
+      return "Este producto tiene varias especificaciones. ¿Cuál desea consultar para que pueda confirmar el precio exacto?";
+    default:
+      return "This product has multiple specifications. Which exact specification would you like me to check for an accurate price?";
+  }
 }
 
 type CustomerLanguage = "zh" | "en" | "es" | "unknown";
@@ -465,12 +471,16 @@ type CustomerLanguage = "zh" | "en" | "es" | "unknown";
 function detectCustomerLanguage(text: string): CustomerLanguage {
   if (/\p{Script=Han}/u.test(text)) return "zh";
   const lower = text.toLocaleLowerCase();
-  const spanishMarkers = /\b(el|la|los|las|qué|quién|eres|soy|cómo|cuánto|cuál|para|con|por|una|uno|ayuda|precio|gracias)\b|[¿¡ñáéíóúü]/u;
+  const spanishMarkers = /\b(el|la|los|las|qué|quién|eres|soy|cómo|cuánto|cuál|para|con|por|una|uno|ayuda|precio|gracias|hola|buenos|buenas|asistente|cliente)\b|[¿¡ñáéíóúü]/u;
   const englishMarkers = /\b(the|what|who|are|you|how|much|which|for|with|price|help|thanks|your)\b/u;
   const spanish = spanishMarkers.test(lower);
   const english = englishMarkers.test(lower);
   if (spanish && !english) return "es";
   if (english && !spanish) return "en";
+  // English replies do not have to contain one of the question markers above.
+  // Treat ordinary Latin-script prose as English so the language guard does
+  // not trigger a needless Pi follow-up and consume the next model turn.
+  if (!spanish && /[a-z]/iu.test(lower)) return "en";
   return "unknown";
 }
 
