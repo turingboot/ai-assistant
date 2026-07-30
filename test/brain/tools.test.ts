@@ -286,6 +286,13 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
     expect(out).toContain("Description: healing medicine");
   });
 
+  it("marks search rows as candidates that still require description-based qualification", async () => {
+    const out = await call("search_products", { query: "马克杯" });
+    expect(out).toContain("INTERNAL ranked product candidates");
+    expect(out).toContain("Candidate presence is not proof of relevance");
+    expect(out).toContain("Description directly supports");
+  });
+
   it("无命中时返回明确的空结果", async () => {
     const out = await call("search_products", { query: "宇宙飞船" });
     expect(out).toContain("INTERNAL product-search result");

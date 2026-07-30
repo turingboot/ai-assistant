@@ -83,6 +83,93 @@ function splitLongText(text: string, prefix: string): string[] {
   return chunks;
 }
 
+function isPageMarker(line: string): number | undefined {
+  const match = /--\s*(\d+)\s+(?:of|\/)\s*\d+\s*--/iu.exec(line);
+  return match?.[1] ? Number(match[1]) : undefined;
+}
+
+function isLikelyTableRow(line: string): boolean {
+  if (/[|\t]/u.test(line)) return true;
+  const columns = line.split(/\s{2,}/u).filter(Boolean);
+  if (columns.length >= 2) return true;
+  const numericTokens = line.match(/[-+]?\d+(?:[.,]\d+)?%?/gu)?.length ?? 0;
+  return numericTokens >= 2 && line.length <= 240;
+}
+
+/**
+ * OCR output is already rebuilt into visual rows by the OCR adapter. For an
+ * unknown scanned document, preserve those rows and page boundaries instead of
+ * flattening the whole document into one searchable block. COA still takes
+ * the specialized path above.
+ */
+function buildScannedChunks(title: string, content: string): KnowledgeChunk[] {
+  const rawLines = content.replace(/\r\n/g, "\n").split("\n");
+  const pages: Array<{ pageNumber: number; lines: string[] }> = [];
+  let current: { pageNumber: number; lines: string[] } | undefined;
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    const pageNumber = isPageMarker(line);
+    if (pageNumber !== undefined) {
+      if (current?.lines.length) pages.push(current);
+      current = { pageNumber, lines: [] };
+      continue;
+    }
+    if (!current) current = { pageNumber: 1, lines: [] };
+    current.lines.push(rawLine);
+  }
+  if (current?.lines.length) pages.push(current);
+  if (!pages.length) return [];
+
+  const documentTags = extractDocumentTags(title, content);
+  const productTags = documentTags.filter((tag) => tag.type === "product");
+  const hasSingleProduct = productTags.length === 1;
+  const chunks: KnowledgeChunk[] = [];
+
+  for (const page of pages) {
+    let heading = "";
+    let buffer: string[] = [];
+    let tableMode = false;
+    const flush = () => {
+      const body = buffer.join("\n").trim();
+      if (!body) return;
+      const prefix = [
+        "Document type: scanned document",
+        `Source page: ${page.pageNumber}`,
+        heading ? `Section: ${heading}` : undefined,
+      ].filter((value): value is string => Boolean(value)).join("\n");
+      for (const part of splitLongText(body, `${prefix}\n`)) {
+        const tagsForPart = documentTags.filter((tag) => tag.type !== "product" || hasSingleProduct || normalizeText(part).includes(normalizeText(tag.value)));
+        chunks.push({
+          content: part,
+          tags: mergeTags(tagsForPart, extractTags(part)),
+          kind: tableMode ? "scanned_table" : "scanned_section",
+          ...(heading ? { sectionKey: heading } : {}),
+          pageNumber: page.pageNumber,
+        });
+      }
+      buffer = [];
+      tableMode = false;
+    };
+
+    for (const rawLine of page.lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        flush();
+        continue;
+      }
+      const tableRow = isLikelyTableRow(line);
+      const candidateHeading = line.length <= 80 && !tableRow && !/[.!?。！？]$/u.test(line);
+      if (candidateHeading && buffer.length) flush();
+      if (candidateHeading) heading = line.replace(/[:：]$/u, "").trim();
+      if (tableRow && buffer.length && !tableMode) flush();
+      tableMode ||= tableRow;
+      buffer.push(line);
+    }
+    flush();
+  }
+  return chunks;
+}
+
 /** Preserve headings, numbered clauses, and table-like rows before using a size window. */
 export function extractTags(content: string): KnowledgeChunk["tags"] {
   const tags = new Map<string, KnowledgeTag>();
@@ -337,6 +424,7 @@ function buildCoaChunks(title: string, content: string): KnowledgeChunk[] {
 
 export function buildChunks(title: string, content: string): KnowledgeChunk[] {
   if (/certificate\s+of\s+analysis|\bcoa\b/iu.test(`${title}\n${content}`)) return buildCoaChunks(title, content);
+  if (/--\s*\d+\s+(?:of|\/)\s*\d+\s*--/iu.test(content)) return buildScannedChunks(title, content);
   const rawLines = content.replace(/\r\n/g, "\n").split("\n");
   const lines: string[] = [];
   for (let i = 0; i < rawLines.length; i++) {

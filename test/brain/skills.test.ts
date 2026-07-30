@@ -50,6 +50,40 @@ describe("customer skills loader", () => {
     expect(pricing).toContain("never provide a multi-SKU price list");
   });
 
+  it("makes targeted product discovery deterministic and bounded", () => {
+    const prompt = buildSystemPrompt({ shopName: "Test Shop" });
+    const conversation = formatLoadSkillResult("conversation");
+
+    expect(prompt).toContain("Treat every search_products row as a retrieval candidate");
+    expect(prompt).toContain("Targeted product discovery is tool-gated");
+    expect(prompt).toContain("Send no customer-facing text until both searches finish");
+    expect(prompt).toContain("Never replace those calls with invented subcategories");
+    expect(prompt).toContain("Examine every returned candidate");
+    expect(prompt).toContain("up to 3 product families");
+    expect(prompt).toContain("up to 3 specifications");
+    expect(prompt).toContain("one compact line per family");
+    expect(prompt).toContain("Do not repeat the product name for every specification");
+    expect(prompt).toContain("Deduplicate identical specification strings");
+    expect(prompt).toContain("Copy each specification exactly as returned");
+    expect(prompt).toContain("End with exactly one short question");
+    expect(prompt).toContain("Never claim that the displayed set is complete");
+    expect(conversation).toContain("vector proximity do not prove relevance");
+    expect(conversation).toContain("Show the first up to 3 product families");
+    expect(conversation).toContain("If and only if verified results remain");
+  });
+
+  it("separates broad catalog browsing from targeted discovery", () => {
+    const prompt = buildSystemPrompt({ shopName: "Test Shop" });
+    const conversation = formatLoadSkillResult("conversation");
+
+    expect(prompt).toContain("A broad browse asks what products/categories");
+    expect(prompt).toContain("never enumerate product families");
+    expect(prompt).toContain("never invent or summarize the shop's main categories");
+    expect(conversation).toContain("Broad catalog browsing");
+    expect(conversation).toContain("do not enumerate products or specifications");
+    expect(conversation).toContain("do not invent a summary of the shop's main category");
+  });
+
   it("把「跟随客户语种」放在结构铁律第一条,而不是普通策略条目", () => {
     const prompt = buildSystemPrompt({ shopName: "Test Shop" });
     const structural = prompt.slice(prompt.indexOf("## Structural rules"));
