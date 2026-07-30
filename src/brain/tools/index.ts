@@ -25,7 +25,9 @@ import { findConfirmedDocumentLinks } from "../../domain/postgres/documentLinks.
 import type { EmbeddingProvider } from "../../domain/embeddings.js";
 import type { AsyncSemanticIndex } from "../../domain/postgres/semanticIndex.js";
 import { createEscalation } from "../../domain/postgres/escalations.js";
+import { recordToolCall } from "../../domain/postgres/conversations.js";
 import { getPublishedPrices } from "../../domain/postgres/priceVersions.js";
+import { createLogger } from "../../log.js";
 import type { BrainTool } from "../agent.js";
 import { formatLoadSkillResult } from "../skills/loader.js";
 
@@ -38,6 +40,8 @@ export interface CustomerToolContext {
     provider: EmbeddingProvider;
   };
 }
+
+const log = createLogger(process.env.LOG_LEVEL ?? "info");
 
 const text = (body: string) => ({
   content: [{ type: "text" as const, text: body }],
@@ -485,5 +489,58 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     lookupVerifiedFact,
     retrieveKnowledgeTool,
     escalateToHuman,
-  ];
+  ].map((tool) => withCallRecording(tool, db, waId));
+}
+
+/**
+ * Persist every tool call so a rebuilt session can replay it. Recording happens
+ * here, around the real `execute`, rather than by parsing the turn's messages
+ * afterwards: this sees the structured result the tool actually returned, and
+ * `id` is the provider's tool-call id, which the replay needs to pair the
+ * result back to its call.
+ *
+ * `load_skill` is skipped. Its output is playbook text already reachable from
+ * the system prompt, so replaying it would spend the tool budget on something
+ * the model can simply request again.
+ */
+function withCallRecording(tool: BrainTool, db: Database | SqlClient, waId: string): BrainTool {
+  if (tool.name === "load_skill") return tool;
+  const execute = tool.execute.bind(tool);
+  return {
+    ...tool,
+    // Forward every argument: pi also passes the abort signal, the streaming
+    // update callback and the extension context, and swallowing them here
+    // would silently break cancellation.
+    execute: async (...args: Parameters<BrainTool["execute"]>) => {
+      const [id, params] = args;
+      const result = await execute(...args);
+      try {
+        await recordToolCall(db, {
+          waId,
+          toolCallId: id,
+          toolName: tool.name,
+          arguments: (params ?? {}) as Record<string, unknown>,
+          result: toolResultText(result),
+          isError: false,
+        });
+      } catch (error) {
+        // Losing a transcript row must never fail the customer's turn; the
+        // session simply replays with less grounding next time it rebuilds.
+        log.warn({ err: error, waId, tool: tool.name }, "tool call not recorded for replay");
+      }
+      return result;
+    },
+  } as BrainTool;
+}
+
+function toolResultText(result: unknown): string {
+  const content = (result as { content?: unknown })?.content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((block): block is { type: "text"; text: string } => {
+      const b = block as { type?: unknown; text?: unknown };
+      return b?.type === "text" && typeof b.text === "string";
+    })
+    .map((block) => block.text)
+    .join("\n");
 }

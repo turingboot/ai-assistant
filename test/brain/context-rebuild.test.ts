@@ -46,6 +46,7 @@ describe("session rebuild threshold", () => {
   it("does not immediately re-trigger after replaying a saturated window", async () => {
     const faux = createFauxBrainModel();
     const initialHistory = Array.from({ length: CONTEXT_MESSAGE_LIMIT }, (_, i) => ({
+      kind: "message" as const,
       direction: (i % 2 === 0 ? "in" : "out") as "in" | "out",
       text: `message ${i}`,
       ts: 1_000 + i,

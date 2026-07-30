@@ -12,8 +12,8 @@ describe("durable session history recovery", () => {
       systemPrompt: "SENTINEL",
       tools: [],
       initialHistory: [
-        { direction: "in", text: "Retatrutide has which options?", ts: 1_000 },
-        { direction: "out", text: "RT10 and RT12 are available.", ts: 1_001 },
+        { kind: "message", direction: "in", text: "Retatrutide has which options?", ts: 1_000 },
+        { kind: "message", direction: "out", text: "RT10 and RT12 are available.", ts: 1_001 },
       ],
     });
 

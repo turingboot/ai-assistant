@@ -21,10 +21,24 @@ import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 export interface InitialConversationMessage {
+  kind: "message";
   direction: "in" | "out";
   text: string;
   ts: number;
 }
+
+/** A completed tool call restored from the durable transcript. */
+export interface InitialToolCall {
+  kind: "tool";
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  result: string;
+  isError: boolean;
+  ts: number;
+}
+
+export type InitialConversationEntry = InitialConversationMessage | InitialToolCall;
 
 export type BrainTool = ToolDefinition;
 
@@ -40,7 +54,7 @@ export interface CreateBrainSessionOptions {
   tools: BrainTool[];
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   /** Completed customer conversation restored from the channel's durable store. */
-  initialHistory?: readonly InitialConversationMessage[];
+  initialHistory?: readonly InitialConversationEntry[];
 }
 
 export interface BrainSession {
@@ -75,27 +89,50 @@ export async function createBrainSession(
   await resourceLoader.reload();
 
   const sessionManager = SessionManager.inMemory();
-  for (const message of initialHistory) {
-    if (!message.text.trim()) continue;
-    if (message.direction === "in") {
-      sessionManager.appendMessage({ role: "user", content: message.text, timestamp: message.ts });
+  // Restored assistant turns carry no real provider accounting; zeroed usage
+  // keeps the message shape valid without inventing token counts or cost.
+  const restoredUsage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const assistantEnvelope = { api: model.api, provider: model.provider, model: model.id, usage: restoredUsage };
+
+  for (const entry of initialHistory) {
+    if (entry.kind === "tool") {
+      // Providers reject a tool result without the call it answers, so the pair
+      // is always replayed together: one assistant turn holding the call,
+      // immediately followed by its result.
+      sessionManager.appendMessage({
+        role: "assistant",
+        content: [{ type: "toolCall", id: entry.toolCallId, name: entry.toolName, arguments: entry.arguments }],
+        ...assistantEnvelope,
+        stopReason: "toolUse",
+        timestamp: entry.ts,
+      });
+      sessionManager.appendMessage({
+        role: "toolResult",
+        toolCallId: entry.toolCallId,
+        toolName: entry.toolName,
+        content: [{ type: "text", text: entry.result }],
+        isError: entry.isError,
+        timestamp: entry.ts,
+      });
+      continue;
+    }
+    if (!entry.text.trim()) continue;
+    if (entry.direction === "in") {
+      sessionManager.appendMessage({ role: "user", content: entry.text, timestamp: entry.ts });
     } else {
       sessionManager.appendMessage({
         role: "assistant",
-        content: [{ type: "text", text: message.text }],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
+        content: [{ type: "text", text: entry.text }],
+        ...assistantEnvelope,
         stopReason: "stop",
-        timestamp: message.ts,
+        timestamp: entry.ts,
       });
     }
   }
