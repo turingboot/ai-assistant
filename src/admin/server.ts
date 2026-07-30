@@ -34,6 +34,7 @@ import {
 } from "../domain/postgres/knowledge.js";
 import type { AsyncSemanticIndex } from "../domain/postgres/semanticIndex.js";
 import { listEscalations, markEscalationHandled } from "../domain/postgres/escalations.js";
+import { clearConversationHistory } from "../domain/postgres/conversations.js";
 import { getAllSettings, setSetting, type SettingKey } from "../domain/postgres/settings.js";
 import { importProductRows, parseWorkbook } from "./import.js";
 import { extractDocumentText, extractKnowledgeDocumentText, extractPdfLinks, extractPricesFromRows, extractPricesFromText, isExplicitPriceTable, type KnowledgeSourceType } from "./documentImport.js";
@@ -55,6 +56,8 @@ export interface AdminOptions {
   /** 显示在调试页上的模型标识 */
   modelLabel?: string;
   onSettingsUpdated?(): void;
+  /** Clear one customer's cached agent after its durable message history is removed. */
+  onConversationReset?(waId: string): void | Promise<void>;
   /** Catalog writes must invalidate conversational context, not just source-code hot reload. */
   onCatalogChanged?(changedCodes?: readonly string[]): void | Promise<void>;
   /** Knowledge changes are read from the database per lookup, so customer sessions stay intact. */
@@ -510,7 +513,15 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         <textarea name="multiTurnStrategy" rows="6" placeholder="Language-neutral multi-turn strategy…">${escapeHtml(s.multiTurnStrategy)}</textarea>
         <div class="hint">例如缺槽位如何追问、换话题以最新意图为准。场景细节仍由 skills 控制。</div>
         <button type="submit">保存</button>
-      </form></div>`,
+      </form></div>
+      <div class="card"><h2>重置 WhatsApp 测试会话</h2>
+        <form method="post" action="/admin/conversations/reset" onsubmit="return confirm('确定清除此手机号的聊天上下文吗？')">
+          <label>WhatsApp 手机号</label>
+          <input name="waId" inputmode="numeric" placeholder="例如 8613941793432" required>
+          <div class="hint">清除该号码的聊天历史和内存会话，使下一条消息按最新规则重新开始。不会删除产品、知识库、价格或转人工工单。</div>
+          <button type="submit" class="danger">清除该号码的对话上下文</button>
+        </form>
+      </div>`,
     );
   };
 
@@ -544,6 +555,19 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     }
     onSettingsUpdated?.();
     return c.html(await settingsPage([], "已保存,立即生效(无需重启)"));
+  });
+
+  app.post("/admin/conversations/reset", async (c) => {
+    const body = await c.req.parseBody();
+    const rawWaId = String(body.waId ?? "").trim();
+    const waId = rawWaId.replace(/[+\s()-]/gu, "");
+    if (!/^\d{6,20}$/u.test(waId)) {
+      return c.html(await settingsPage(["请输入有效的 WhatsApp 手机号，只能包含数字及常见分隔符。"]), 400);
+    }
+
+    const deletedMessages = await clearConversationHistory(db, waId);
+    await options.onConversationReset?.(waId);
+    return c.html(await settingsPage([], `已清除 ${waId} 的 ${deletedMessages} 条历史消息；下一条消息将使用最新会话状态。`));
   });
 
   async function knowledgePage(scope: KnowledgeScope, title: string, current: string, notice = "", errors: string[] = []): Promise<string> {

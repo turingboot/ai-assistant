@@ -331,6 +331,29 @@ describe("会话复用", () => {
 
     expect(created).toBe(2);
   });
+
+  it("按客户重置会话不会影响其他客户", async () => {
+    const created: string[] = [];
+    const d = createDispatcher({
+      brainFor: async (waId) => {
+        created.push(waId);
+        return { async prompt(text: string) { return `ok:${text}`; }, async followUp() {}, dispose() {} };
+      },
+      send: async () => {},
+      typing: async () => {},
+      settings: { debounceMs: 5, maxConcurrentTurns: 5, ...NO_DELAY },
+    });
+
+    d.enqueue({ waId: "A", text: "a1" });
+    d.enqueue({ waId: "B", text: "b1" });
+    await d.drain();
+    d.resetSession("A");
+    d.enqueue({ waId: "A", text: "a2" });
+    d.enqueue({ waId: "B", text: "b2" });
+    await d.drain();
+
+    expect(created.sort()).toEqual(["A", "A", "B"]);
+  });
 });
 
 describe("空回复处理", () => {

@@ -18,6 +18,7 @@ import { getSetting } from "../../src/domain/postgres/settings.js";
 import { createPriceVersion, publishPriceVersion } from "../../src/domain/postgres/priceVersions.js";
 import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
 import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
+import { recordInbound, recordOutbound } from "../../src/domain/postgres/conversations.js";
 
 const PASSWORD = "admin-pass";
 let db: Database;
@@ -206,6 +207,23 @@ describe("AC8:改价即时生效,无需重启", () => {
       rules: "1||7.77|CNY|",
     });
     expect(quoteForProduct(db, "SKU-001", 10)).toMatchObject({ unitPriceMinor: 777 });
+  });
+});
+
+describe("WhatsApp 会话重置", () => {
+  it("只清除指定手机号的历史并通知运行时丢弃缓存", async () => {
+    await recordInbound(db, { waId: "8613900000001", wamid: "reset-admin-a-in", text: "old A", ts: Date.now() - 2_000 });
+    await recordOutbound(db, { waId: "8613900000001", text: "old A reply" });
+    await recordInbound(db, { waId: "8613900000002", wamid: "reset-admin-b-in", text: "keep B", ts: Date.now() - 2_000 });
+    await recordOutbound(db, { waId: "8613900000002", text: "keep B reply" });
+    let notified = "";
+    const instance = await createAdminApp({ db, password: PASSWORD, onConversationReset: (waId) => { notified = waId; } });
+
+    const response = await form(instance, "/admin/conversations/reset", { waId: "+86 139 0000 0001" });
+    expect(response.status).toBe(200);
+    expect(notified).toBe("8613900000001");
+    expect((await db.query("SELECT wa_id FROM messages WHERE wa_id = $1", ["8613900000001"])).rows).toHaveLength(0);
+    expect((await db.query("SELECT wa_id FROM messages WHERE wa_id = $1", ["8613900000002"])).rows).toHaveLength(2);
   });
 });
 

@@ -67,6 +67,12 @@ export async function getRecentMessages(db: SqlClient, waId: string, limit: numb
   return rows.reverse().map((row) => ({ direction: row.direction, text: row.text, ts: Number(row.ts) }));
 }
 
+/** Clear model-visible history for one customer without deleting channel metadata or tickets. */
+export async function clearConversationHistory(db: SqlClient, waId: string): Promise<number> {
+  const result = await db.query("DELETE FROM messages WHERE wa_id = $1", [waId]);
+  return result.rowCount ?? 0;
+}
+
 /**
  * Return bounded conversation history ending at the last successful outbound.
  * The current debounce batch is recorded before prompt(), so stopping here
