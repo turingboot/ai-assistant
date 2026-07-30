@@ -308,6 +308,16 @@ createAgentSession({ customTools: tools, tools: tools.map(t => t.name), noTools:
 
 Skill-first 文档已要求：软策略退出 `runtime.ts` 硬编码。2026-07-29 后，正则意图路由 / 固定三语捷径等已清理；**残留在 runtime 的是护栏与恢复，不是业务话术主路径**。
 
+### 8.1 一处应点名的残留：语种正则
+
+清理并不彻底，且 `runtime.ts` 内部对此自相矛盾。主回复路径上有一条明确禁令（`runtime.ts:209-211`）：
+
+> Language selection belongs to the Pi Agent prompt. **Do not use a keyword classifier here**: it cannot reliably distinguish English, Spanish, Portuguese, French, or other Latin-script languages.
+
+而同一文件的 `detectCustomerLanguage`（`runtime.ts:471`）正是一个西/英关键词表 + 正则的语种分类器，经 `safeSpecificationClarification`（`:458`）服务于价格 lint 两次改写都失败后的兜底话术（`:455`）。
+
+按本文的分类这**不算越线**——它在恢复路径而非话术主路径，禁令针对的也确实是主路径。但两者共处一文件，注释只说了"这里不要用"，没说"那里为什么可以用"：兜底话术必须在不调模型的前提下选语种，这才是它豁免的真正理由，而这条理由没有写在实现处。按 AGENTS.md「偏离须在实现处注释 pi 有什么、为何不适用」的标准，这是一处**未注明理由的偏离**，也是 §12.2 所说 runtime 横切逻辑堆积的具体样本。
+
 ---
 
 ## 9. 对照表：原则项 vs 代码
@@ -387,7 +397,7 @@ test/helpers/fauxModel.ts  ★ pi-ai faux 支撑确定性测试
 
 ### 12.2 中风险（可维护性）
 
-- **横切逻辑集中在 `runtime.ts`**：空回复、价格恢复、语言相关辅助、tool 输出抽取，文件持续变厚  
+- **横切逻辑集中在 `runtime.ts`**：空回复、价格恢复、语言相关辅助、tool 输出抽取，文件持续变厚。具体样本见 §8.1：语种正则与禁用语种正则的注释同处一文件，豁免理由未落在实现处  
 - **未用 extensions**：后续每加一种「turn 后处理」更可能继续堆 runtime，而不是插件点  
 - **`defineTool` 未用**：工具声明风格与 pi 生态示例不一致，新工具 copy-paste 易漂移  
 
@@ -395,6 +405,7 @@ test/helpers/fauxModel.ts  ★ pi-ai faux 支撑确定性测试
 
 - 条数/字符截断与真实 token 弱相关；长工具链消息计数方式与模型上下文不完全同构  
 - 未用 `estimateTokens`，极端长单条消息时截断可能偏松或偏紧  
+- **热路径上这个偏差有具体量级。** `runtime.ts` 用 `conversationMessageCount >= CONTEXT_MESSAGE_LIMIT`(20) 决定何时 dispose 并重建 session，而该函数（`runtime.ts:418-426`）只计 `user` 与含 text block 的 `assistant` 消息，**明确排除 `toolResult`**。于是「一轮调了 8 个工具」与「一轮直接回话」对计数器完全等价，真实 token 却可能差一个数量级——检索类工具返回的知识片段正是最占上下文的部分。计数器因此系统性低估重工具轮次的上下文占用，这是 §14 P2 改用 `estimateTokens` 的最强论据，也是先于 `findCutPoint` 该动的一处。  
 
 ### 12.4 测试覆盖面
 
@@ -434,8 +445,8 @@ test/helpers/fauxModel.ts  ★ pi-ai faux 支撑确定性测试
 
 ### P2 — 上下文（中成本，需压测）
 
-5. 裁剪前用 `estimateTokens` / `findCutPoint` 替代纯条数启发（仍禁用模型 compaction）。  
-6. 明确「工具消息是否计入窗口」与 pi `buildSessionContext` 语义对齐。  
+5. 裁剪前用 `estimateTokens` / `findCutPoint` 替代纯条数启发（仍禁用模型 compaction）。理由见 §12.3：现有计数器排除工具结果，对重工具轮次系统性低估。  
+6. 明确「工具消息是否计入窗口」与 pi `buildSessionContext` 语义对齐——与第 5 条是同一个问题的两面，宜一起做。  
 
 ### P3 — 不必做
 
