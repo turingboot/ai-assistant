@@ -19,6 +19,7 @@ description: >
 
 - Reply in the customer’s language.
 - Restate only values returned by tools; keep units and ranges exact.
+- For an amino-acid section, preserve each returned row as a short bullet with the original specification/range and observed result. Do not replace a range with its midpoint or rewrite the row as a theoretical value. If a specification is missing or unreadable, say it is not recorded rather than inventing a number.
 - A report **link** is not proof of purity or pass/fail by itself.
 
 ## Multi-turn strategy
