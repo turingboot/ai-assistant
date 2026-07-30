@@ -24,6 +24,8 @@ import {
   getLastInboundWamid,
   getCompletedConversationHistory,
   CONTEXT_MESSAGE_LIMIT,
+  clampContextMessageLimit,
+  sessionRebuildMessageLimit,
   recordInbound,
   recordOutbound,
 } from "./domain/postgres/conversations.js";
@@ -147,8 +149,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     brainFor: async (waId) => {
       const createCustomerBrain = async () => {
         const { model, modelRuntime } = modelFor(waId);
-        const initialHistory = await getCompletedConversationHistory(db, waId);
-        return createBrainSession({
+        // Read per rebuild, not once per process: a back-office change must
+        // reach the next session without a restart (FR4).
+        const replayLimit = clampContextMessageLimit(
+          await getSettingNumber(db, "contextMessageLimit", CONTEXT_MESSAGE_LIMIT),
+        );
+        const initialHistory = await getCompletedConversationHistory(db, waId, replayLimit);
+        const session = await createBrainSession({
           waId,
           model,
           modelRuntime,
@@ -156,15 +163,21 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           tools: createCustomerTools({ db, waId, ...(semanticSearch ? { semanticSearch } : {}) }),
           initialHistory,
         });
+        return { session, rebuildAt: sessionRebuildMessageLimit(replayLimit) };
       };
-      let brain = await createCustomerBrain();
+      let current = await createCustomerBrain();
+      let brain = current.session;
       return {
         async prompt(text: string): Promise<string> {
-          // Keep active conversations within the same rolling, original-text
-          // boundary used for durable recovery. No model summary is generated.
-          if (conversationMessageCount(brain.session.agent.state.messages) >= CONTEXT_MESSAGE_LIMIT) {
+          // Recycle the session once live conversation has grown well past the
+          // replay window, so accumulated tool chains do not ride along forever.
+          // The threshold is derived from the replay window and is always
+          // greater than it — were they equal, a freshly rebuilt session would
+          // already satisfy its own trigger and rebuild on every single turn.
+          if (conversationMessageCount(brain.session.agent.state.messages) >= current.rebuildAt) {
             brain.dispose();
-            brain = await createCustomerBrain();
+            current = await createCustomerBrain();
+            brain = current.session;
           }
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
@@ -214,7 +227,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         async followUp(text: string): Promise<void> {
           await brain.session.followUp(text);
         },
-        dispose: brain.dispose,
+        // Must dispose whatever session is live now. Capturing `brain.dispose`
+        // here would bind the first session forever, so every rebuilt session
+        // would leak when the dispatcher's LRU evicts this customer.
+        dispose: () => brain.dispose(),
       };
     },
     send: async (waId, text) => {

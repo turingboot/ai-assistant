@@ -12,6 +12,12 @@ export const SETTING_DEFAULTS = {
   delayPerCharMs: "20",
   delayCapMs: "15000",
   debounceMs: "2500",
+  /**
+   * How many past messages a rebuilt session replays. The session-recycling
+   * threshold is derived from this (see `sessionRebuildMessageLimit`) and is
+   * deliberately not settable on its own.
+   */
+  contextMessageLimit: "20",
   shopName: "本店",
   /** Optional global reply-strategy markdown appended to the system prompt (language-neutral). */
   replyStrategy: "",
