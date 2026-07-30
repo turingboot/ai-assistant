@@ -1,10 +1,9 @@
 import type { Database, SqlClient } from "../../db/postgres.js";
-import { getProductByCode, getPriceRules, upsertProduct } from "./products.js";
-import { publishReviewedPriceRules } from "../products.js";
+import { getProductByCode, getPriceRules, publishReviewedPriceRules, upsertProductWithin } from "./products.js";
 import { validatePriceRules, type PriceRule } from "../quote.js";
 import type { ExtractedPrice, PriceReviewBatch, PriceReviewCandidate } from "../priceReview.js";
 
-// Re-export types from the shared SQLite module so consumers don't need two imports.
+// Re-export types from the shared `src/domain/` module so consumers don't need two imports.
 export type { ExtractedPrice, PriceReviewBatch, PriceReviewCandidate } from "../priceReview.js";
 
 export async function createPriceReviewBatch(
@@ -111,7 +110,7 @@ export async function applyPriceReviewBatch(
     for (const code of missingProducts) {
       const template = batch.candidates.find((c) => c.productCode === code);
       const name = template?.productName ?? code;
-      const result = await upsertProduct(client as Database, { code, name, priceRules: [] }, { source: "document_review", sourceDocument: batch.filename, reason: `auto-created from batch ${id}` });
+      const result = await upsertProductWithin(client, { code, name, priceRules: [] }, { source: "document_review", sourceDocument: batch.filename, reason: `auto-created from batch ${id}` });
       if (!result.ok) return { ok: false, errors: [`创建产品 ${code} 失败: ${result.errors.join("; ")}`] };
     }
 
@@ -145,7 +144,7 @@ export async function applyPriceReviewBatch(
     for (const [code, candidates] of valid) {
       const product = (await getProductByCode(client, code))!;
       const rules = candidates.map(({ minQty, maxQty, unitPriceMinor, currency, moq }) => ({ minQty, maxQty, unitPriceMinor, currency, moq }));
-      const published = publishReviewedPriceRules(client as unknown as Parameters<typeof publishReviewedPriceRules>[0], product, rules, {
+      const published = await publishReviewedPriceRules(client, product, rules, {
         source: "document_review",
         sourceDocument: batch.filename,
         reason: `review batch ${batch.id}`,

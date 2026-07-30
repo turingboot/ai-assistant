@@ -60,7 +60,18 @@ function samePrice(left: PriceRule, right: PriceRule): boolean {
   return tierKey(left) === tierKey(right) && left.unitPriceMinor === right.unitPriceMinor;
 }
 
+/**
+ * Owns a transaction. Callers already inside one must use
+ * `upsertProductWithin` instead — a `PoolClient` has no `withTransaction`,
+ * and opening a second one would borrow a separate connection and break
+ * the caller's atomicity.
+ */
 export async function upsertProduct(db: PostgresDatabase, input: ProductInput, publish: PricePublishContext = {}): Promise<UpsertResult> {
+  return db.withTransaction((client) => upsertProductWithin(client, input, publish));
+}
+
+/** Same write, but the caller owns the transaction. */
+export async function upsertProductWithin(client: SqlClient, input: ProductInput, publish: PricePublishContext = {}): Promise<UpsertResult> {
   const errors: string[] = [];
   if (!input.code?.trim()) errors.push("Product code is required");
   if (!input.name?.trim()) errors.push("Product name is required");
@@ -74,45 +85,42 @@ export async function upsertProduct(db: PostgresDatabase, input: ProductInput, p
     reason: publish.reason ?? null,
     effectiveAt: publish.effectiveAt ?? now,
   };
-  const productId = await db.withTransaction(async (client) => {
-    const code = input.code.trim();
-    const name = input.name.trim();
-    const previous = (await client.query<{ name: string }>("SELECT name FROM products WHERE code = $1", [code])).rows[0];
-    const product = (await client.query<{ id: string }>(`INSERT INTO products
+  const code = input.code.trim();
+  const name = input.name.trim();
+  const previous = (await client.query<{ name: string }>("SELECT name FROM products WHERE code = $1", [code])).rows[0];
+  const product = (await client.query<{ id: string }>(`INSERT INTO products
       (code, name, description, spec, image_url, test_report_url, created_at, updated_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
       ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
         spec = EXCLUDED.spec, image_url = EXCLUDED.image_url, test_report_url = EXCLUDED.test_report_url,
         updated_at = EXCLUDED.updated_at
       RETURNING id`, [code, name, input.description ?? null, input.spec ?? null, input.imageUrl ?? null, input.testReportUrl ?? null, now])).rows[0]!;
-    const productId = Number(product.id);
-    await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, name]);
-    if (previous?.name) await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, previous.name]);
-    await client.query("DELETE FROM price_rules WHERE product_id = $1", [productId]);
-    for (const rule of input.priceRules) {
-      await client.query(`INSERT INTO price_rules (product_id, min_qty, max_qty, unit_price_minor, currency, moq)
-        VALUES ($1, $2, $3, $4, $5, $6)`, [productId, rule.minQty, rule.maxQty, rule.unitPriceMinor, rule.currency, rule.moq]);
+  const productId = Number(product.id);
+  await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, name]);
+  if (previous?.name) await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, previous.name]);
+  await client.query("DELETE FROM price_rules WHERE product_id = $1", [productId]);
+  for (const rule of input.priceRules) {
+    await client.query(`INSERT INTO price_rules (product_id, min_qty, max_qty, unit_price_minor, currency, moq)
+      VALUES ($1, $2, $3, $4, $5, $6)`, [productId, rule.minQty, rule.maxQty, rule.unitPriceMinor, rule.currency, rule.moq]);
+  }
+  const active = (await client.query<PriceRuleVersionRow>(`SELECT id, min_qty, max_qty, unit_price_minor, currency, moq,
+    status, source, source_document, reason, effective_at, superseded_at, created_at
+    FROM price_rule_versions WHERE product_id = $1 AND status = 'active'`, [productId])).rows;
+  for (const version of active) {
+    const activeRule = toPriceRule(version);
+    const replacement = input.priceRules.find((rule) => tierKey(rule) === tierKey(activeRule));
+    if (!replacement || !samePrice(replacement, activeRule)) {
+      await client.query("UPDATE price_rule_versions SET status = 'superseded', superseded_at = $1 WHERE id = $2", [now, version.id]);
     }
-    const active = (await client.query<PriceRuleVersionRow>(`SELECT id, min_qty, max_qty, unit_price_minor, currency, moq,
-      status, source, source_document, reason, effective_at, superseded_at, created_at
-      FROM price_rule_versions WHERE product_id = $1 AND status = 'active'`, [productId])).rows;
-    for (const version of active) {
-      const activeRule = toPriceRule(version);
-      const replacement = input.priceRules.find((rule) => tierKey(rule) === tierKey(activeRule));
-      if (!replacement || !samePrice(replacement, activeRule)) {
-        await client.query("UPDATE price_rule_versions SET status = 'superseded', superseded_at = $1 WHERE id = $2", [now, version.id]);
-      }
-    }
-    for (const rule of input.priceRules) {
-      if (active.some((version) => samePrice(toPriceRule(version), rule))) continue;
-      await client.query(`INSERT INTO price_rule_versions
-        (product_id, min_qty, max_qty, unit_price_minor, currency, moq, status, source, source_document, reason, effective_at, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11)`,
-      [productId, rule.minQty, rule.maxQty, rule.unitPriceMinor, rule.currency, rule.moq,
-        context.source, context.sourceDocument, context.reason, context.effectiveAt, now]);
-    }
-    return productId;
-  });
+  }
+  for (const rule of input.priceRules) {
+    if (active.some((version) => samePrice(toPriceRule(version), rule))) continue;
+    await client.query(`INSERT INTO price_rule_versions
+      (product_id, min_qty, max_qty, unit_price_minor, currency, moq, status, source, source_document, reason, effective_at, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11)`,
+    [productId, rule.minQty, rule.maxQty, rule.unitPriceMinor, rule.currency, rule.moq,
+      context.source, context.sourceDocument, context.reason, context.effectiveAt, now]);
+  }
   return { ok: true, productId };
 }
 
@@ -236,8 +244,31 @@ export async function syncProductDescriptionByName(db: SqlClient, name: string, 
   return result.rowCount ?? 0;
 }
 
+/** Full price history for one product, newest first — the audit trail behind FR1. */
+export async function listPriceRuleVersions(db: SqlClient, productId: number): Promise<PriceRuleVersion[]> {
+  const rows = (await db.query<PriceRuleVersionRow>(`SELECT id, min_qty, max_qty, unit_price_minor, currency, moq,
+    status, source, source_document, reason, effective_at, superseded_at, created_at
+    FROM price_rule_versions WHERE product_id = $1 ORDER BY created_at DESC, id DESC`, [productId])).rows;
+  return rows.map((row) => ({
+    id: Number(row.id),
+    ...toPriceRule(row),
+    status: row.status,
+    source: row.source,
+    sourceDocument: row.source_document,
+    reason: row.reason,
+    effectiveAt: Number(row.effective_at),
+    supersededAt: row.superseded_at === null ? null : Number(row.superseded_at),
+    createdAt: Number(row.created_at),
+  }));
+}
+
+/**
+ * Merges reviewed tiers over the product's current rules and republishes them.
+ * Takes a `SqlClient` because the only caller runs inside its own transaction;
+ * pass a `PostgresDatabase` to get an implicit single-statement one.
+ */
 export async function publishReviewedPriceRules(
-  db: PostgresDatabase,
+  db: SqlClient,
   product: Product,
   reviewedRules: PriceRule[],
   context: PricePublishContext,
@@ -248,5 +279,5 @@ export async function publishReviewedPriceRules(
     ...current.filter((rule) => !replacements.has(tierKey(rule)) && !reviewedRules.some((r) => overlapsTier(rule, r))),
     ...reviewedRules,
   ].sort((a, b) => a.minQty - b.minQty);
-  return upsertProduct(db, { ...product, priceRules: merged }, context);
+  return upsertProductWithin(db, { ...product, priceRules: merged }, context);
 }
