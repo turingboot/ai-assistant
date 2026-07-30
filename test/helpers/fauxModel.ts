@@ -23,6 +23,7 @@ export interface FauxBrainModel {
   setScript(steps: AssistantMessage[]): void;
   /** 一轮纯文本回应 */
   text(text: string): AssistantMessage;
+  empty(): AssistantMessage;
   /** 一轮工具调用回应 */
   toolCall(name: string, args: Record<string, unknown>): AssistantMessage;
   /** 模拟供应商请求失败 */
@@ -72,6 +73,9 @@ export function createFauxBrainModel(): FauxBrainModel {
     },
     text(text) {
       return fauxAssistantMessage(fauxText(text));
+    },
+    empty() {
+      return fauxAssistantMessage([]);
     },
     toolCall(name, args) {
       return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });

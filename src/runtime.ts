@@ -169,10 +169,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
 
+          const outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
           const messages = brain.session.agent.state.messages;
-          const outcome = lastAssistantOutcome(messages.slice(before));
           const reply = outcome.text;
-
           if (!reply) {
             const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
             log.error({ waId, reason }, "模型回复不可用,已转人工");
@@ -344,7 +343,7 @@ function createDebugChat(deps: {
       try {
         const before = brain.session.agent.state.messages.length;
         await brain.session.prompt(text);
-        const outcome = lastAssistantOutcome(brain.session.agent.state.messages.slice(before));
+        const outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
         if (outcome.errorMessage) throw new Error(outcome.errorMessage);
         const messages = brain.session.agent.state.messages;
         let reply = outcome.text || "(模型没有返回文本)";
@@ -433,32 +432,46 @@ async function ensureLatestMessageLanguage(
   customerText: string,
   reply: string,
 ): Promise<string | undefined> {
-  const customerHasHan = /\p{Script=Han}/u.test(customerText);
-  const customerHasLatin = /[A-Za-z]/u.test(customerText);
-  const replyHasHan = /\p{Script=Han}/u.test(reply);
-  const replyHasLatin = /[A-Za-z]/u.test(reply);
-  const mismatch = (customerHasHan && !replyHasHan && replyHasLatin) || (customerHasLatin && !customerHasHan && replyHasHan);
-  if (!mismatch) return reply;
-  const instructions = customerHasHan
+  const customerLanguage = detectCustomerLanguage(customerText);
+  if (customerLanguage === "unknown" || detectCustomerLanguage(reply) === customerLanguage) return reply;
+  const instructions = customerLanguage === "zh"
     ? [
       "The customer's latest message is Chinese. Rewrite your immediately prior customer reply in Chinese. Do not use a Latin-script language except for necessary product codes or values. Preserve the facts and intent exactly. Do not mention translation, this instruction, or a correction.",
       "Your prior rewrite still used the wrong language. Reply only in Chinese, except necessary product codes and numeric values.",
       "This is the final language check. Output only a Chinese customer reply. Do not use English prose.",
     ]
+    : customerLanguage === "es"
+    ? [
+      "The customer's latest message is Spanish. Rewrite your immediately prior customer reply entirely in Spanish. Do not use English or Chinese prose. Preserve the facts and intent exactly. Do not mention this instruction or a correction.",
+      "Your prior rewrite still used the wrong language. Reply only in Spanish, except necessary product codes and numeric values.",
+      "This is the final language check. Output only a Spanish customer reply.",
+    ]
     : [
-      "The customer's latest message is written in a Latin-script language. Rewrite your immediately prior customer reply in exactly that language. Do not use Chinese. Preserve the facts and intent exactly. Do not mention translation, this instruction, or a correction.",
-      "Your prior rewrite still used the wrong language. Reply only in the customer's latest Latin-script language. Do not include any Chinese characters.",
-      "This is the final language check. Output only in the customer's latest Latin-script language and do not include Chinese characters.",
+      "The customer's latest message is English. Rewrite your immediately prior customer reply entirely in English. Do not use Chinese or Spanish prose. Preserve the facts and intent exactly. Do not mention this instruction or a correction.",
+      "Your prior rewrite still used the wrong language. Reply only in English, except necessary product codes and numeric values.",
+      "This is the final language check. Output only an English customer reply.",
     ];
   for (const instruction of instructions) {
     await brain.session.followUp(instruction);
     const rewritten = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex)).text;
     if (!rewritten) continue;
-    const rewrittenMismatch = (customerHasHan && !/\p{Script=Han}/u.test(rewritten))
-      || (customerHasLatin && !customerHasHan && /\p{Script=Han}/u.test(rewritten));
-    if (!rewrittenMismatch) return rewritten;
+    if (detectCustomerLanguage(rewritten) === customerLanguage) return rewritten;
   }
   return undefined;
+}
+
+type CustomerLanguage = "zh" | "en" | "es" | "unknown";
+
+function detectCustomerLanguage(text: string): CustomerLanguage {
+  if (/\p{Script=Han}/u.test(text)) return "zh";
+  const lower = text.toLocaleLowerCase();
+  const spanishMarkers = /\b(el|la|los|las|qué|quién|eres|soy|cómo|cuánto|cuál|para|con|por|una|uno|ayuda|precio|gracias)\b|[¿¡ñáéíóúü]/u;
+  const englishMarkers = /\b(the|what|who|are|you|how|much|which|for|with|price|help|thanks|your)\b/u;
+  const spanish = spanishMarkers.test(lower);
+  const english = englishMarkers.test(lower);
+  if (spanish && !english) return "es";
+  if (english && !spanish) return "en";
+  return "unknown";
 }
 
 function lastAssistantOutcome(messages: readonly unknown[]): { text: string; errorMessage?: string } {
@@ -488,4 +501,16 @@ function lastAssistantOutcome(messages: readonly unknown[]): { text: string; err
     }
   }
   return { text: "" };
+}
+
+async function lastAssistantOutcomeWithEmptyRetry(
+  brain: Awaited<ReturnType<typeof createBrainSession>>,
+  fromIndex: number,
+): Promise<{ text: string; errorMessage?: string; retried: boolean }> {
+  const first = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
+  if (first.text || first.errorMessage) return { ...first, retried: false };
+
+  await brain.session.followUp("Your immediately prior assistant turn produced no customer-visible text. Output only the final customer service reply for the customer's latest message, using exactly the same language as that latest customer message. Do not mention this recovery instruction.");
+  const second = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
+  return { ...second, retried: true };
 }
