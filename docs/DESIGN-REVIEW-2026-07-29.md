@@ -86,7 +86,7 @@ flowchart TD
 | `src/dispatch/dispatcher.ts` | 管理 LRU 生命周期与并发，不负责读取数据库或裁剪对话正文 |
 | `src/config.ts` / settings | 管理默认值与运营可调参数 |
 
-注意当前仓库正在迁移 PostgreSQL：实际改动应以 `src/domain/postgres/conversations.ts` 为准，而不是 review 中已过时的 SQLite 路径。
+PostgreSQL 迁移已完成：实际改动一律以 `src/domain/postgres/conversations.ts` 为准，而不是 review 中已过时的 SQLite 路径。
 
 domain 查询应显式以“最近成功 outbound”为上界，而不是简单的 `ORDER BY id DESC LIMIT n`。这样当 dispatcher 把客户连续三条入站合并为一次 prompt 时，这三条都只经由合并后的 prompt 进入模型一次；此前已完成的问答才作为历史回灌。
 
