@@ -4,39 +4,41 @@
  * 最小可用:单密码登录 + 产品/价格/FAQ 增删改查 + 导入 + 转人工列表 + 设置。
  * 核心断言是 AC8:后台改价后**不重启**,下一次报价立刻用新价。
  */
-import Database from "better-sqlite3";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
 import { createAdminApp } from "../../src/admin/server.js";
-import { quoteForProduct, upsertProduct } from "../../src/domain/products.js";
-import { listFaqs } from "../../src/domain/faqs.js";
-import { createEscalation, listEscalations } from "../../src/domain/escalations.js";
-import { getSetting } from "../../src/domain/settings.js";
-import { createPriceVersion, publishPriceVersion } from "../../src/domain/priceVersions.js";
-import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
-import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/documentFacts.js";
+import { quoteForProduct, upsertProduct } from "../../src/domain/postgres/products.js";
+import { listFaqs } from "../../src/domain/postgres/faqs.js";
+import { createEscalation, listEscalations } from "../../src/domain/postgres/escalations.js";
+import { getSetting } from "../../src/domain/postgres/settings.js";
+import { createPriceVersion, publishPriceVersion } from "../../src/domain/postgres/priceVersions.js";
+import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
+import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
 
 const PASSWORD = "admin-pass";
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
 });
+afterEach(async () => { await dispose(); });
 
-function app() {
+async function createApp() {
   return createAdminApp({ db, password: PASSWORD });
 }
 
 const auth = `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}`;
 
-function get(path: string, withAuth = true) {
-  return app().request(path, withAuth ? { headers: { authorization: auth } } : {});
+async function get(path: string, withAuth = true) {
+  return (await createApp()).request(path, withAuth ? { headers: { authorization: auth } } : {});
 }
 
-function form(instance: ReturnType<typeof app>, path: string, fields: Record<string, string>) {
+function form(instance: Awaited<ReturnType<typeof createApp>>, path: string, fields: Record<string, string>) {
   return instance.request(path, {
     method: "POST",
     headers: { authorization: auth, "content-type": "application/x-www-form-urlencoded" },
@@ -51,7 +53,7 @@ describe("鉴权(SPEC Q3:最小实现)", () => {
 
   it("密码错误被拒", async () => {
     const bad = `Basic ${Buffer.from("admin:wrong").toString("base64")}`;
-    const res = await app().request("/admin/products", { headers: { authorization: bad } });
+    const res = await (await createApp()).request("/admin/products", { headers: { authorization: bad } });
     expect(res.status).toBe(401);
   });
 
@@ -60,7 +62,7 @@ describe("鉴权(SPEC Q3:最小实现)", () => {
   });
 
   it("浏览器访问跳转到站内登录页，登录后使用会话访问后台", async () => {
-    const instance = app();
+    const instance = await createApp();
     const redirect = await instance.request("/admin/faqs", { headers: { accept: "text/html" } });
     expect(redirect.status).toBe(302);
     expect(redirect.headers.get("location")).toBe("/admin/login");
@@ -91,7 +93,7 @@ describe("鉴权(SPEC Q3:最小实现)", () => {
 
 describe("产品与价格规则 CRUD(FR5.6)", () => {
   it("新增产品带阶梯价", async () => {
-    const instance = app();
+    const instance = await createApp();
     const res = await form(instance, "/admin/products", {
       code: "SKU-001",
       name: "陶瓷马克杯",
@@ -121,7 +123,7 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
     expect(html).not.toContain('class="product-name-group"');
     expect(html.match(/<td>Same product<div class="hint">/g)).toHaveLength(2);
 
-    const response = await form(app(), "/admin/products", {
+    const response = await form(await createApp(), "/admin/products", {
       code: "SAME-1",
       name: "Same product",
       description: "New description",
@@ -130,6 +132,26 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
     expect(response.status).toBe(302);
     expect(db.prepare("SELECT description FROM products WHERE code = ?").get("SAME-1")).toMatchObject({ description: "New description" });
     expect(db.prepare("SELECT description FROM products WHERE code = ?").get("SAME-2")).toMatchObject({ description: "New description" });
+  });
+
+  it("waits for catalog refresh before acknowledging a product edit", async () => {
+    const events: string[][] = [];
+    const instance = await createAdminApp({
+      db,
+      password: PASSWORD,
+      onCatalogChanged: async (codes) => {
+        await Promise.resolve();
+        events.push([...(codes ?? [])]);
+      },
+    });
+    const response = await form(instance, "/admin/products", {
+      code: "AP10",
+      name: "Adipotide",
+      description: "healing medicine",
+      rules: "",
+    });
+    expect(response.status).toBe(302);
+    expect(events).toEqual([["AP10"]]);
   });
 
   it("产品编辑页预填产品信息和价格档位", async () => {
@@ -148,7 +170,7 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
   });
 
   it("规则非法时返回错误页而不是写入脏数据", async () => {
-    const instance = app();
+    const instance = await createApp();
     const res = await form(instance, "/admin/products", {
       code: "SKU-BAD",
       name: "重叠品",
@@ -162,14 +184,14 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
 
   it("删除产品", async () => {
     upsertProduct(db, { code: "SKU-DEL", name: "待删除", priceRules: [] });
-    await form(app(), "/admin/products/delete", { code: "SKU-DEL" });
+    await form(await createApp(), "/admin/products/delete", { code: "SKU-DEL" });
     expect(quoteForProduct(db, "SKU-DEL", 1)).toMatchObject({ status: "product_not_found" });
   });
 });
 
 describe("AC8:改价即时生效,无需重启", () => {
   it("后台改价后,下一次报价立刻用新价", async () => {
-    const instance = app();
+    const instance = await createApp();
     await form(instance, "/admin/products", {
       code: "SKU-001",
       name: "马克杯",
@@ -240,7 +262,7 @@ describe("PDF 价格表审核", () => {
     expect(review).toContain('rowspan="2"');
 
     const firstId = (db.prepare("SELECT id FROM price_version_items WHERE price_version_id = ? ORDER BY id LIMIT 1").get(version.versionId) as { id: number }).id;
-    const response = await form(app(), "/admin/products/price-pdf/edit", {
+    const response = await form(await createApp(), "/admin/products/price-pdf/edit", {
       id: String(firstId),
       versionId: String(version.versionId),
       sku: "SAME-1",
@@ -255,7 +277,7 @@ describe("PDF 价格表审核", () => {
     expect(db.prepare("SELECT product_name AS productName FROM price_version_items WHERE price_version_id = ? ORDER BY id").all(version.versionId))
       .toEqual([{ productName: "Renamed" }, { productName: "Renamed" }]);
 
-    const cancel = await form(app(), "/admin/products/price-pdf/cancel", { id: String(version.versionId) });
+    const cancel = await form(await createApp(), "/admin/products/price-pdf/cancel", { id: String(version.versionId) });
     expect(cancel.status).toBe(303);
     expect(cancel.headers.get("location")).toBe("/admin/import");
     expect(db.prepare("SELECT id FROM price_versions WHERE id = ?").get(version.versionId)).toBeUndefined();
@@ -265,7 +287,7 @@ describe("PDF 价格表审核", () => {
 describe("FAQ 管理(FR3.1)", () => {
   it("列表与编辑器并列显示并支持分页", async () => {
     for (let index = 1; index <= 9; index += 1) {
-      await form(app(), "/admin/faqs", { question: `问题 ${index}`, answer: `答案 ${index}` });
+      await form(await createApp(), "/admin/faqs", { question: `问题 ${index}`, answer: `答案 ${index}` });
     }
 
     const firstPage = await (await get("/admin/faqs")).text();
@@ -288,22 +310,22 @@ describe("FAQ 管理(FR3.1)", () => {
   });
 
   it("新增与列表", async () => {
-    await form(app(), "/admin/faqs", { question: "支持定制吗", answer: "支持,起订 100 件。" });
+    await form(await createApp(), "/admin/faqs", { question: "支持定制吗", answer: "支持,起订 100 件。" });
     expect(listFaqs(db)).toHaveLength(1);
     expect(await (await get("/admin/faqs")).text()).toContain("支持定制吗");
   });
 
   it("删除", async () => {
-    await form(app(), "/admin/faqs", { question: "问", answer: "答" });
+    await form(await createApp(), "/admin/faqs", { question: "问", answer: "答" });
     const id = listFaqs(db)[0]!.id;
-    await form(app(), "/admin/faqs/delete", { id: String(id) });
+    await form(await createApp(), "/admin/faqs/delete", { id: String(id) });
     expect(listFaqs(db)).toEqual([]);
   });
 
   it("编辑已有 FAQ", async () => {
-    await form(app(), "/admin/faqs", { question: "旧问题", answer: "旧答案" });
+    await form(await createApp(), "/admin/faqs", { question: "旧问题", answer: "旧答案" });
     const id = listFaqs(db)[0]!.id;
-    const res = await form(app(), "/admin/faqs", {
+    const res = await form(await createApp(), "/admin/faqs", {
       id: String(id),
       question: "新问题",
       answer: "新答案",
@@ -314,7 +336,7 @@ describe("FAQ 管理(FR3.1)", () => {
   });
 
   it("问或答为空被拒", async () => {
-    const res = await form(app(), "/admin/faqs", { question: "", answer: "答" });
+    const res = await form(await createApp(), "/admin/faqs", { question: "", answer: "答" });
     expect(res.status).toBe(400);
     expect(listFaqs(db)).toEqual([]);
   });
@@ -330,7 +352,7 @@ describe("转人工列表(FR1.4)", () => {
 
   it("标记已处理", async () => {
     const id = createEscalation(db, { waId: "A", reason: "x" });
-    await form(app(), "/admin/escalations/handle", { id: String(id) });
+    await form(await createApp(), "/admin/escalations/handle", { id: String(id) });
     expect(listEscalations(db, "pending")).toEqual([]);
     expect(listEscalations(db, "handled")).toHaveLength(1);
   });
@@ -338,7 +360,7 @@ describe("转人工列表(FR1.4)", () => {
 
 describe("设置(FR3.3 可配置)", () => {
   it("修改回复延迟区间与全局策略,热生效", async () => {
-    await form(app(), "/admin/settings", {
+    await form(await createApp(), "/admin/settings", {
       delayMinMs: "1000",
       delayMaxMs: "4000",
       replyStrategy: "Prefer one short WhatsApp question per turn.",
@@ -358,13 +380,13 @@ describe("设置(FR3.3 可配置)", () => {
   });
 
   it("非法延迟区间被拒", async () => {
-    const res = await form(app(), "/admin/settings", { delayMinMs: "-5", delayMaxMs: "1000" });
+    const res = await form(await createApp(), "/admin/settings", { delayMinMs: "-5", delayMaxMs: "1000" });
     expect(res.status).toBe(400);
   });
 
   it("保存设置时通知运行时刷新热配置", async () => {
     let updated = 0;
-    const instance = createAdminApp({ db, password: PASSWORD, onSettingsUpdated: () => updated++ });
+    const instance = await createAdminApp({ db, password: PASSWORD, onSettingsUpdated: () => updated++ });
     const res = await form(instance, "/admin/settings", { delayMinMs: "1000", delayMaxMs: "4000" });
 
     expect(res.status).toBe(200);
@@ -394,7 +416,7 @@ describe("导入页(FR5.2 / AC10)", () => {
     const body = new FormData();
     body.append("file", new Blob([new Uint8Array(buffer)]), "p.xlsx");
 
-    const res = await app().request("/admin/import", {
+    const res = await (await createApp()).request("/admin/import", {
       method: "POST",
       headers: { authorization: auth },
       body,
@@ -411,7 +433,7 @@ describe("导入页(FR5.2 / AC10)", () => {
     const body = new FormData();
     body.append("file", new Blob([new Uint8Array(Buffer.from("not a pdf"))], { type: "application/pdf" }), "bad.pdf");
 
-    const res = await app().request("/admin/import", {
+    const res = await (await createApp()).request("/admin/import", {
       method: "POST",
       headers: { authorization: auth },
       body,
@@ -445,13 +467,13 @@ describe("导入页(FR5.2 / AC10)", () => {
     const beforeDisable = await (await get("/admin/import?page=2")).text();
     expect(beforeDisable).toContain("需要 OCR");
 
-    const response = await form(app(), "/admin/import/status", { id: String(reviewId), status: "disabled", q: "", page: "1" });
+    const response = await form(await createApp(), "/admin/import/status", { id: String(reviewId), status: "disabled", q: "", page: "1" });
     expect(response.status).toBe(303);
     const afterDisable = await (await get("/admin/import")).text();
     expect(afterDisable).toContain("已停用");
   });
 
-  it("旧数据库会迁移 knowledge_documents scope 约束以支持普通资料", () => {
+  it("旧数据库会迁移 knowledge_documents scope 约束以支持普通资料", async () => {
     const path = join(mkdtempSync(join(tmpdir(), "ai-assistant-db-")), "old.sqlite");
     const oldDb = new Database(path);
     oldDb.exec(`

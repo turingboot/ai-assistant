@@ -9,6 +9,7 @@ describe("admin layout navigation", () => {
     expect(html).toContain('<span>产品与价格</span></summary>');
     expect(html).toContain('href="/admin/faqs"');
     expect(html).toContain('href="/admin/import"');
-    expect(html).toContain('href="/admin/products/excel-import"');
+    expect(html).toContain('知识库');
+    expect(html).not.toContain('href="/admin/products/excel-import"');
   });
 });

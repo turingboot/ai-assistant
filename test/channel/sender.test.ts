@@ -7,7 +7,14 @@
  *  - 超长文本分段:WhatsApp 单条上限 4096 字符。
  */
 import { describe, expect, it, vi } from "vitest";
-import { chunkText, createSender, WHATSAPP_TEXT_LIMIT } from "../../src/channel/sender.js";
+import { chunkText, createSender, formatForWhatsApp, WHATSAPP_TEXT_LIMIT } from "../../src/channel/sender.js";
+
+describe("formatForWhatsApp", () => {
+  it("flattens Markdown tables and uses WhatsApp bold syntax", () => {
+    expect(formatForWhatsApp("## Results\n| Item | Result |\n| --- | --- |\n| **Aib** | **2.0** |"))
+      .toBe("Results\nItem: *Aib* · Result: *2.0*");
+  });
+});
 
 describe("chunkText — 超长回复分段", () => {
   it("短文本不分段", () => {

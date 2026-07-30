@@ -1,7 +1,7 @@
 /**
  * FAQ 仓储(SPEC FR3.1)。T6 会在关键词检索之上叠加跨语言向量检索。
  */
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 import { searchFaqsScored } from "./faqSearch.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 import type { SemanticIndex } from "./semanticIndex.js";

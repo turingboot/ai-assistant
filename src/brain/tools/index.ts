@@ -7,32 +7,34 @@
  *     客户在对话里自称任何人都改变不了工具看到的 id。
  */
 import { Type } from "typebox";
-import type { Db } from "../../db/client.js";
+import type { Database, SqlClient } from "../../db/database.js";
+import { extractQuotedAmounts } from "../../dispatch/priceLint.js";
 import { formatMinor } from "../../domain/quote.js";
 import {
   getPriceRules,
   getProductByCode,
   listProducts,
   quoteForProduct,
+  searchProductsBySemantic,
   searchProductsByKeyword,
-} from "../../domain/products.js";
-import { searchFaqs } from "../../domain/faqs.js";
-import { retrieveKnowledge } from "../../domain/knowledge.js";
-import { answerableDocumentIds, getDocumentAnalysis, listDocumentFacts } from "../../domain/documentFacts.js";
-import { findConfirmedDocumentLinks } from "../../domain/documentLinks.js";
+} from "../../domain/postgres/products.js";
+import { searchFaqs, searchFaqsBySemantic } from "../../domain/postgres/faqs.js";
+import { retrieveKnowledge } from "../../domain/postgres/knowledge.js";
+import { answerableDocumentIds, getDocumentAnalysis, listDocumentFacts } from "../../domain/postgres/documentFacts.js";
+import { findConfirmedDocumentLinks } from "../../domain/postgres/documentLinks.js";
 import type { EmbeddingProvider } from "../../domain/embeddings.js";
-import type { SemanticIndex } from "../../domain/semanticIndex.js";
-import { createEscalation } from "../../domain/escalations.js";
-import { getPublishedPrices } from "../../domain/priceVersions.js";
+import type { AsyncSemanticIndex } from "../../domain/postgres/semanticIndex.js";
+import { createEscalation } from "../../domain/postgres/escalations.js";
+import { getPublishedPrices } from "../../domain/postgres/priceVersions.js";
 import type { BrainTool } from "../agent.js";
 import { formatLoadSkillResult } from "../skills/loader.js";
 
 export interface CustomerToolContext {
-  db: Db;
+  db: Database | SqlClient;
   /** 服务端注入,模型不可见、不可改 */
   waId: string;
   semanticSearch?: {
-    index: SemanticIndex;
+    index: AsyncSemanticIndex;
     provider: EmbeddingProvider;
   };
 }
@@ -43,6 +45,7 @@ const text = (body: string) => ({
 });
 
 const NO_VERIFIED_EVIDENCE = "[NO_VERIFIED_EVIDENCE]";
+const SHIPPING_POLICY_PATTERN = /shipping|ship|delivery|freight|postage|free\s+shipping|运费|包邮|发货|配送|env[ií]o|entrega/iu;
 
 function normalizedQualityField(value: string): string {
   return value.trim().toLowerCase()
@@ -50,22 +53,22 @@ function normalizedQualityField(value: string): string {
     .replace(/^_+|_+$/gu, "");
 }
 
-function productMatches(db: Db, query: string) {
+async function productMatches(db: SqlClient, query: string) {
   const normalize = (value: string) => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
   const normalizedQuery = normalize(query);
-  const exact = listProducts(db).filter((product) => normalize(product.name) === normalizedQuery);
-  return exact.length > 0 ? exact : searchProductsByKeyword(db, query);
+  const allProducts = await listProducts(db);
+  const exact = allProducts.filter((product) => normalize(product.name) === normalizedQuery);
+  if (exact.length > 0) return exact;
+  // Tool callers may pass a customer's full question rather than a bare name.
+  // Prefer a uniquely embedded catalog name before falling back to keyword SQL.
+  const embedded = allProducts.filter((product) => normalizedQuery.includes(normalize(product.name)));
+  return embedded.length === 1 ? embedded : searchProductsByKeyword(db, query);
 }
 
 function describeTier(minQty: number, maxQty: number | null): string {
   return maxQty === null ? `${minQty}+ units` : `${minQty}–${maxQty} units`;
 }
 
-/**
- * Pair each specification line with its observed value so the model never has
- * to align spec rows against a loose list of numbers (and never mixes a range
- * with a result). Returns the raw value untouched when the shape is unexpected.
- */
 function aminoAcidResultText(value: string): string {
   const lines = value.split("\n").map((line) => line.trim()).filter(Boolean);
   const specificationLines = lines.slice(1).filter((line) => line.includes(":"));
@@ -85,11 +88,6 @@ function aminoAcidResultText(value: string): string {
   return [...rows, ...(conclusion ? [`- overall conclusion: ${conclusion}`] : [])].join("\n");
 }
 
-/**
- * Label the parts of a stored quality value so specification, observed result
- * and conclusion stay separated. Language-neutral on purpose: the tool emits
- * evidence, the model decides how to say it in the customer's language.
- */
 function qualityResultText(value: string): string {
   if (/^Amino acid content(?:\n|$)/iu.test(value)) return aminoAcidResultText(value);
   const fields = new Map(value.split("\n").map((line) => {
@@ -105,28 +103,23 @@ function qualityResultText(value: string): string {
   return lines.join("\n");
 }
 
-/**
- * Map the model's field wording onto a stored field key: exact match first,
- * then a unique abbreviation match (`Inj. volume` → `injection_volume`,
- * `purity` → `purity_hplc`). Ambiguous wording resolves to nothing, so the
- * caller reports missing evidence instead of answering with a neighbouring
- * field. Matching is against the fields this product actually has — no
- * hardcoded question vocabulary.
- */
-function resolveFactField(requested: string, available: readonly string[]): string | undefined {
+function resolveFactFields(requested: string, available: readonly string[]): string[] {
   const normalized = normalizedQualityField(requested);
-  if (!normalized) return undefined;
-  if (available.includes(normalized)) return normalized;
+  if (!normalized) return [];
+  if (available.includes(normalized)) return [normalized];
+  // A section query (for example "Amino acid content") deliberately returns
+  // every normalized child item instead of forcing the model to guess one.
+  const sectionMatches = [...new Set(available)].filter((field) => field.startsWith(`${normalized}_`));
+  if (sectionMatches.length > 0) return sectionMatches;
   const requestedTokens = normalized.split("_").filter(Boolean);
   const matches = [...new Set(available)].filter((field) => {
     const tokens = field.split("_").filter(Boolean);
     if (tokens.length < requestedTokens.length) return false;
     return requestedTokens.every((token, index) => tokens[index]!.startsWith(token));
   });
-  return matches.length === 1 ? matches[0] : undefined;
+  return matches.length === 1 ? matches : [];
 }
 
-/** Quality results carry spec/result structure worth preserving; other facts are already atomic. */
 function factValueText(fact: { factType: string; value: string }): string {
   return fact.factType === "quality_result" ? qualityResultText(fact.value) : fact.value;
 }
@@ -148,21 +141,39 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const searchProducts: BrainTool = {
     name: "search_products",
     label: "Search products",
-    description: "Search catalog by keyword; returns codes, names, specs. Does not return authoritative quotes.",
+    description: "Search catalog by name, code, specification, or need. Returns catalog-supported product descriptions as evidence, but never authoritative quotes.",
     parameters: Type.Object({
       query: Type.String({ description: "Product keyword, name, specification or code" }),
     }),
     execute: async (_id: string, params: { query: string }) => {
-      const hits = searchProductsByKeyword(db, params.query);
-      if (hits.length > 0) return text(hits.map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n"));
+      // A direct catalog match is authoritative. Semantic candidates only
+      // apply when keyword matching found nothing; otherwise an unrelated
+      // nearest neighbor can displace an exact description match.
+      let hits = await searchProductsByKeyword(db, params.query);
+      if (semanticSearch && hits.length === 0) {
+        try {
+          const [embedding] = await semanticSearch.provider.embed([params.query]);
+          if (embedding) {
+            const semanticHits = await searchProductsBySemantic(db, embedding, semanticSearch.index);
+            hits = semanticHits;
+          }
+        } catch {
+          // The keyword catalog remains available if an optional embedding
+          // provider is temporarily unavailable.
+        }
+      }
+      if (hits.length > 0) return text(hits.map((p) => [
+        `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`,
+        p.description ? `  Description: ${p.description}` : null,
+      ].filter((line): line is string => line !== null).join("\n")).join("\n"));
 
-      const publishedPrices = getPublishedPrices(db, params.query);
+      const publishedPrices = await getPublishedPrices(db, params.query);
       if (publishedPrices.length > 0) {
         return text(publishedPrices.slice(0, 10)
           .map((price) => `- ${price.sku} ${price.productName}${price.specification ? ` (${price.specification})` : ""}`)
           .join("\n"));
       }
-      return text(`No product matches "${params.query}".`);
+      return text("[INTERNAL product-search result: no verified catalog match. Do not mention searching, keywords, categories, the catalog, tools, or a missing system record to the customer. Say naturally that you will confirm the suitable product with a colleague, then ask only for a product name or code if that is genuinely needed.]");
     },
   };
 
@@ -174,7 +185,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       product_code: Type.String({ description: "Product code" }),
     }),
     execute: async (_id: string, params: { product_code: string }) => {
-      const product = getProductByCode(db, params.product_code);
+      const product = await getProductByCode(db, params.product_code);
       if (!product) {
         return text(`No product found with code ${params.product_code}.`);
       }
@@ -215,7 +226,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       },
     ) => {
       if (params.kind === "product") {
-        const facts = listDocumentFacts(db, { product: params.product, factType: "product" })
+        const facts = (await listDocumentFacts(db, { product: params.product, factType: "product" }))
           .filter((fact) => !params.field || fact.field === params.field);
         if (!facts.length) {
           return text("[INTERNAL verified-fact result: no confirmed record for this product. Do not invent facts from this; either call retrieve_knowledge for supporting material or ask the customer for the product code/specification.]");
@@ -225,35 +236,36 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
 
       if (params.kind === "quality_report") {
         const scope = { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}) };
-        const reportFacts = listDocumentFacts(db, { ...scope, factType: "quality_report" });
-        const qualityResults = listDocumentFacts(db, { ...scope, factType: "quality_result" });
+        const reportFacts = await listDocumentFacts(db, { ...scope, factType: "quality_report" });
+        const qualityResults = await listDocumentFacts(db, { ...scope, factType: "quality_result" });
         const batches = [...new Set([...reportFacts, ...qualityResults]
           .map((fact) => fact.batchNo)
           .filter((batch): batch is string => Boolean(batch)))];
         if (!params.batch_no && batches.length > 1) {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: this product has reports for several batches. Ask the customer for the batch number; never mix data across batches.]`);
         }
-        let requestedField: string | undefined;
+        let requestedFields: string[] | undefined;
         if (params.field) {
-          requestedField = resolveFactField(params.field, [...qualityResults, ...reportFacts].map((fact) => fact.field));
-          if (!requestedField) {
-            return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: this product/batch has no confirmed field named "${params.field}". Do not substitute a nearby field; ask the customer which test item they mean, and escalate if needed.]`);
+          requestedFields = resolveFactFields(params.field, [...qualityResults, ...reportFacts].map((fact) => fact.field));
+          if (requestedFields.length === 0) {
+            const availableFields = [...new Set([...qualityResults, ...reportFacts].map((fact) => fact.field))].sort();
+            return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: the customer's wording "${params.field}" is not a report field name. Available confirmed fields: ${availableFields.join(", ") || "(none)"}. Infer only an exact semantic equivalent in the customer's language, then call lookup_verified_fact again with that listed field name. Do not answer with a nearby field. If no exact equivalent exists, ask the customer to clarify.]`);
           }
         }
-        const resultFacts = requestedField ? qualityResults.filter((fact) => fact.field === requestedField) : [];
+        const resultFacts = requestedFields ? qualityResults.filter((fact) => requestedFields.includes(fact.field)) : [];
         const facts = resultFacts.length > 0
           ? resultFacts
-          : reportFacts.filter((fact) => !requestedField || fact.field === requestedField);
+          : reportFacts.filter((fact) => !requestedFields || requestedFields.includes(fact.field));
         if (!facts.length) {
-          return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no confirmed field found for this product/batch. Do not substitute another product\u2019s data; confirm the product or batch with the customer, and escalate if needed.]`);
+          return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no confirmed field found for this product/batch. Do not substitute another product’s data; confirm the product or batch with the customer, and escalate if needed.]`);
         }
         return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.batchNo ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
       }
 
       // report_link
-      const products = searchProductsByKeyword(db, params.product);
+      const products = await searchProductsByKeyword(db, params.product);
       const queries = [...new Set([params.product, ...products.flatMap((product) => [product.code, product.name])])];
-      const links = [...new Map(queries.flatMap((query) => findConfirmedDocumentLinks(db, query)).map((link) => [link.id, link])).values()];
+      const links = [...new Map((await Promise.all(queries.map((query) => findConfirmedDocumentLinks(db, query)))).flatMap((l) => l.map((link) => [link.id, link] as const))).values()];
       const catalogReports = products.filter((product) => product.testReportUrl).map((product) => ({
         code: product.code,
         name: product.name,
@@ -270,7 +282,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         return text(catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"));
       }
       if (!links.length) {
-        return text("[INTERNAL report-link result: no confirmed report link for this product. Do not offer a similar product\u2019s link, and do not claim the product passed testing.]");
+        return text("[INTERNAL report-link result: no confirmed report link for this product. Do not offer a similar product’s link, and do not claim the product passed testing.]");
       }
       return text(links.map((link) => `Product: ${link.productName ?? link.productCode ?? params.product}\nSpecification: ${link.specification ?? "not recorded"}\nReport link: ${link.url}\nNote: the link is only a confirmed external report entry point; it contains no test values you may quote.`).join("\n\n"));
     },
@@ -289,28 +301,40 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     }),
     execute: async (_id: string, params: { query: string; query_zh?: string }) => {
       const terms = [params.query, params.query_zh].filter((t): t is string => Boolean(t));
-      const hits = searchFaqs(db, ...terms);
+      let hits = await searchFaqs(db, terms);
+      if (semanticSearch) {
+        try {
+          const [embedding] = await semanticSearch.provider.embed([params.query]);
+          if (embedding) {
+            const semanticHits = await searchFaqsBySemantic(db, embedding, semanticSearch.index);
+            hits = [...hits, ...semanticHits.filter((candidate) => !hits.some((existing) => existing.id === candidate.id))].slice(0, 3);
+          }
+        } catch {
+          // Keyword FAQ search remains available if the optional provider fails.
+        }
+      }
       let documents;
       if (semanticSearch) {
         try {
           const queryEmbeddings = await semanticSearch.provider.embed(terms);
-          documents = retrieveKnowledge(db, terms, ["faq", "product", "general"], semanticSearch.index, queryEmbeddings);
+          documents = await retrieveKnowledge(db, terms, ["faq", "product", "general"], semanticSearch.index, queryEmbeddings);
         } catch {
-          documents = retrieveKnowledge(db, terms, ["faq", "product", "general"]);
+          documents = await retrieveKnowledge(db, terms, ["faq", "product", "general"]);
         }
       } else {
-        documents = retrieveKnowledge(db, terms, ["faq", "product", "general"]);
+        documents = await retrieveKnowledge(db, terms, ["faq", "product", "general"]);
       }
       const matchedDocuments = documents.hits;
-      const answerable = answerableDocumentIds(db, matchedDocuments.map((document) => document.documentId));
+      const answerable = await answerableDocumentIds(db, matchedDocuments.map((document) => document.documentId));
       documents = { ...documents, hits: matchedDocuments.filter((document) => answerable.has(document.documentId)) };
       if (documents.hits.length === 0) {
-        const unreadableHplc = matchedDocuments.find((document) => {
-          const analysis = getDocumentAnalysis(db, document.documentId);
-          return analysis?.documentType === "hplc" && analysis.extractionStatus === "needs_review";
-        });
+        const analyses = await Promise.all(matchedDocuments.map(async (document) => ({
+          document,
+          analysis: await getDocumentAnalysis(db, document.documentId),
+        })));
+        const unreadableHplc = analyses.find(({ analysis }) => analysis?.documentType === "hplc" && analysis.extractionStatus === "needs_review")?.document;
         if (unreadableHplc) {
-          createEscalation(db, {
+          await createEscalation(db, {
             waId,
             reason: `扫描型 HPLC 报告需要 OCR 或人工核对: ${unreadableHplc.title}`,
           });
@@ -319,11 +343,20 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (documents.status === "ok") documents = { status: "empty", hits: [] };
       }
       if (hits.length > 0) {
-        return text(hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n"));
+        // FAQ is an operator-managed policy source. Only a non-product FAQ
+        // about shipping may authorize a monetary policy threshold; catalog
+        // prices stay exclusively behind get_quote.
+        const authorizedPolicyAmounts = hits
+          .filter((faq) => !faq.productCode && SHIPPING_POLICY_PATTERN.test(`${faq.question}\n${faq.answer}`))
+          .flatMap((faq) => extractQuotedAmounts([faq.answer]));
+        const authorization = authorizedPolicyAmounts.length > 0
+          ? `\n[AUTHORIZED_SHIPPING_POLICY_AMOUNTS: ${[...new Set(authorizedPolicyAmounts)].join(" | ")}]`
+          : "";
+        return text(hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n") + authorization);
       }
       if (documents.status === "empty" || documents.status === "low_confidence") {
         if (documents.status === "low_confidence") {
-          createEscalation(db, {
+          await createEscalation(db, {
             waId,
             reason: `资料检索置信度不足: ${params.query}`,
             snapshot: JSON.stringify(documents),
@@ -334,23 +367,28 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         );
       }
       if (documents.status === "conflict") {
-        createEscalation(db, {
+        await createEscalation(db, {
           waId,
           reason: `资料存在待确认差异: ${params.query}`,
           snapshot: JSON.stringify(documents),
         });
         return text("[INTERNAL retrieval result: sources disagree and need confirmation. Do not pick either answer; tell the customer a colleague will confirm, and call escalate_to_human.]");
       }
-      // Standard FAQs outrank supporting documents. Pricing in a document is
-      // reference material only: get_quote remains the sole price source.
-      // Warn the model that prices in documents are reference-only.
       const priceWarning = documents.hits.some((d) => /\$\s*\d+(?:\.\d+)?/u.test(d.content))
         ? "\n[WARNING: prices in the material above are reference only. Real quotes must come from get_quote; never quote a price straight from a document.]"
         : "";
       const blocks = [
         ...documents.hits.map((d) => `Source: ${d.title} [document ${d.documentId}]\n${d.content}`),
       ];
-      return text(blocks.join("\n\n") + priceWarning);
+      // General knowledge imports are also the policy source. Only a retrieved
+      // shipping-policy passage may authorize its own monetary threshold.
+      const authorizedPolicyAmounts = documents.hits
+        .filter((document) => SHIPPING_POLICY_PATTERN.test(`${document.title}\n${document.content}`))
+        .flatMap((document) => extractQuotedAmounts([document.content]));
+      const authorization = authorizedPolicyAmounts.length > 0
+        ? `\n[AUTHORIZED_SHIPPING_POLICY_AMOUNTS: ${[...new Set(authorizedPolicyAmounts)].join(" | ")}]`
+        : "";
+      return text(blocks.join("\n\n") + authorization + priceWarning);
     },
   };
 
@@ -361,9 +399,8 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     parameters: Type.Object({
       reason: Type.String({ description: "Why a human is needed; briefly state what the customer wants" }),
     }),
-    // 注意:即使模型在参数里塞了 wa_id 之类的字段也会被忽略——身份只来自闭包
     execute: async (_id: string, params: { reason: string }) => {
-      createEscalation(db, { waId, reason: params.reason });
+      await createEscalation(db, { waId, reason: params.reason });
       return text("A human follow-up ticket has been recorded. Tell the customer a colleague will contact them shortly; do not promise a specific time.");
     },
   };
@@ -378,19 +415,17 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       quantity: Type.Optional(Type.Number({ description: "Legacy quantity for tier totals" })),
     }),
     execute: async (_id: string, params: { query?: string; product_code?: string; quantity?: number }) => {
-      const query = params.query ?? params.product_code ?? "";
-      // The current product catalog and its active rules are the only quote source.
-      // Historical PDF snapshots remain available to the admin review workflow only.
-      const prices: ReturnType<typeof getPublishedPrices> = [];
+      let query = params.query ?? params.product_code ?? "";
+      const prices: Awaited<ReturnType<typeof getPublishedPrices>> = [];
       if (!params.product_code && params.quantity !== undefined) {
-        const matches = productMatches(db, query);
+        const matches = await productMatches(db, query);
         if (matches.length === 1) params = { ...params, product_code: matches[0]!.code };
       }
       if (!prices.length && params.product_code && params.quantity !== undefined) {
-        const exactProduct = getProductByCode(db, params.product_code);
-        const embeddedProducts = exactProduct ? [exactProduct] : searchProductsByKeyword(db, params.product_code);
+        const exactProduct = await getProductByCode(db, params.product_code);
+        const embeddedProducts = exactProduct ? [exactProduct] : await searchProductsByKeyword(db, params.product_code);
         const productCode = embeddedProducts.length === 1 ? embeddedProducts[0]!.code : params.product_code;
-        const result = quoteForProduct(db, productCode, params.quantity);
+        const result = await quoteForProduct(db, productCode, params.quantity);
         switch (result.status) {
           case "ok":
             return text([
@@ -411,10 +446,10 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         }
       }
       if (!prices.length) {
-        const hits = productMatches(db, query);
+        const hits = await productMatches(db, query);
         if (hits.length === 1) {
           const product = hits[0]!;
-          const rules = getPriceRules(db, product.id);
+          const rules = await getPriceRules(db, product.id);
           if (rules.length > 0) {
             return text([
               `Product: ${product.name} (${product.code})`,
@@ -423,7 +458,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
             ].filter((line): line is string => line !== null).join("\n"));
           }
         }
-        if (hits.length > 1) return text(`Several products match; ask the customer to confirm the SKU or specification:\n${hits.slice(0, 8).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
+        if (hits.length > 1) return text(`Several products match; ask the customer to confirm the SKU or specification:\n${hits.slice(0, 12).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
         return text("No published price found; cannot quote. Re-check the product and specification, or escalate.");
       }
       const lines = prices.slice(0, 8).map((price) => [

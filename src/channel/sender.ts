@@ -22,9 +22,9 @@ export interface SenderOptions {
   /** 实际调用 Graph API 的函数(便于测试注入) */
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
   /** 该客户最近一条入站消息的时间,undefined 表示从未来信 */
-  lastInboundAt(waId: string): number | undefined;
+  lastInboundAt(waId: string): number | undefined | Promise<number | undefined>;
   /** 该客户最近一条入站消息的 wamid(typing 需要) */
-  lastInboundWamid?(waId: string): string | undefined;
+  lastInboundWamid?(waId: string): string | undefined | Promise<string | undefined>;
   now?(): number;
 }
 
@@ -58,6 +58,42 @@ export function chunkText(text: string, limit = WHATSAPP_TEXT_LIMIT): string[] {
   return chunks;
 }
 
+/**
+ * WhatsApp supports inline emphasis but not Markdown headings or tables.
+ * This is presentation-only: it never adds, removes, or changes facts.
+ */
+export function formatForWhatsApp(text: string): string {
+  const lines = text.replace(/\r\n?/gu, "\n").split("\n");
+  const formatted: string[] = [];
+  for (let index = 0; index < lines.length;) {
+    const line = lines[index]!;
+    if (!/^\s*\|.*\|\s*$/u.test(line)) {
+      formatted.push(line.replace(/^\s{0,3}#{1,6}\s+/u, ""));
+      index++;
+      continue;
+    }
+    const table: string[][] = [];
+    while (index < lines.length && /^\s*\|.*\|\s*$/u.test(lines[index]!)) {
+      const cells = lines[index]!.trim().slice(1, -1).split("|").map((cell) => cell.trim());
+      if (!cells.every((cell) => /^:?-{3,}:?$/u.test(cell))) table.push(cells);
+      index++;
+    }
+    const [header, ...rows] = table;
+    if (!header || rows.length === 0) {
+      formatted.push(...table.map((row) => row.join(" · ")));
+      continue;
+    }
+    for (const row of rows) {
+      formatted.push(row.map((value, column) => `${header[column] ?? `Column ${column + 1}`}: ${value}`).join(" · "));
+    }
+  }
+  return formatted.join("\n")
+    .replace(/\*\*([^*]+)\*\*/gu, "*$1*")
+    .replace(/~~([^~]+)~~/gu, "~$1~")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
 export function createSender(options: SenderOptions): Sender {
   const { graph, lastInboundAt, lastInboundWamid, now = Date.now } = options;
 
@@ -67,7 +103,7 @@ export function createSender(options: SenderOptions): Sender {
         return { sent: false, reason: "空消息不发送" };
       }
 
-      const last = lastInboundAt(waId);
+      const last = await lastInboundAt(waId);
       if (last === undefined) {
         return { sent: false, reason: "该客户没有入站记录,24 小时客服窗口未开启,不主动触达" };
       }
@@ -77,7 +113,7 @@ export function createSender(options: SenderOptions): Sender {
 
       const messageIds: string[] = [];
       try {
-        for (const chunk of chunkText(text)) {
+        for (const chunk of chunkText(formatForWhatsApp(text))) {
           const { messageId } = await graph({
             messaging_product: "whatsapp",
             to: waId,
@@ -98,7 +134,7 @@ export function createSender(options: SenderOptions): Sender {
     },
 
     async sendTyping(waId): Promise<void> {
-      const wamid = lastInboundWamid?.(waId);
+      const wamid = await lastInboundWamid?.(waId);
       if (!wamid) return;
       try {
         // 已读回执与「正在输入」一次请求带过去,和 hermes 的做法一致

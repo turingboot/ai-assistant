@@ -1,14 +1,15 @@
 /**
  * 演示数据种子:建一份可直接对话的产品库与 FAQ,供培训演示与验收使用。
  *
- *   npx tsx scripts/seed.ts [数据库路径]
+ *   npx tsx scripts/seed.ts
  */
-import { createDb } from "../src/db/client.js";
-import { upsertProduct } from "../src/domain/products.js";
-import { upsertFaq } from "../src/domain/faqs.js";
+import "dotenv/config";
+import { createPostgresDb } from "../src/db/postgres.js";
+import { upsertProduct } from "../src/domain/postgres/products.js";
+import { upsertFaq } from "../src/domain/postgres/faqs.js";
 
-const dbPath = process.argv[2] ?? process.env.DB_PATH ?? "data/app.sqlite";
-const db = createDb(dbPath);
+if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
+const db = await createPostgresDb(process.env.DATABASE_URL);
 
 const products = [
   {
@@ -69,11 +70,12 @@ const faqs: Array<[string, string]> = [
 ];
 
 for (const product of products) {
-  const result = upsertProduct(db, product);
+  const result = await upsertProduct(db, product);
   console.log(result.ok ? `✓ 产品 ${product.code}` : `✗ 产品 ${product.code}:${result.errors.join(";")}`);
 }
 for (const [question, answer] of faqs) {
-  upsertFaq(db, { question, answer });
+  await upsertFaq(db, { question, answer });
 }
 console.log(`✓ ${faqs.length} 条常见问题`);
-console.log(`\n完成。数据库:${dbPath}`);
+console.log("\n完成。数据库: PostgreSQL");
+await db.close();

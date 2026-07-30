@@ -9,8 +9,8 @@ description: >
 
 ## Tools
 
-1. Concrete quality fields → `lookup_verified_fact` with `kind=quality_report` (pass `batch_no` when the customer gave one; optional `field`).
-2. `field` takes the test-item name as printed on the report (`Purity`, `Sodium ion`, `Inj. volume`) — not the customer's phrasing. If the tool answers that no such confirmed field exists, ask the customer which test item they mean instead of offering a different one.
+1. Concrete quality fields → `lookup_verified_fact` with `kind=quality_report` (pass `batch_no` when the customer gave one; optional `field`). Do this before resolving commercial SKU/specification when the customer supplied a product name: a report can identify one unambiguous batch even if the catalog has several sales specifications.
+2. The customer may name a test item in any language. Use their wording to identify the semantic equivalent, then pass the field name exactly as printed on the report (`Purity`, `Sodium ion`, `Inj. volume`). If the tool returns available field names, select only an exact equivalent and call it again; never substitute a nearby field.
 3. “Do you have a report / send the link” → `lookup_verified_fact` with `kind=report_link`.
 4. Unstructured fallback → `retrieve_knowledge` only after precise tools miss; never invent numbers.
 5. Escalate if data is missing or conflicting after clarification.
@@ -23,7 +23,7 @@ description: >
 
 ## Multi-turn strategy
 
-- Multiple batches without a batch number → ask for batch before mixing data.
+- Multiple batches without a batch number → ask for batch before mixing data. Multiple catalog SKUs alone are not a reason to ask when verified quality lookup returned one batch.
 - Keep product context from earlier turns when they only supply a batch or field name.
 
 ## Forbidden

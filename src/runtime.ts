@@ -12,26 +12,29 @@ import { createAdminApp } from "./admin/server.js";
 import type { ChatBackend } from "./admin/chat.js";
 import type { AppConfig } from "./config.js";
 import { createLogger } from "./log.js";
-import type { Db } from "./db/client.js";
+import type { Database } from "./db/database.js";
 import { createBrainSession } from "./brain/agent.js";
 import { createCustomerTools } from "./brain/tools/index.js";
 import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
-import { extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
+import { extractAuthorizedShippingPolicyAmounts, extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
 import { createSender, type GraphPayload } from "./channel/sender.js";
 import {
   getLastInboundAt,
   getLastInboundWamid,
+  getCompletedConversationHistory,
+  CONTEXT_MESSAGE_LIMIT,
   recordInbound,
   recordOutbound,
-} from "./domain/conversations.js";
-import { createEscalation } from "./domain/escalations.js";
-import { indexActiveFaqs } from "./domain/faqs.js";
-import { getSetting, getSettingNumber } from "./domain/settings.js";
+} from "./domain/postgres/conversations.js";
+import { createEscalation } from "./domain/postgres/escalations.js";
+import { indexActiveFaqs } from "./domain/postgres/faqs.js";
+import { getProductByCode, indexActiveProducts, indexProduct } from "./domain/postgres/products.js";
+import { getSetting, getSettingNumber } from "./domain/postgres/settings.js";
 import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
-import { SqliteVecSemanticIndex, type SemanticIndex } from "./domain/semanticIndex.js";
-import { syncCurrentPricesToProducts } from "./domain/priceVersions.js";
-import { backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "./domain/documentFacts.js";
+import { PgVectorSemanticIndex, type AsyncSemanticIndex } from "./domain/postgres/semanticIndex.js";
+import { syncCurrentPricesToProducts } from "./domain/postgres/priceVersions.js";
+import { backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "./domain/postgres/documentFacts.js";
 import {
   rebuildCoaKnowledgeChunks,
   indexActiveKnowledgeDocuments,
@@ -40,7 +43,7 @@ import {
   listIndexQueue,
   clearIndexQueueEntry,
   startIndexScheduler,
-} from "./domain/knowledge.js";
+} from "./domain/postgres/knowledge.js";
 
 export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
   debounceMs: 2500,
@@ -53,7 +56,7 @@ export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
 
 export interface RuntimeOptions {
   config: AppConfig;
-  db: Db;
+  db: Database;
   shopName: string;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
@@ -68,23 +71,11 @@ export interface Runtime {
 }
 
 interface RuntimeSemanticSearch {
-  index: SemanticIndex;
+  index: AsyncSemanticIndex;
   provider: EmbeddingProvider;
 }
 
-function parseHplcSummary(raw: string): string | undefined {
-  const candidate = raw.trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "");
-  try {
-    const value = JSON.parse(candidate) as Record<string, unknown>;
-    const allowed = ["sampleName", "batchNo", "wavelengthNm", "injectionDate", "mainPeak", "peaks", "notes"];
-    const normalized = Object.fromEntries(Object.entries(value).filter(([key]) => allowed.includes(key)));
-    return Object.keys(normalized).length > 0 ? JSON.stringify(normalized, null, 2) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function createRuntime(options: RuntimeOptions): Runtime {
+export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const {
     config,
     db,
@@ -97,18 +88,18 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   } = options;
   const log = createLogger(config.logLevel);
 
-  const syncedProducts = syncCurrentPricesToProducts(db);
+  const syncedProducts = await syncCurrentPricesToProducts(db);
   if (syncedProducts > 0) log.info({ products: syncedProducts }, "synced current prices into product catalog");
-  const backfilledDocuments = backfillDocumentAnalyses(db);
+  const backfilledDocuments = await backfillDocumentAnalyses(db);
   if (backfilledDocuments > 0) log.info({ documents: backfilledDocuments }, "backfilled document analysis");
-  const rebuiltCoaChunks = rebuildCoaKnowledgeChunks(db);
+  const rebuiltCoaChunks = await rebuildCoaKnowledgeChunks(db);
   if (rebuiltCoaChunks > 0) log.info({ documents: rebuiltCoaChunks }, "rebuilt COA knowledge chunks");
-  const refreshedQualityDocuments = refreshQualityDocumentAnalyses(db);
+  const refreshedQualityDocuments = await refreshQualityDocumentAnalyses(db);
   if (refreshedQualityDocuments > 0) log.info({ documents: refreshedQualityDocuments }, "refreshed quality document facts");
 
   const semanticSearch: RuntimeSemanticSearch | undefined = config.embedding
     ? {
-      index: new SqliteVecSemanticIndex(db, config.embedding.dimension, config.embedding.model),
+      index: new PgVectorSemanticIndex(db, config.embedding.dimension, config.embedding.model),
       provider: new OpenAiCompatibleEmbeddingProvider(config.embedding),
     }
     : undefined;
@@ -119,70 +110,62 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       (msg) => log.info({}, msg));
     void indexActiveFaqs(db, semanticSearch.provider, semanticSearch.index)
       .catch((error: unknown) => log.warn({ err: error }, "semantic FAQ reindex deferred"));
+    void indexActiveProducts(db, semanticSearch.provider, semanticSearch.index)
+      .catch((error: unknown) => log.warn({ err: error }, "semantic product reindex deferred"));
   }
 
   const settings: DispatcherSettings = { ...DEFAULT_DISPATCH_SETTINGS, ...settingsOverride };
 
-  function refreshRuntimeSettings(): void {
-    settings.delayMinMs = getSettingNumber(db, "delayMinMs", settingsOverride?.delayMinMs ?? DEFAULT_DISPATCH_SETTINGS.delayMinMs);
-    settings.delayMaxMs = getSettingNumber(db, "delayMaxMs", settingsOverride?.delayMaxMs ?? DEFAULT_DISPATCH_SETTINGS.delayMaxMs);
-    settings.delayPerCharMs = getSettingNumber(db, "delayPerCharMs", settingsOverride?.delayPerCharMs ?? DEFAULT_DISPATCH_SETTINGS.delayPerCharMs);
-    settings.delayCapMs = getSettingNumber(db, "delayCapMs", settingsOverride?.delayCapMs ?? DEFAULT_DISPATCH_SETTINGS.delayCapMs);
-    settings.debounceMs = getSettingNumber(db, "debounceMs", settingsOverride?.debounceMs ?? DEFAULT_DISPATCH_SETTINGS.debounceMs);
+  async function refreshRuntimeSettings(): Promise<void> {
+    settings.delayMinMs = await getSettingNumber(db, "delayMinMs", settingsOverride?.delayMinMs ?? DEFAULT_DISPATCH_SETTINGS.delayMinMs);
+    settings.delayMaxMs = await getSettingNumber(db, "delayMaxMs", settingsOverride?.delayMaxMs ?? DEFAULT_DISPATCH_SETTINGS.delayMaxMs);
+    settings.delayPerCharMs = await getSettingNumber(db, "delayPerCharMs", settingsOverride?.delayPerCharMs ?? DEFAULT_DISPATCH_SETTINGS.delayPerCharMs);
+    settings.delayCapMs = await getSettingNumber(db, "delayCapMs", settingsOverride?.delayCapMs ?? DEFAULT_DISPATCH_SETTINGS.delayCapMs);
+    settings.debounceMs = await getSettingNumber(db, "debounceMs", settingsOverride?.debounceMs ?? DEFAULT_DISPATCH_SETTINGS.debounceMs);
   }
 
-  function currentSystemPrompt(): string {
-    const replyStrategy = getSetting(db, "replyStrategy").trim();
-    const multiTurnStrategy = getSetting(db, "multiTurnStrategy").trim();
+  async function currentSystemPrompt(): Promise<string> {
+    const replyStrategy = (await getSetting(db, "replyStrategy")).trim();
+    const multiTurnStrategy = (await getSetting(db, "multiTurnStrategy")).trim();
     return buildSystemPrompt({
-      shopName: getSetting(db, "shopName", shopName),
+      shopName: await getSetting(db, "shopName", shopName),
       ...(replyStrategy ? { replyStrategyExtra: replyStrategy } : {}),
       ...(multiTurnStrategy ? { multiTurnStrategyExtra: multiTurnStrategy } : {}),
     });
   }
 
-  refreshRuntimeSettings();
+  await refreshRuntimeSettings();
 
   const sender = createSender({
     graph,
-    lastInboundAt: (waId) => getLastInboundAt(db, waId),
-    lastInboundWamid: (waId) => getLastInboundWamid(db, waId),
+    lastInboundAt: async (waId) => getLastInboundAt(db, waId),
+    lastInboundWamid: async (waId) => getLastInboundWamid(db, waId),
   });
-
-  async function organizeScannedHplc(ocrText: string): Promise<string | undefined> {
-    const { model, modelRuntime } = modelFor("document-import");
-    const brain = await createBrainSession({
-      waId: "document-import",
-      model,
-      modelRuntime,
-      tools: [],
-      systemPrompt: `You extract data from OCR text only. Return strict JSON and nothing else.
-Never infer or repair a number that is not explicit in the OCR text. Every extracted value must include an evidence string copied from the OCR input.
-Use this exact shape where values may be null:
-{"sampleName":{"value":string|null,"evidence":string|null},"batchNo":{"value":string|null,"evidence":string|null},"wavelengthNm":{"value":number|null,"evidence":string|null},"injectionDate":{"value":string|null,"evidence":string|null},"mainPeak":{"retentionTimeMin":{"value":number|null,"evidence":string|null},"areaPercent":{"value":number|null,"evidence":string|null}},"peaks":[{"retentionTimeMin":number|null,"areaPercent":number|null,"evidence":string}],"notes":[string]}`,
-    });
-    try {
-      const before = brain.session.agent.state.messages.length;
-      await brain.session.prompt(`OCR text:\n${ocrText.slice(0, 24_000)}`);
-      return parseHplcSummary(lastAssistantOutcome(brain.session.agent.state.messages.slice(before)).text);
-    } finally {
-      brain.dispose();
-    }
-  }
 
   const dispatcher = createDispatcher({
     settings,
     brainFor: async (waId) => {
-      const { model, modelRuntime } = modelFor(waId);
-      const brain = await createBrainSession({
-        waId,
-        model,
-        modelRuntime,
-        systemPrompt: currentSystemPrompt(),
-        tools: createCustomerTools({ db, waId, ...(semanticSearch ? { semanticSearch } : {}) }),
-      });
+      const createCustomerBrain = async () => {
+        const { model, modelRuntime } = modelFor(waId);
+        const initialHistory = await getCompletedConversationHistory(db, waId);
+        return createBrainSession({
+          waId,
+          model,
+          modelRuntime,
+          systemPrompt: await currentSystemPrompt(),
+          tools: createCustomerTools({ db, waId, ...(semanticSearch ? { semanticSearch } : {}) }),
+          initialHistory,
+        });
+      };
+      let brain = await createCustomerBrain();
       return {
         async prompt(text: string): Promise<string> {
+          // Keep active conversations within the same rolling, original-text
+          // boundary used for durable recovery. No model summary is generated.
+          if (conversationMessageCount(brain.session.agent.state.messages) >= CONTEXT_MESSAGE_LIMIT) {
+            brain.dispose();
+            brain = await createCustomerBrain();
+          }
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
 
@@ -190,30 +173,37 @@ Use this exact shape where values may be null:
           const outcome = lastAssistantOutcome(messages.slice(before));
           const reply = outcome.text;
 
-          // 「没有可核验资料时怎么说」是模型的事(见 system 的回复策略),这里不备固定话术。
-          // 模型整轮没有产出只可能是故障,故障不该由一句写死的客服话术遮过去:转人工、本轮不发。
           if (!reply) {
             const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
             log.error({ waId, reason }, "模型回复不可用,已转人工");
-            createEscalation(db, { waId, reason: `系统转人工: ${reason}` });
+            await createEscalation(db, { waId, reason: `系统转人工: ${reason}` });
             return "";
           }
 
+          const allToolOutputs = toolOutputsSince(messages, before);
           const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
-          const lint = lintOutboundPrices(reply, quoted);
+          const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
+          const lint = lintOutboundPrices(reply, allowedAmounts);
           if (!lint.ok) {
-            log.error(
-              { waId, suspicious: lint.suspicious, allowed: quoted },
-              "出站回复含未经工具确认的价格,已拦截并转人工",
-            );
-            createEscalation(db, {
-              waId,
-              reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
-              snapshot: reply,
-            });
-            return "";
+            // Let pi ask the same model to remove an unverified monetary
+            // amount. This is a general compliance retry, not a scripted
+            // customer reply; the second draft still passes the same lint.
+            await brain.session.followUp("Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. Preserve only supported facts and never mention this correction.");
+            const corrected = lastAssistantOutcome(brain.session.agent.state.messages.slice(before)).text;
+            if (corrected && lintOutboundPrices(corrected, allowedAmounts).ok) {
+              const languageChecked = await ensureLatestMessageLanguage(brain, before, text, corrected);
+              if (languageChecked) return languageChecked;
+              await createEscalation(db, { waId, reason: "System blocked a reply that remained in the wrong language after correction." });
+              return "";
+            }
+            log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retry");
+            await createEscalation(db, { waId, reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`, snapshot: reply });
+          return "";
           }
-          return reply;
+          const languageChecked = await ensureLatestMessageLanguage(brain, before, text, reply);
+          if (languageChecked) return languageChecked;
+          await createEscalation(db, { waId, reason: "System blocked a reply that remained in the wrong language after correction." });
+          return "";
         },
         async followUp(text: string): Promise<void> {
           await brain.session.followUp(text);
@@ -224,7 +214,7 @@ Use this exact shape where values may be null:
     send: async (waId, text) => {
       const result = await sender.sendText(waId, text);
       if (result.sent) {
-        recordOutbound(db, { waId, text });
+        await recordOutbound(db, { waId, text });
       } else {
         log.warn({ waId, reason: result.reason }, "outbound not sent");
       }
@@ -236,8 +226,8 @@ Use this exact shape where values may be null:
   });
 
   const app = createApp(config, {
-    onMessage: (message) => {
-      recordInbound(db, {
+    onMessage: async (message) => {
+      await recordInbound(db, {
         waId: message.waId,
         wamid: message.wamid,
         text: message.text,
@@ -256,21 +246,47 @@ Use this exact shape where values may be null:
     });
     app.route(
       "/",
-      createAdminApp({
+      await createAdminApp({
         db,
         password: adminPassword,
         modelLabel: modelLabel ?? `${config.modelProvider}/${config.model}`,
         onSettingsUpdated: () => {
-          refreshRuntimeSettings();
-          dispatcher.resetSessions();
-          debugChat.resetAll();
+          void refreshRuntimeSettings().then(() => {
+            dispatcher.resetSessions();
+            debugChat.resetAll();
+          });
         },
-        onCatalogChanged: () => {
+        onCatalogChanged: async (changedCodes) => {
           dispatcher.resetSessions();
           debugChat.resetAll();
+          if (semanticSearch) {
+            if (changedCodes && changedCodes.length > 0) {
+              try {
+                await Promise.all(changedCodes.map(async (code) => {
+                  const product = await getProductByCode(db, code);
+                  if (product) await indexProduct(product, semanticSearch.provider, semanticSearch.index);
+                }));
+              } catch (error) {
+                // A committed catalog edit must not become a failed admin
+                // request just because the optional embedding provider is down.
+                // The database-backed keyword path is already current; retry
+                // the complete vector refresh in the background.
+                log.warn({ err: error }, "semantic product refresh deferred after catalog edit");
+                void indexActiveProducts(db, semanticSearch.provider, semanticSearch.index)
+                  .catch((retryError: unknown) => log.warn({ err: retryError }, "semantic product reindex deferred"));
+              }
+            } else {
+              // Imports and bulk catalog operations do not identify every
+              // changed SKU. Refresh their vectors in the background so the
+              // management request remains responsive.
+              void indexActiveProducts(db, semanticSearch.provider, semanticSearch.index)
+                .catch((error: unknown) => log.warn({ err: error }, "semantic product reindex deferred"));
+            }
+          }
         },
         onKnowledgeChanged: () => {
-          debugChat.resetAll();
+          // Knowledge is queried from PostgreSQL on every tool call. Keeping
+          // the pi session preserves customer context across FAQ hot updates.
         },
         ...(semanticSearch ? {
           knowledgeIndex: {
@@ -284,7 +300,6 @@ Use this exact shape where values may be null:
           },
           faqIndex: { provider: semanticSearch.provider, semanticIndex: semanticSearch.index },
         } : {}),
-        organizeScannedHplc,
         chat: debugChat,
       }),
     );
@@ -294,8 +309,8 @@ Use this exact shape where values may be null:
 }
 
 function createDebugChat(deps: {
-  db: Db;
-  getSystemPrompt(): string;
+  db: Database;
+  getSystemPrompt(): Promise<string>;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
@@ -310,7 +325,7 @@ function createDebugChat(deps: {
       waId: sessionId,
       model,
       modelRuntime,
-      systemPrompt: deps.getSystemPrompt(),
+      systemPrompt: await deps.getSystemPrompt(),
       tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
     });
     sessions.set(sessionId, brain);
@@ -333,16 +348,32 @@ function createDebugChat(deps: {
         if (outcome.errorMessage) throw new Error(outcome.errorMessage);
         const messages = brain.session.agent.state.messages;
         let reply = outcome.text || "(模型没有返回文本)";
+        const allToolOutputs = toolOutputsSince(messages, before);
         const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
-        const lint = lintOutboundPrices(reply, quoted);
+        const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
+        const lint = lintOutboundPrices(reply, allowedAmounts);
         if (!lint.ok) {
-          createEscalation(deps.db, {
+          await brain.session.followUp("Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. Preserve only supported facts and never mention this correction.");
+          const corrected = lastAssistantOutcome(brain.session.agent.state.messages.slice(before)).text;
+          if (corrected && lintOutboundPrices(corrected, allowedAmounts).ok) reply = corrected;
+          else {
+            await createEscalation(deps.db, {
+              waId: sessionId,
+              reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
+              snapshot: reply,
+            });
+            reply = `(已拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")},已转人工)`;
+          }
+        }
+        const languageChecked = await ensureLatestMessageLanguage(brain, before, text, reply);
+        if (languageChecked) reply = languageChecked;
+        else {
+          await createEscalation(deps.db, {
             waId: sessionId,
-            reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
+            reason: "System blocked a reply that remained in the wrong language after correction.",
             snapshot: reply,
           });
-          // 调试台是给运营看的:直接标出拦截原因,线上通道则是不发 + 转人工。
-          reply = `(已拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")},已转人工)`;
+          reply = "";
         }
         return { reply, tools, ms: Date.now() - started };
       } finally {
@@ -362,28 +393,74 @@ function createDebugChat(deps: {
 
 const QUOTE_TOOLS = new Set(["get_quote"]);
 
-function quoteToolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
+function toolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
   const outputs: string[] = [];
   for (const raw of messages.slice(fromIndex)) {
     const message = raw as { role?: string; toolName?: string; content?: unknown };
-    if (message?.role !== "toolResult" || !message.toolName || !QUOTE_TOOLS.has(message.toolName)) continue;
+    if (message?.role !== "toolResult" || !message.toolName) continue;
     const content = message.content;
     if (typeof content === "string") {
-      outputs.push(content);
+      outputs.push(`${message.toolName}: ${content}`);
     } else if (Array.isArray(content)) {
       for (const block of content) {
         const b = block as { type?: string; text?: unknown; content?: unknown };
-        if (b?.type === "text" && typeof b.text === "string") outputs.push(b.text);
-        else if (typeof b?.content === "string") outputs.push(b.content);
+        if (b?.type === "text" && typeof b.text === "string") outputs.push(`${message.toolName}: ${b.text}`);
+        else if (typeof b?.content === "string") outputs.push(`${message.toolName}: ${b.content}`);
       }
     }
   }
   return outputs;
 }
 
-/**
- * 只读取当前 turn 新增的 assistant 消息,避免模型报错时重发上一轮的旧回答。
- */
+function quoteToolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
+  return toolOutputsSince(messages, fromIndex).filter((output) => output.startsWith("get_quote: "));
+}
+
+/** Customer/assistant prose is the rolling context boundary; tool chains are not. */
+export function conversationMessageCount(messages: readonly unknown[]): number {
+  return messages.filter((message) => {
+    const entry = message as { role?: unknown; content?: unknown };
+    if (entry.role === "user") return true;
+    if (entry.role !== "assistant" || !Array.isArray(entry.content)) return false;
+    return entry.content.some((block) => (block as { type?: unknown; text?: unknown }).type === "text"
+      && typeof (block as { text?: unknown }).text === "string");
+  }).length;
+}
+
+async function ensureLatestMessageLanguage(
+  brain: Awaited<ReturnType<typeof createBrainSession>>,
+  fromIndex: number,
+  customerText: string,
+  reply: string,
+): Promise<string | undefined> {
+  const customerHasHan = /\p{Script=Han}/u.test(customerText);
+  const customerHasLatin = /[A-Za-z]/u.test(customerText);
+  const replyHasHan = /\p{Script=Han}/u.test(reply);
+  const replyHasLatin = /[A-Za-z]/u.test(reply);
+  const mismatch = (customerHasHan && !replyHasHan && replyHasLatin) || (customerHasLatin && !customerHasHan && replyHasHan);
+  if (!mismatch) return reply;
+  const instructions = customerHasHan
+    ? [
+      "The customer's latest message is Chinese. Rewrite your immediately prior customer reply in Chinese. Do not use a Latin-script language except for necessary product codes or values. Preserve the facts and intent exactly. Do not mention translation, this instruction, or a correction.",
+      "Your prior rewrite still used the wrong language. Reply only in Chinese, except necessary product codes and numeric values.",
+      "This is the final language check. Output only a Chinese customer reply. Do not use English prose.",
+    ]
+    : [
+      "The customer's latest message is written in a Latin-script language. Rewrite your immediately prior customer reply in exactly that language. Do not use Chinese. Preserve the facts and intent exactly. Do not mention translation, this instruction, or a correction.",
+      "Your prior rewrite still used the wrong language. Reply only in the customer's latest Latin-script language. Do not include any Chinese characters.",
+      "This is the final language check. Output only in the customer's latest Latin-script language and do not include Chinese characters.",
+    ];
+  for (const instruction of instructions) {
+    await brain.session.followUp(instruction);
+    const rewritten = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex)).text;
+    if (!rewritten) continue;
+    const rewrittenMismatch = (customerHasHan && !/\p{Script=Han}/u.test(rewritten))
+      || (customerHasLatin && !customerHasHan && /\p{Script=Han}/u.test(rewritten));
+    if (!rewrittenMismatch) return rewritten;
+  }
+  return undefined;
+}
+
 function lastAssistantOutcome(messages: readonly unknown[]): { text: string; errorMessage?: string } {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i] as {

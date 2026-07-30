@@ -1,29 +1,30 @@
 import { extractPricesFromText } from "../src/admin/documentImport.js";
-import { createDb } from "../src/db/client.js";
-import { createPriceReviewBatch } from "../src/domain/priceReview.js";
+import "dotenv/config";
+import { createPostgresDb } from "../src/db/postgres.js";
+import { createPriceReviewBatch } from "../src/domain/postgres/priceReview.js";
 
-const path = process.argv[2] ?? "data/app.sqlite";
-const db = createDb(path);
-const documents = db.prepare(`SELECT d.id, d.title
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required");
+const db = await createPostgresDb(databaseUrl);
+const documents = (await db.query<{ id: string; title: string }>(`SELECT d.id, d.title
   FROM knowledge_documents d
   JOIN knowledge_document_analysis a ON a.document_id = d.id
   WHERE a.document_type = 'catalog'
-  ORDER BY d.id`).all() as Array<{ id: number; title: string }>;
+  ORDER BY d.id`)).rows;
 
 let batches = 0;
 let candidates = 0;
 for (const document of documents) {
   const filename = `知识库目录：${document.title}`;
-  const exists = db.prepare("SELECT 1 FROM price_review_batches WHERE filename = ? LIMIT 1").get(filename);
+  const exists = await db.query("SELECT 1 FROM price_review_batches WHERE filename = $1 LIMIT 1", [filename]);
   if (exists) continue;
-  const content = db.prepare("SELECT content FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index")
-    .all(document.id) as Array<{ content: string }>;
+  const content = (await db.query<{ content: string }>("SELECT content FROM knowledge_chunks WHERE document_id = $1 ORDER BY chunk_index", [document.id])).rows;
   const prices = extractPricesFromText(content.map((chunk) => chunk.content).join("\n"));
   if (prices.length === 0) continue;
-  createPriceReviewBatch(db, filename, prices);
+  await createPriceReviewBatch(db, filename, prices);
   batches++;
   candidates += prices.length;
 }
 
 console.log(`Created ${batches} review batch(es) with ${candidates} price candidate(s).`);
-db.close();
+await db.close();

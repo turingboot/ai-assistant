@@ -1,4 +1,4 @@
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 
 export interface ExtractedDocumentLink {
   pageNumber: number;

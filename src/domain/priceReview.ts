@@ -1,4 +1,4 @@
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 import { getProductByCode, getPriceRules, publishReviewedPriceRules, upsertProduct } from "./products.js";
 import { validatePriceRules, type PriceRule } from "./quote.js";
 

@@ -1,0 +1,72 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import "dotenv/config";
+import { Pool, type QueryResultRow } from "pg";
+import type { Database, SqlClient } from "../../src/db/database.js";
+
+class ScopedPostgresDatabase implements Database {
+  constructor(private readonly pool: Pool) {}
+
+  query<Result extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]) {
+    return this.pool.query<Result>(text, values as unknown[] | undefined);
+  }
+
+  async withTransaction<T>(operation: (client: SqlClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await operation(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
+
+export interface PostgresTestDatabase {
+  db: Database;
+  dispose(): Promise<void>;
+}
+
+/** A private schema per test file prevents cross-file state leakage in parallel Vitest runs. */
+export async function createPostgresTestDatabase(): Promise<PostgresTestDatabase> {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error("DATABASE_URL is required to run PostgreSQL tests");
+  const schema = `test_${randomUUID().replaceAll("-", "")}`;
+  const admin = new Pool({ connectionString });
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+
+  const pool = new Pool({
+    connectionString,
+    options: `-c search_path=${schema},public`,
+  });
+  const db = new ScopedPostgresDatabase(pool);
+  try {
+    for (const filename of ["001_postgres.sql", "002_postgres_indexes.sql", "003_product_vectors.sql"]) {
+      await db.query(await readFile(resolve("db", "migrations", filename), "utf8"));
+    }
+  } catch (error) {
+    await pool.end();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.end();
+    throw error;
+  }
+
+  return {
+    db,
+    async dispose(): Promise<void> {
+      await db.close();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.end();
+    },
+  };
+}

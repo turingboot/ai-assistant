@@ -4,31 +4,34 @@
  * 关键性质:它必须走**和真实客户完全相同**的提示与工具,
  * 否则在这里调好的效果不代表线上表现。
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertProduct } from "../../src/domain/products.js";
-import { upsertFaq } from "../../src/domain/faqs.js";
-import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
-import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/documentFacts.js";
-import { setSetting } from "../../src/domain/settings.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { upsertFaq } from "../../src/domain/postgres/faqs.js";
+import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
+import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
+import { setSetting } from "../../src/domain/postgres/settings.js";
 import { createRuntime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 
 const PASSWORD = "chat-pass";
 const auth = `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}`;
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
     priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 900, currency: "CNY", moq: 1 }],
   });
 });
+afterEach(async () => { await dispose(); });
 
-function makeApp(script: (faux: ReturnType<typeof createFauxBrainModel>) => void) {
+async function makeApp(script: (faux: ReturnType<typeof createFauxBrainModel>) => void) {
   const config = loadConfig({
     WHATSAPP_VERIFY_TOKEN: "vt",
     WHATSAPP_APP_SECRET: "s",
@@ -37,7 +40,7 @@ function makeApp(script: (faux: ReturnType<typeof createFauxBrainModel>) => void
   const faux = createFauxBrainModel();
   script(faux);
 
-  const runtime = createRuntime({
+  const runtime = await createRuntime({
     config,
     db,
     shopName: "测试商城",
@@ -46,10 +49,10 @@ function makeApp(script: (faux: ReturnType<typeof createFauxBrainModel>) => void
     graph: async () => ({ messageId: "x" }),
     settingsOverride: { debounceMs: 5, maxConcurrentTurns: 2, delayMinMs: 0, delayMaxMs: 0, delayPerCharMs: 0, delayCapMs: 0 },
   });
-  return runtime.app;
+  return (await runtime).app;
 }
 
-function ask(app: ReturnType<typeof makeApp>, message: string) {
+function ask(app: Awaited<ReturnType<typeof makeApp>>, message: string) {
   return app.request(`/admin/chat/ask?q=${encodeURIComponent(message)}`, {
     headers: { authorization: auth },
   });
@@ -57,7 +60,7 @@ function ask(app: ReturnType<typeof makeApp>, message: string) {
 
 describe("调试对话页", () => {
   it("英文 price list 走 agent 引导单品询价", async () => {
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "pricing" }),
       f.text("To provide an accurate quote, please share one product name or SKU and quantity."),
     ]));
@@ -70,7 +73,7 @@ describe("调试对话页", () => {
   });
 
   it("agent 用 tools 回答口语询价与目录类问题", async () => {
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "pricing" }),
       f.toolCall("get_quote", { query: "马克杯" }),
       f.text("陶瓷马克杯目前按规则可报价，请问您要多少件？"),
@@ -100,7 +103,7 @@ describe("调试对话页", () => {
       spec: "50mg*10vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 9900, currency: "USD", moq: 1 }],
     });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("search_products", { query: "组合" }),
       f.text("1. BTK20 - BPC 157 5mg+TB500 10mg+KPV 5mg (20mg*10vials)\n2. GLOW50 - BPC 157 5mg+GHK-CU 35mg+TB500 10mg (50mg*10vials)"),
       f.toolCall("get_quote", { product_code: "BTK20", quantity: 1 }),
@@ -134,7 +137,7 @@ describe("调试对话页", () => {
       spec: "10mg x 10 vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 8500, currency: "USD", moq: 1 }],
     });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("get_quote", { query: "BPC-157" }),
       f.text("1. BPC-5 - BPC-157 (5mg x 10 vials)\n2. BPC-10 - BPC-157 (10mg x 10 vials)"),
       f.text("Available specs are listed above; which one?"),
@@ -159,7 +162,7 @@ describe("调试对话页", () => {
       spec: "100mg x 10 vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 5500, currency: "USD", moq: 1 }],
     });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("get_quote", { query: "GHK-CU" }),
       f.text("I found GHK-CU (100mg x 10 vials). What quantity do you need?"),
       f.text("Volume tiers follow the published rules for GHK-CU."),
@@ -192,7 +195,7 @@ describe("调试对话页", () => {
         { minQty: 50, maxQty: null, unitPriceMinor: 9000, currency: "USD", moq: 1 },
       ],
     });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("get_quote", { query: "Retatrutide" }),
       f.text("1. RT10 - Retatrutide (10mg x 10 vials)\n2. RT20 - Retatrutide (20mg x 10 vials)"),
       f.toolCall("get_quote", { query: "RT20" }),
@@ -227,7 +230,7 @@ describe("调试对话页", () => {
       testReportUrl: "https://example.com/ret-02-report.pdf",
       priceRules: [],
     });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.toolCall("lookup_verified_fact", { kind: "report_link", product: "Retatrutide" }),
       f.text("Retatrutide 有多个规格：RET-01 (5mg) 与 RET-02 (10mg x 10 vials)。请告诉我要哪一个。"),
@@ -263,7 +266,7 @@ Processing method:
 *Sample.pmx`;
     const hplcId = importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
     saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.text("请提供产品名称或批号。"),
       f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "processing_method" }),
@@ -279,18 +282,18 @@ Processing method:
   });
 
   it("未鉴权访问被拒", async () => {
-    const app = makeApp((f) => f.setScript([f.text("hi")]));
+    const app = await makeApp((f) => f.setScript([f.text("hi")]));
     expect((await app.request("/admin/chat")).status).toBe(401);
   });
 
   it("空对话时显示提示", async () => {
-    const app = makeApp((f) => f.setScript([f.text("hi")]));
+    const app = await makeApp((f) => f.setScript([f.text("hi")]));
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("还没有对话");
   });
 
   it("调试对话表单会锁定重复提交", async () => {
-    const app = makeApp((f) => f.setScript([f.text("hi")]));
+    const app = await makeApp((f) => f.setScript([f.text("hi")]));
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain('id="chat-form"');
     expect(html).toContain("chatSubmitting");
@@ -303,7 +306,7 @@ Processing method:
   });
 
   it("发一条消息后,客户与机器人的话都显示出来", async () => {
-    const app = makeApp((f) =>
+    const app = await makeApp((f) =>
       f.setScript([
         f.toolCall("get_quote", { product_code: "SKU-001", quantity: 100 }),
         f.text("100 个是 9 元一个。"),
@@ -318,7 +321,7 @@ Processing method:
   });
 
   it("显示本轮调用了哪些工具(便于理解决策过程)", async () => {
-    const app = makeApp((f) =>
+    const app = await makeApp((f) =>
       f.setScript([
         f.toolCall("search_products", { query: "马克杯" }),
         f.text("找到了陶瓷马克杯。"),
@@ -331,14 +334,14 @@ Processing method:
   });
 
   it("显示当前模型标识", async () => {
-    const app = makeApp((f) => f.setScript([f.text("hi")]));
+    const app = await makeApp((f) => f.setScript([f.text("hi")]));
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
     expect(html).toContain("deepseek/deepseek-chat");
   });
 
   it("FAQ 经 retrieve_knowledge 后由 agent 转述", async () => {
     upsertFaq(db, { question: "支持无理由退货吗", answer: "不支持" });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "knowledge-rag" }),
       f.toolCall("retrieve_knowledge", { query: "支持无理由退货吗" }),
       f.text("关于您咨询的问题，不支持无理由退货。如需结合订单确认，请告诉我相关信息。"),
@@ -357,7 +360,7 @@ Processing method:
       title: "售后包装说明",
       content: "外箱如有破损，请在签收后 24 小时内拍照并联系客服处理。",
     });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("retrieve_knowledge", { query: "售后外箱如有破损，请在签收后 24 小时内拍照" }),
       f.text("请在签收后 24 小时内拍照并联系客服处理。"),
     ]));
@@ -369,7 +372,7 @@ Processing method:
   });
 
   it("lookup/search 无证据时 agent 按 skill 使用兜底语义（不编造 COA 数字）", async () => {
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "amino_acid_content" }),
       f.toolCall("retrieve_knowledge", { query: "Retatrutide的氨基酸含量多少", query_zh: "Retatrutide 氨基酸含量" }),
@@ -390,7 +393,7 @@ Processing method:
       testReportUrl: "https://example.com/retatrutide-coa.pdf",
       priceRules: [],
     });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.toolCall("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "purity_hplc" }),
       f.toolCall("lookup_verified_fact", { kind: "report_link", product: "Retatrutide" }),
@@ -405,7 +408,7 @@ Processing method:
   });
 
   it("保存设置后会重置调试会话", async () => {
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.text("您好"),
       f.toolCall("retrieve_knowledge", { query: "Retatrutide的氨基酸含量多少" }),
       f.text("UPDATED_FALLBACK_REPLY"),
@@ -431,7 +434,7 @@ Processing method:
       name: "陶瓷马克杯",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 1200, currency: "CNY", moq: 1 }],
     });
-    const app = makeApp((f) =>
+    const app = await makeApp((f) =>
       f.setScript([
         f.toolCall("search_products", { query: "MUG-350" }),
         f.text("找到了 MUG-350"),
@@ -446,7 +449,7 @@ Processing method:
   });
 
   it("多轮对话保留上下文", async () => {
-    const app = makeApp((f) => f.setScript([f.text("第一轮"), f.text("第二轮")]));
+    const app = await makeApp((f) => f.setScript([f.text("第一轮"), f.text("第二轮")]));
     await ask(app, "你好");
     await ask(app, "再问一句");
 
@@ -459,7 +462,7 @@ Processing method:
 
   it("FAQ 修改后，同一调试会话下一条消息经 retrieve_knowledge 取新答案", async () => {
     const faqId = upsertFaq(db, { question: "支持退换货吗", answer: "支持，签收后 7 天内可申请。" });
-    const app = makeApp((f) => f.setScript([
+    const app = await makeApp((f) => f.setScript([
       f.text("你好，有什么可以帮您？"),
       f.toolCall("retrieve_knowledge", { query: "支持退换货吗" }),
       f.text("支持，签收后 7 天内可申请。"),
@@ -479,7 +482,7 @@ Processing method:
   });
 
   it("清空后对话记录消失", async () => {
-    const app = makeApp((f) => f.setScript([f.text("hi")]));
+    const app = await makeApp((f) => f.setScript([f.text("hi")]));
     await ask(app, "你好");
     await app.request("/admin/chat/reset", { method: "post", headers: { authorization: auth } });
 
@@ -494,7 +497,7 @@ Processing method:
       WHATSAPP_APP_SECRET: "s",
       MODEL: "deepseek/deepseek-chat",
     });
-    const runtime = createRuntime({
+    const runtime = await createRuntime({
       config,
       db,
       shopName: "测试商城",
@@ -515,7 +518,7 @@ Processing method:
   });
 
   it("供应商在会话内返回错误时显示具体原因,不伪装成空回复", async () => {
-    const app = makeApp((f) => f.setScript([f.error("invalid x-api-key")]));
+    const app = await makeApp((f) => f.setScript([f.error("invalid x-api-key")]));
 
     const res = await ask(app, "你好");
     expect(res.status).toBe(500);
@@ -528,7 +531,7 @@ Processing method:
       WHATSAPP_APP_SECRET: "s",
       MODEL: "deepseek/deepseek-chat",
     });
-    const runtime = createRuntime({
+    const runtime = await createRuntime({
       config,
       db,
       shopName: "测试商城",
@@ -547,7 +550,7 @@ Processing method:
   });
 
   it("HTML 转义,防止消息内容破坏页面", async () => {
-    const app = makeApp((f) => f.setScript([f.text("ok")]));
+    const app = await makeApp((f) => f.setScript([f.text("ok")]));
     await ask(app, "<script>alert(1)</script>");
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();

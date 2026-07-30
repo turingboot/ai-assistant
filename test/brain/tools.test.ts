@@ -5,21 +5,23 @@
  *  - 价格只可能来自 get_quote 的规则引擎输出
  *  - wa_id 由服务端闭包注入,工具参数里根本没有客户身份字段
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertProduct } from "../../src/domain/products.js";
-import { upsertFaq } from "../../src/domain/faqs.js";
-import { listEscalations } from "../../src/domain/escalations.js";
-import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/documentFacts.js";
-import { importKnowledgeDocument } from "../../src/domain/knowledge.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { upsertFaq } from "../../src/domain/postgres/faqs.js";
+import { listEscalations } from "../../src/domain/postgres/escalations.js";
+import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
+import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
-import { createPriceVersion, publishPriceVersion } from "../../src/domain/priceVersions.js";
+import { createPriceVersion, publishPriceVersion } from "../../src/domain/postgres/priceVersions.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 const WA_ID = "8613800001111";
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
@@ -32,6 +34,7 @@ beforeEach(() => {
     ],
   });
 });
+afterEach(async () => { await dispose(); });
 
 function tools() {
   return createCustomerTools({ db, waId: WA_ID });
@@ -55,7 +58,7 @@ async function call(name: string, args: Record<string, unknown>): Promise<string
 }
 
 describe("能力清单", () => {
-  it("暴露受限的客服工具", () => {
+  it("暴露受限的客服工具", async () => {
     expect(tools().map((t) => t.name).sort()).toEqual([
       "escalate_to_human",
       "get_product_details",
@@ -74,7 +77,7 @@ describe("能力清单", () => {
     expect(await call("load_skill", { name: "nope" })).toMatch(/Unknown skill/i);
   });
 
-  it("没有任何工具接受客户身份参数(身份只能来自服务端)", () => {
+  it("没有任何工具接受客户身份参数(身份只能来自服务端)", async () => {
     for (const tool of tools()) {
       const props = Object.keys((tool.parameters as { properties?: object }).properties ?? {});
       for (const forbidden of ["wa_id", "waId", "customer_id", "customerId", "phone"]) {
@@ -276,8 +279,18 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
     expect(out).toContain("陶瓷马克杯");
   });
 
+  it("returns a matched product description as evidence", async () => {
+    await upsertProduct(db, { code: "AP10", name: "Adipotide", description: "healing medicine", priceRules: [] });
+    const out = await call("search_products", { query: "healing medicine" });
+    expect(out).toContain("AP10");
+    expect(out).toContain("Description: healing medicine");
+  });
+
   it("无命中时返回明确的空结果", async () => {
-    expect(await call("search_products", { query: "宇宙飞船" })).toMatch(/No product matches/i);
+    const out = await call("search_products", { query: "宇宙飞船" });
+    expect(out).toContain("INTERNAL product-search result");
+    expect(out).toContain("Do not mention searching");
+    expect(out).not.toContain("宇宙飞船");
   });
 
   it("详情包含规格但不暴露价格档位", async () => {
@@ -293,7 +306,7 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
 });
 
 describe("retrieve_knowledge(FR3.1 / FR3.2)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     upsertFaq(db, { question: "支持定制 logo 吗", answer: "支持,起订量 100 件,需提供矢量图。" });
     upsertFaq(db, { question: "发货时间", answer: "现货 48 小时内发出,定制款 7–10 个工作日。" });
   });
@@ -320,6 +333,7 @@ describe("retrieve_knowledge(FR3.1 / FR3.2)", () => {
     expect(output).toContain("Never mention FAQ, knowledge base, retrieval or hits to the customer");
   });
 });
+afterEach(async () => { await dispose(); });
 
 describe("scanned report retrieval", () => {
   it("flags an unreadable HPLC report instead of claiming it is missing", async () => {
@@ -339,7 +353,7 @@ describe("scanned report retrieval", () => {
 });
 
 describe("confirmed document fact tools", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     const content = "Certificate of Analysis\nProduct Retatrutide CAS No.: 2381089-83-2\nProduct No.: RET\nBatch No.: RET-26032001\nPurity: 99.8%";
     const documentId = importKnowledgeDocument(db, { scope: "product", title: "RET COA", content });
     saveDocumentAnalysis(db, documentId, "RET.pdf", analyzeDocument("RET COA", content));
@@ -498,6 +512,7 @@ Inj. volume:
     expect(out).not.toContain("99.8%");
   });
 });
+afterEach(async () => { await dispose(); });
 
 describe("escalate_to_human(FR1.4 / FR3.2)", () => {
   it("落库为待处理工单,并带上服务端的 wa_id", async () => {
