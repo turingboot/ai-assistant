@@ -10,20 +10,20 @@ let dispose: () => Promise<void>;
 
 beforeEach(async () => {
   const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
-  upsertProduct(db, { code: "CUP-500", name: "保温杯", priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 1500, currency: "USD", moq: null }] });
+  await upsertProduct(db, { code: "CUP-500", name: "保温杯", priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 1500, currency: "USD", moq: null }] });
 });
 afterEach(async () => { await dispose(); });
 
 describe("文档价格待确认", () => {
   it("只有唯一匹配产品的完整价格行才能确认并立即用于报价", async () => {
-    const batchId = createPriceReviewBatch(db, "catalog.pdf", [
+    const batchId = await createPriceReviewBatch(db, "catalog.pdf", [
       { productCode: "CUP-500", minQty: 1, maxQty: 99, unitPriceMinor: 1200, currency: "USD", moq: null },
       { productCode: "CUP-500", minQty: 100, maxQty: null, unitPriceMinor: 900, currency: "USD", moq: null },
     ]);
-    expect(getPriceReviewBatch(db, batchId)?.candidates.map((candidate) => candidate.status)).toEqual(["ready", "ready"]);
-    expect(applyPriceReviewBatch(db, batchId)).toEqual({ ok: true });
-    expect(quoteForProduct(db, "CUP-500", 100)).toMatchObject({ status: "ok", unitPriceMinor: 900 });
-    const versions = listPriceRuleVersions(db, getProductByCode(db, "CUP-500")!.id);
+    expect((await getPriceReviewBatch(db, batchId))?.candidates.map((candidate) => candidate.status)).toEqual(["ready", "ready"]);
+    expect(await applyPriceReviewBatch(db, batchId)).toEqual({ ok: true });
+    expect(await quoteForProduct(db, "CUP-500", 100)).toMatchObject({ status: "ok", unitPriceMinor: 900 });
+    const versions = await listPriceRuleVersions(db, (await getProductByCode(db, "CUP-500"))!.id);
     expect(versions.filter((version) => version.status === "active")).toEqual(expect.arrayContaining([
       expect.objectContaining({ minQty: 1, maxQty: 99, unitPriceMinor: 1200, source: "document_review" }),
       expect.objectContaining({ minQty: 100, maxQty: null, unitPriceMinor: 900, source: "document_review" }),
@@ -32,17 +32,17 @@ describe("文档价格待确认", () => {
   });
 
   it("未知 SKU 不会被确认，更不会生成报价规则", async () => {
-    const batchId = createPriceReviewBatch(db, "catalog.pdf", [{ productCode: "UNKNOWN", minQty: 1, maxQty: null, unitPriceMinor: 1200, currency: "USD", moq: null }]);
-    expect(getPriceReviewBatch(db, batchId)?.candidates[0]).toMatchObject({ status: "needs_product" });
-    expect(applyPriceReviewBatch(db, batchId).ok).toBe(true);
-    expect(quoteForProduct(db, "UNKNOWN", 1)).toMatchObject({ status: "ok", unitPriceMinor: 1200 });
+    const batchId = await createPriceReviewBatch(db, "catalog.pdf", [{ productCode: "UNKNOWN", minQty: 1, maxQty: null, unitPriceMinor: 1200, currency: "USD", moq: null }]);
+    expect((await getPriceReviewBatch(db, batchId))?.candidates[0]).toMatchObject({ status: "needs_product" });
+    expect((await applyPriceReviewBatch(db, batchId)).ok).toBe(true);
+    expect(await quoteForProduct(db, "UNKNOWN", 1)).toMatchObject({ status: "ok", unitPriceMinor: 1200 });
   });
 
   it("管理员补充产品后，可直接重新确认原待审价格", async () => {
-    const batchId = createPriceReviewBatch(db, "catalog.pdf", [{ productCode: "RT5", minQty: 1, maxQty: null, unitPriceMinor: 5400, currency: "USD", moq: null }]);
-    upsertProduct(db, { code: "RT5", name: "Retatrutide 5mg", priceRules: [] });
-    expect(applyPriceReviewBatch(db, batchId)).toEqual({ ok: true });
-    expect(quoteForProduct(db, "RT5", 1)).toMatchObject({ status: "ok", unitPriceMinor: 5400 });
+    const batchId = await createPriceReviewBatch(db, "catalog.pdf", [{ productCode: "RT5", minQty: 1, maxQty: null, unitPriceMinor: 5400, currency: "USD", moq: null }]);
+    await upsertProduct(db, { code: "RT5", name: "Retatrutide 5mg", priceRules: [] });
+    expect(await applyPriceReviewBatch(db, batchId)).toEqual({ ok: true });
+    expect(await quoteForProduct(db, "RT5", 1)).toMatchObject({ status: "ok", unitPriceMinor: 5400 });
   });
 });
 
