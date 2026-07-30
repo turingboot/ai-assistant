@@ -1,50 +1,35 @@
-﻿# Render Blueprint — 一键部署 AI Assistant + pgvector 数据库
-# 在 Render Dashboard → Blueprints → 连接此仓库即可
+# Render Blueprint - deploy AI Assistant with managed PostgreSQL.
+# Set sync:false secrets in the Render dashboard after creating the blueprint.
+
+databases:
+  - name: ai-assistant-db
+    databaseName: ai_assistant
+    user: ai_assistant
+    postgresMajorVersion: "16"
 
 services:
-  # ── PostgreSQL + pgvector（内部服务，不暴露公网）──
-  - type: pserv
-    name: ai-assistant-db
-    runtime: image
-    image:
-      owner: pgvector
-      name: pgvector/pgvector:pg16
-    envVars:
-      - key: POSTGRES_DB
-        value: ai_assistant
-      - key: POSTGRES_USER
-        value: ai_assistant
-      - key: POSTGRES_PASSWORD
-        value: 123456
-    disk:
-      name: db-data
-      mountPath: /var/lib/postgresql/data
-      sizeGB: 20
-
-  # ── Node.js 应用（公网 Web 服务）──
   - type: web
     name: ai-assistant
     runtime: docker
     repo: https://github.com/weilxl/ai-assistant
     envVars:
       - key: DATABASE_URL
-        value: postgresql://ai_assistant:123456@ai-assistant-db:5432/ai_assistant
+        fromDatabase:
+          name: ai-assistant-db
+          property: connectionString
       - key: MODEL
         value: deepseek/deepseek-v4-pro
       - key: DEEPSEEK_API_KEY
         sync: false
-        value: sk-2c115743786a406f9e97ef71747ab6a1
       - key: ADMIN_PASSWORD
         sync: false
-        value: admin123
       - key: EMBEDDING_API_URL
         value: https://open.bigmodel.cn/api/paas/v4/embeddings
       - key: EMBEDDING_API_KEY
         sync: false
-        value: 7395045f656f4d9f8970c0d4fbc72dbb.fN175L4BaZzzSJ09
       - key: EMBEDDING_MODEL
         value: embedding-3
       - key: EMBEDDING_DIMENSION
         value: "2048"
       - key: WHATSAPP_VERIFY_TOKEN
-        value: your_verify_token_here
+        sync: false

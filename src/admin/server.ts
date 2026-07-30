@@ -663,8 +663,11 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         if (report.okRows > 0) await onCatalogChanged?.();
         return c.html(layout("导入结果", "/admin/import", `<div class="card"><h2>导入完成</h2><p>成功 ${report.okRows} 条，失败 ${report.failedRows} 条。</p>${report.errors.map((error) => `<p class="hint">第 ${error.rowNumber} 行：${escapeHtml(error.message)}</p>`).join("")}<a href="/admin/products">返回产品列表</a></div>`));
       }
-      const content = await extractDocumentText(buffer, file.name);
-      if (extension === "pdf" && isExplicitPriceTable(content)) {
+      // Resolve the document text through the same native/local/Baidu OCR
+      // fallback used by knowledge imports before classifying PDF content.
+      // This keeps scanned PDFs from failing before the Baidu fallback runs.
+      const knowledgeText = await extractKnowledgeDocumentText(buffer, file.name);
+      if (extension === "pdf" && isExplicitPriceTable(knowledgeText.content)) {
         try {
           const priceFile = new File([new Uint8Array(buffer)], file.name, { type: file.type || "application/pdf" });
           const result = await importPricePdf(db, priceFile);
@@ -673,7 +676,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
           return c.html(await unifiedImportPage([error instanceof Error ? error.message : "价格表解析失败"]), 400);
         }
       }
-      const knowledgeText = await extractKnowledgeDocumentText(buffer, file.name);
       const detected = analyzeDocument(file.name, knowledgeText.content);
       const documentId = await importKnowledgeDocument(db, {
         scope: "general",
