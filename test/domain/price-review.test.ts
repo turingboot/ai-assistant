@@ -1,18 +1,21 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch } from "../../src/domain/priceReview.js";
-import { getProductByCode, listPriceRuleVersions, quoteForProduct, upsertProduct } from "../../src/domain/products.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch } from "../../src/domain/postgres/priceReview.js";
+import { getProductByCode, listPriceRuleVersions, quoteForProduct, upsertProduct } from "../../src/domain/postgres/products.js";
 import { extractPricesFromText } from "../../src/admin/documentImport.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   upsertProduct(db, { code: "CUP-500", name: "保温杯", priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 1500, currency: "USD", moq: null }] });
 });
+afterEach(async () => { await dispose(); });
 
 describe("文档价格待确认", () => {
-  it("只有唯一匹配产品的完整价格行才能确认并立即用于报价", () => {
+  it("只有唯一匹配产品的完整价格行才能确认并立即用于报价", async () => {
     const batchId = createPriceReviewBatch(db, "catalog.pdf", [
       { productCode: "CUP-500", minQty: 1, maxQty: 99, unitPriceMinor: 1200, currency: "USD", moq: null },
       { productCode: "CUP-500", minQty: 100, maxQty: null, unitPriceMinor: 900, currency: "USD", moq: null },
@@ -28,14 +31,14 @@ describe("文档价格待确认", () => {
     expect(versions.some((version) => version.status === "superseded" && version.unitPriceMinor === 1500)).toBe(true);
   });
 
-  it("未知 SKU 不会被确认，更不会生成报价规则", () => {
+  it("未知 SKU 不会被确认，更不会生成报价规则", async () => {
     const batchId = createPriceReviewBatch(db, "catalog.pdf", [{ productCode: "UNKNOWN", minQty: 1, maxQty: null, unitPriceMinor: 1200, currency: "USD", moq: null }]);
     expect(getPriceReviewBatch(db, batchId)?.candidates[0]).toMatchObject({ status: "needs_product" });
     expect(applyPriceReviewBatch(db, batchId).ok).toBe(true);
     expect(quoteForProduct(db, "UNKNOWN", 1)).toMatchObject({ status: "ok", unitPriceMinor: 1200 });
   });
 
-  it("管理员补充产品后，可直接重新确认原待审价格", () => {
+  it("管理员补充产品后，可直接重新确认原待审价格", async () => {
     const batchId = createPriceReviewBatch(db, "catalog.pdf", [{ productCode: "RT5", minQty: 1, maxQty: null, unitPriceMinor: 5400, currency: "USD", moq: null }]);
     upsertProduct(db, { code: "RT5", name: "Retatrutide 5mg", priceRules: [] });
     expect(applyPriceReviewBatch(db, batchId)).toEqual({ ok: true });
@@ -44,7 +47,7 @@ describe("文档价格待确认", () => {
 });
 
 describe("文本报价表提取", () => {
-  it("在 SKU 上下文中提取完整的数量档位与币种", () => {
+  it("在 SKU 上下文中提取完整的数量档位与币种", async () => {
     const prices = extractPricesFromText("SKU: CUP-500\n1-99 件: 12 USD\n100 件以上: 9 USD");
     expect(prices).toEqual([
       { productCode: "CUP-500", minQty: 1, maxQty: 99, unitPriceMinor: 1200, currency: "USD", moq: null },
@@ -52,7 +55,7 @@ describe("文本报价表提取", () => {
     ]);
   });
 
-  it("将单价目录行提取为待审核候选，不猜测多档位表格", () => {
+  it("将单价目录行提取为待审核候选，不猜测多档位表格", async () => {
     const prices = extractPricesFromText("RT5 Retatrutide 5mg*10vials $54.00");
     expect(prices).toContainEqual({
       productCode: "RT5",
@@ -66,7 +69,7 @@ describe("文本报价表提取", () => {
     });
   });
 
-  it("识别跨行的目录货号、规格和价格，不把包装数量当成采购数量", () => {
+  it("识别跨行的目录货号、规格和价格，不把包装数量当成采购数量", async () => {
     const prices = extractPricesFromText("RT5\nRetatrutide\n5mg*10vials $54.00\nRT10 10mg*10vials $88.00\nTR5\nTirzepatide\n5mg*10vials $40.00");
     expect(prices).toEqual([
       { productCode: "RT5", productName: "Retatrutide", specification: "5mg*10vials", minQty: 1, maxQty: null, unitPriceMinor: 5400, currency: "USD", moq: null },

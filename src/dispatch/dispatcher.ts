@@ -31,7 +31,7 @@ export interface DispatcherSettings extends DelaySettings {
   maxConcurrentTurns: number;
   /** 会话缓存容量(默认 200) */
   sessionCacheSize?: number;
-  /** 会话空闲逐出时长(默认 30 分钟) */
+  /** 会话空闲逐出时长(默认 2 小时；逐出后由持久历史回灌) */
   sessionIdleMs?: number;
 }
 
@@ -75,7 +75,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
   // 会话缓存:保住上下文与 prompt cache;空闲逐出释放内存
   const sessions = new LRUCache<string, DispatcherBrain>({
     max: settings.sessionCacheSize ?? 200,
-    ttl: settings.sessionIdleMs ?? 30 * 60 * 1000,
+    ttl: settings.sessionIdleMs ?? 2 * 60 * 60 * 1000,
     updateAgeOnGet: true,
     dispose: (brain) => brain.dispose(),
   });

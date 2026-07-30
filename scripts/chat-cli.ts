@@ -11,13 +11,15 @@
 import { createInterface } from "node:readline/promises";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
-import { createDb } from "../src/db/client.js";
+import "dotenv/config";
+import { createPostgresDb } from "../src/db/postgres.js";
 import { createBrainSession, type BrainSession } from "../src/brain/agent.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";
-import { getSetting } from "../src/domain/settings.js";
+import { getSetting } from "../src/domain/postgres/settings.js";
 
-const dbPath = process.argv[2] ?? process.env.DB_PATH ?? "data/app.sqlite";
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required");
 const modelId = process.env.MODEL ?? "claude-opus-4-8";
 const waId = process.env.WA_ID ?? "8613800000000";
 
@@ -29,7 +31,7 @@ if (!process.env.ANTHROPIC_API_KEY) {
   process.exit(1);
 }
 
-const db = createDb(dbPath);
+const db = await createPostgresDb(databaseUrl);
 const modelRuntime = await ModelRuntime.create();
 const model = modelRuntime.getModel("anthropic", modelId);
 if (!model) {
@@ -38,7 +40,7 @@ if (!model) {
 }
 
 const systemPrompt = buildSystemPrompt({
-  shopName: getSetting(db, "shopName"),
+  shopName: await getSetting(db, "shopName"),
 });
 
 async function newSession(): Promise<BrainSession> {
@@ -86,7 +88,7 @@ function lastAssistantText(messages: readonly unknown[]): string {
 let brain = await newSession();
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 
-console.log(`\n\x1b[1m客服对话调试\x1b[0m  数据库 ${dbPath}  模型 ${modelId}  客户号 ${waId}`);
+console.log(`\n\x1b[1m客服对话调试\x1b[0m  数据库 PostgreSQL  模型 ${modelId}  客户号 ${waId}`);
 console.log("试试:马克杯 100 个多少钱 / 能便宜点吗 / 发货要多久 / How much for 500?");
 console.log("命令:/new 重开会话  /quit 退出\n");
 
@@ -114,3 +116,4 @@ for (;;) {
 
 brain.dispose();
 rl.close();
+await db.close();

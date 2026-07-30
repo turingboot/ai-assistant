@@ -5,7 +5,7 @@ export interface AppConfig {
   modelProvider: string;
   /** 模型 id,如 claude-opus-4-8 / deepseek-chat */
   model: string;
-  dbPath: string;
+  databaseUrl: string | undefined;
   shopName: string;
   adminPassword: string | undefined;
   anthropicApiKey: string | undefined;
@@ -70,7 +70,7 @@ export function loadConfig(env: Env): AppConfig {
     port,
     logLevel: env.LOG_LEVEL ?? "info",
     ...parseModel(env.MODEL ?? "anthropic/claude-opus-4-8"),
-    dbPath: env.DB_PATH ?? "data/app.sqlite",
+    databaseUrl: env.DATABASE_URL,
     shopName: env.SHOP_NAME ?? "本店",
     adminPassword: env.ADMIN_PASSWORD,
     anthropicApiKey: env.ANTHROPIC_API_KEY,

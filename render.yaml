@@ -1,21 +1,33 @@
 services:
+  - type: pserv
+    name: ai-assistant-db
+    runtime: image
+    image:
+      owner: pgvector
+      name: pgvector/pgvector:pg16
+    envVars:
+      - key: POSTGRES_DB
+        value: ai_assistant
+      - key: POSTGRES_USER
+        value: ai_assistant
+      - key: POSTGRES_PASSWORD
+        sync: false
+    disk:
+      name: db-data
+      mountPath: /var/lib/postgresql/data
+      sizeGB: 20
   - type: web
     name: ai-assistant
     runtime: docker
     repo: https://github.com/weilxl/ai-assistant
-    branch: codex/new-know
-    plan: free
-    healthCheckPath: /health
     envVars:
-      - key: PORT
-        value: '3000'
-      - key: DB_PATH
-        value: /app/data/app.sqlite
+      - key: DATABASE_URL
+        value: postgresql://ai_assistant:123456@ai-assistant-db:5432/ai_assistant
       - key: MODEL
-        value: deepseek/deepseek-v4-flash
+        value: deepseek/deepseek-v4-pro
       - key: DEEPSEEK_API_KEY
         sync: false
-      - key: ANTHROPIC_API_KEY
+      - key: ADMIN_PASSWORD
         sync: false
       - key: EMBEDDING_API_URL
         value: https://open.bigmodel.cn/api/paas/v4/embeddings
@@ -27,9 +39,3 @@ services:
         value: '2048'
       - key: WHATSAPP_VERIFY_TOKEN
         sync: false
-      - key: ADMIN_PASSWORD
-        sync: false
-    disk:
-      name: sqlite-data
-      mountPath: /app/data
-      sizeGB: 1

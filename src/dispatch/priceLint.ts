@@ -69,3 +69,11 @@ export function extractQuotedAmounts(toolOutputs: readonly string[]): string[] {
   }
   return amounts;
 }
+
+/** Amounts explicitly authorized by a matched, non-product shipping FAQ. */
+export function extractAuthorizedShippingPolicyAmounts(toolOutputs: readonly string[]): string[] {
+  return toolOutputs.flatMap((output) => {
+    const match = /\[AUTHORIZED_SHIPPING_POLICY_AMOUNTS:\s*([^\]]+)\]/u.exec(output);
+    return match ? match[1]!.split("|").map((amount) => amount.trim()).filter(Boolean) : [];
+  });
+}

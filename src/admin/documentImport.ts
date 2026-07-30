@@ -314,7 +314,7 @@ export async function extractDocumentText(buffer: Buffer, filename: string): Pro
   throw new Error("当前仅支持 PDF、Word、TXT、Markdown、CSV 和 Excel 文件");
 }
 
-export type KnowledgeSourceType = "native_pdf" | "ocr_pdf" | "docx" | "text";
+export type KnowledgeSourceType = "native_pdf" | "ocr_pdf" | "baidu_ocr_pdf" | "docx" | "text";
 
 export interface KnowledgeTextExtraction {
   content: string;
@@ -353,8 +353,28 @@ function runProcess(command: string, args: string[]): Promise<string> {
 function ocrContent(pages: OcrPage[]): string {
   return pages.map((page) => [
     `-- ${page.pageNumber} of ${pages.length} --`,
-    ...page.lines.map((line) => line.text),
+    // OCR engines return detection order, which is unreliable for a table.
+    // Rebuild visual rows from bounding boxes so deterministic COA/HPLC
+    // parsers receive "item specification result" and peak rows.
+    ...ocrRows(page.lines),
   ].join("\n")).join("\n\n").trim();
+}
+
+function ocrRows(lines: OcrLine[]): string[] {
+  const positioned = lines.map((line) => ({
+    ...line,
+    x: line.bbox.length >= 2 ? line.bbox.filter((_, index) => index % 2 === 0).reduce((sum, value) => sum + value, 0) / (line.bbox.length / 2) : 0,
+    y: line.bbox.length >= 2 ? line.bbox.filter((_, index) => index % 2 === 1).reduce((sum, value) => sum + value, 0) / (line.bbox.length / 2) : Number.POSITIVE_INFINITY,
+  })).sort((left, right) => left.y - right.y || left.x - right.x);
+  const rows: Array<Array<typeof positioned[number]>> = [];
+  for (const line of positioned) {
+    const row = rows.at(-1);
+    const rowY = row?.reduce((sum, item) => sum + item.y, 0) ?? 0;
+    const averageY = row ? rowY / row.length : Number.NaN;
+    if (!row || !Number.isFinite(line.y) || Math.abs(line.y - averageY) > 14) rows.push([line]);
+    else row.push(line);
+  }
+  return rows.map((row) => row.sort((left, right) => left.x - right.x).map((line) => line.text).join(" "));
 }
 
 async function extractScannedPdfText(buffer: Buffer, filename: string): Promise<string> {
@@ -379,17 +399,61 @@ async function extractScannedPdfText(buffer: Buffer, filename: string): Promise<
   }
 }
 
+/**
+ * Optional last-resort OCR adapter. Credentials remain configuration only;
+ * normal imports never leave the host when the native/local adapters succeed.
+ */
+async function extractBaiduOcrText(buffer: Buffer): Promise<string> {
+  const apiKey = process.env.BAIDU_OCR_API_KEY;
+  const secretKey = process.env.BAIDU_OCR_SECRET_KEY;
+  if (!apiKey || !secretKey) throw new Error("Baidu OCR fallback is not configured");
+  const tokenUrl = new URL("https://aip.baidubce.com/oauth/2.0/token");
+  tokenUrl.searchParams.set("grant_type", "client_credentials");
+  tokenUrl.searchParams.set("client_id", apiKey);
+  tokenUrl.searchParams.set("client_secret", secretKey);
+  const tokenResponse = await fetch(tokenUrl, { signal: AbortSignal.timeout(Number(process.env.BAIDU_OCR_TIMEOUT_MS ?? 12_000)) });
+  const tokenPayload = await tokenResponse.json() as { access_token?: unknown; error_description?: unknown };
+  if (!tokenResponse.ok || typeof tokenPayload.access_token !== "string") {
+    throw new Error(`Baidu OCR authentication failed: ${String(tokenPayload.error_description ?? tokenResponse.status)}`);
+  }
+  const body = new URLSearchParams({ pdf_file: buffer.toString("base64") });
+  const response = await fetch(`https://aip.baidubce.com/rest/2.0/ocr/v1/accurate_basic?access_token=${encodeURIComponent(tokenPayload.access_token)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+    signal: AbortSignal.timeout(Number(process.env.BAIDU_OCR_TIMEOUT_MS ?? 12_000)),
+  });
+  const payload = await response.json() as { words_result?: Array<{ words?: unknown }>; error_msg?: unknown };
+  const content = (payload.words_result ?? []).map((row) => typeof row.words === "string" ? row.words.trim() : "").filter(Boolean).join("\n");
+  if (!response.ok || !content) throw new Error(`Baidu OCR failed: ${String(payload.error_msg ?? response.status)}`);
+  return content;
+}
+
 /** Knowledge imports use OCR only when a PDF has no meaningful text layer. */
 export async function extractKnowledgeDocumentText(buffer: Buffer, filename: string): Promise<KnowledgeTextExtraction> {
   const extension = filename.split(".").pop()?.toLowerCase();
-  const native = await extractDocumentText(buffer, filename);
+  let native = "";
+  try {
+    native = await extractDocumentText(buffer, filename);
+  } catch (error) {
+    if (extension !== "pdf") throw error;
+  }
   if (extension !== "pdf") {
     return { content: native, sourceType: extension === "docx" ? "docx" : "text" };
   }
   const meaningfulCharacters = native.replace(/\s+/gu, "").length;
   if (meaningfulCharacters >= 120) return { content: native, sourceType: "native_pdf" };
-  const content = await extractScannedPdfText(buffer, filename);
-  return { content, sourceType: "ocr_pdf" };
+  try {
+    const content = await extractScannedPdfText(buffer, filename);
+    return { content, sourceType: "ocr_pdf" };
+  } catch (localError) {
+    try {
+      const content = await extractBaiduOcrText(buffer);
+      return { content, sourceType: "baidu_ocr_pdf" };
+    } catch (baiduError) {
+      throw new Error(`No readable PDF text: local OCR failed (${localError instanceof Error ? localError.message : String(localError)}); Baidu fallback failed (${baiduError instanceof Error ? baiduError.message : String(baiduError)})`);
+    }
+  }
 }
 
 export async function extractPdfLinks(buffer: Buffer, filename: string): Promise<ExtractedDocumentLink[]> {

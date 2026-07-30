@@ -1,4 +1,4 @@
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 
 export type DocumentType = "catalog" | "coa" | "hplc" | "general";
 export type ExtractionStatus = "ready" | "needs_review" | "failed";
@@ -43,7 +43,7 @@ export interface StoredDocumentAnalysis {
   documentType: DocumentType;
   extractionStatus: ExtractionStatus;
   sourceFilename: string | null;
-  sourceType: "native_pdf" | "ocr_pdf" | "docx" | "text" | "manual";
+  sourceType: "native_pdf" | "ocr_pdf" | "baidu_ocr_pdf" | "docx" | "text" | "manual";
   summary: string;
   createdAt: number;
   updatedAt: number;
@@ -53,6 +53,10 @@ function qualityFieldKey(label: string): string {
   return label.trim().toLowerCase()
     .replace(/[^a-z0-9]+/gu, "_")
     .replace(/^_+|_+$/gu, "");
+}
+
+function qualityValue(specification: string, result: string, conclusion = "Conforms"): string {
+  return `Specification: ${specification}\nResult: ${result}\nConclusion: ${conclusion}`;
 }
 
 const COMMON_COA_TEST_LABELS = [
@@ -167,12 +171,124 @@ function coaFacts(content: string): ParsedDocumentFact[] {
     const evidence = `Product ${product.name}`;
     facts.unshift({ ...context, field: "product_name", value: product.name, evidence, ...(content.indexOf(evidence) < 0 ? {} : { pageNumber: pageNumberAt(content, content.indexOf(evidence)) }) });
   }
-  return facts;
+  return [...facts, ...inlineCoaTableFacts(content, context), ...coaTableFacts(content, context)];
 }
+
+/** Parse an actual ITEMS / SPECIFICATIONS / RESULTS row without inventing a schema per supplier. */
+function inlineCoaTableFacts(
+  content: string,
+  context: Omit<ParsedDocumentFact, "field" | "value" | "evidence">,
+): ParsedDocumentFact[] {
+  const lines = content.replace(/\r\n/gu, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
+  const header = lines.findIndex((line) => /\bitems?\b.*\bspecifications?\b.*\bresults?\b/iu.test(line));
+  if (header < 0) return [];
+  const labels = [...COMMON_COA_TEST_LABELS].sort((left, right) => right.length - left.length)
+    .map((label) => label.replace(/[()]/gu, "\\$&")).join("|");
+  const matcher = new RegExp(`^(${labels})\\s+(.+?)\\s+(\\S+)$`, "iu");
+  const parsed: ParsedDocumentFact[] = [];
+  for (const line of lines.slice(header + 1)) {
+    const match = matcher.exec(line);
+    if (!match) continue;
+    const item = match[1]!.trim();
+    const specification = match[2]!.trim();
+    const result = match[3]!.trim();
+    const offset = content.indexOf(line);
+    parsed.push({
+      ...context,
+      factType: "quality_result",
+      field: qualityFieldKey(item),
+      value: qualityValue(specification, result),
+      evidence: line,
+      ...(offset < 0 ? {} : { pageNumber: pageNumberAt(content, offset) }),
+      confidence: 0.98,
+      status: "confirmed",
+    });
+  }
+  return parsed;
+}
+
+/**
+ * COA reports commonly flatten a three-column table into an item/specification
+ * block followed by an equally-sized result block. Keep the source labels in
+ * every fact so callers can query either a section (Amino acid content) or an
+ * individual item (Tyr) without relying on a customer-language word list.
+ */
+function coaTableFacts(
+  content: string,
+  context: Omit<ParsedDocumentFact, "field" | "value" | "evidence">,
+): ParsedDocumentFact[] {
+  const lines = content.replace(/\r\n/gu, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
+  const sectionStart = lines.findIndex((line) => /^amino\s+acid\s+content$/iu.test(line));
+  if (sectionStart < 0) return [];
+
+  const section = lines[sectionStart]!;
+  const entries: Array<{ item: string; specification: string }> = [];
+  let index = sectionStart + 1;
+  for (; index < lines.length; index++) {
+    const match = /^([^:]{1,80}):\s*(.+)$/u.exec(lines[index]!);
+    if (!match) break;
+    entries.push({ item: match[1]!.trim(), specification: match[2]!.trim() });
+  }
+  if (entries.length === 0) return [];
+
+  const resultLines = lines.slice(index);
+  const observedResults: string[] = [];
+  for (const value of resultLines) {
+    // A result row must be a concrete reading or an explicit conformance
+    // marker. This prevents the next COA section title becoming a fake result.
+    if (/^(?:\d+(?:\.\d+)?|n\.?d\.?|conforms|pass)$/iu.test(value)) observedResults.push(value);
+    else break;
+  }
+  if (observedResults.length === 0) return [];
+  const conclusion = observedResults.at(-1) && /^(conforms|pass)$/iu.test(observedResults.at(-1)!)
+    ? observedResults.pop()!
+    : "Conforms";
+  const evidence = [section, ...entries.map((entry) => `${entry.item}: ${entry.specification}`), ...observedResults, conclusion].join("\n");
+  const offset = content.toLocaleLowerCase().indexOf(section.toLocaleLowerCase());
+
+  return entries.flatMap((entry, position) => {
+    const result = observedResults[position];
+    if (!result) return [];
+    return [{
+    ...context,
+    factType: "quality_result" as const,
+    field: `${qualityFieldKey(section)}_${qualityFieldKey(entry.item)}`,
+    value: `Section: ${section}\nItem: ${entry.item}\n${qualityValue(entry.specification, result, conclusion)}`,
+    evidence,
+    ...(offset < 0 ? {} : { pageNumber: pageNumberAt(content, offset) }),
+    confidence: 0.98,
+    status: "confirmed" as const,
+    }];
+  });
+}
+
+const HPLC_HEADER_LABELS = [
+  "Sample name", "Data file", "Sequence Name", "Project Name", "Operator",
+  "Instrument", "Injection date", "Inj. volume", "Location", "Acq. method",
+  "Type", "Processing method", "Sample amount", "Manually modified", "Signal",
+] as const;
 
 function hplcFacts(content: string): ParsedDocumentFact[] {
   const lines = content.replace(/\r\n/gu, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
   const lookup = (label: string): { value: string; evidence: string; pageNumber?: number | undefined } | undefined => {
+    // Native PDF text and OCR commonly flatten several `Label: value` pairs
+    // onto one line. Parse that layout before falling back to line-oriented
+    // extraction used by clean text exports.
+    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const stopLabels = HPLC_HEADER_LABELS
+      .filter((candidate) => candidate !== label)
+      .sort((left, right) => right.length - left.length)
+      .map((candidate) => candidate.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+      .join("|");
+    const inlinePattern = new RegExp(`${escapedLabel}\\s*[:：]\\s*(.*?)(?=\\s+(?:${stopLabels})\\s*[:：]|$)`, "iu");
+    for (const line of lines) {
+      const inline = inlinePattern.exec(line);
+      const value = inline?.[1]?.trim();
+      if (value) {
+        const offset = content.indexOf(value);
+        return { value, evidence: inline[0]!.trim(), ...(offset < 0 ? {} : { pageNumber: pageNumberAt(content, offset) }) };
+      }
+    }
     const normalizedLabel = label.toLocaleLowerCase().replace(/:$/u, "");
     const index = lines.findIndex((line) => line.toLocaleLowerCase().replace(/:$/u, "") === normalizedLabel);
     if (index < 0) return undefined;
@@ -203,9 +319,36 @@ function hplcFacts(content: string): ParsedDocumentFact[] {
     ["location", "Location"],
     ["signal", "Signal"],
   ];
-  return fields.flatMap(([field, label]) => {
+  const metadata = fields.flatMap(([field, label]) => {
     const found = lookup(label);
     return found ? [{ ...context, field, ...found }] : [];
+  });
+  return [...metadata, ...hplcPeakFacts(content, context)];
+}
+
+/** Parse normalized HPLC peak rows when the parser has retained table rows. */
+function hplcPeakFacts(
+  content: string,
+  context: Omit<ParsedDocumentFact, "field" | "value" | "evidence">,
+): ParsedDocumentFact[] {
+  const header = /RT\s*\[?min\]?\s+Name\s+Width\s*\[?min\]?\s+Area\s+Height\s+Area\s*%/iu.exec(content);
+  if (!header || header.index === undefined) return [];
+  const block = content.slice(header.index + header[0].length).split(/\bSum\b/iu, 1)[0] ?? "";
+  const rows = [...block.matchAll(/(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)/gu)];
+  return rows.map((match, index) => {
+    const [retentionTime, width, area, height, areaPercent] = match.slice(1);
+    const evidence = match[0]!;
+    const offset = (header.index ?? 0) + (match.index ?? 0);
+    return {
+      ...context,
+      factType: "quality_result" as const,
+      field: `hplc_peak_${index + 1}`,
+      value: `Section: HPLC peak table\nItem: Peak ${index + 1}\nRetention time: ${retentionTime} min\nWidth: ${width} min\nArea: ${area}\nHeight: ${height}\nArea percent: ${areaPercent}%`,
+      evidence,
+      pageNumber: pageNumberAt(content, offset),
+      confidence: 0.98,
+      status: "confirmed" as const,
+    };
   });
 }
 
@@ -254,8 +397,8 @@ export function analyzeDocument(title: string, content: string): DocumentAnalysi
     const facts = hplcFacts(content);
     return {
       documentType,
-      extractionStatus: content.length < 120 ? "needs_review" : "ready",
-      summary: content.length < 120 ? "HPLC image needs OCR or manual review." : `Extracted ${facts.length} HPLC fields; verify numeric results before publishing.`,
+    extractionStatus: facts.some((fact) => fact.factType === "quality_result") ? "ready" : "needs_review",
+    summary: facts.some((fact) => fact.factType === "quality_result") ? `Extracted ${facts.length} HPLC fields.` : "HPLC peak table could not be structurally extracted.",
       facts,
     };
   }
@@ -276,7 +419,7 @@ export function saveDocumentAnalysis(
   documentId: number,
   sourceFilename: string | undefined,
   analysis: DocumentAnalysis,
-  sourceType: "native_pdf" | "ocr_pdf" | "docx" | "text" | "manual" = "manual",
+  sourceType: "native_pdf" | "ocr_pdf" | "baidu_ocr_pdf" | "docx" | "text" | "manual" = "manual",
 ): void {
   const now = Date.now();
   db.transaction(() => {

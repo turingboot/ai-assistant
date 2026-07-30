@@ -32,7 +32,7 @@ export class OpenAiCompatibleEmbeddingProvider implements EmbeddingProvider {
         // Keep the provider response dimension aligned with sqlite-vec.
         dimensions: this.options.dimension,
       }),
-      signal: AbortSignal.timeout(this.options.timeoutMs ?? 5_000),
+      signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
     });
     if (!response.ok) throw new Error(`Embedding API request failed: ${response.status}`);
     const payload = await response.json() as EmbeddingResponse;

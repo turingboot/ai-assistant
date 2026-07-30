@@ -1,19 +1,22 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
 import {
   importKnowledgeDocument,
   retrieveKnowledge,
   setKnowledgeDocumentStatus,
-} from "../../src/domain/knowledge.js";
+} from "../../src/domain/postgres/knowledge.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
 });
+afterEach(async () => { await dispose(); });
 
 describe("资料库检索", () => {
-  it("只检索已启用且属于指定范围的资料", () => {
+  it("只检索已启用且属于指定范围的资料", async () => {
     const returnPolicy = importKnowledgeDocument(db, {
       scope: "faq",
       title: "退换货政策",
@@ -30,7 +33,7 @@ describe("资料库检索", () => {
     expect(retrieveKnowledge(db, ["退换货"], ["faq"]).hits).toEqual([]);
   });
 
-  it("将长资料切分为多个证据块，且不负责生成价格规则", () => {
+  it("将长资料切分为多个证据块，且不负责生成价格规则", async () => {
     importKnowledgeDocument(db, {
       scope: "product",
       title: "产品说明",
@@ -42,7 +45,7 @@ describe("资料库检索", () => {
     expect(db.prepare("SELECT COUNT(*) AS count FROM price_rules").get()).toMatchObject({ count: 0 });
   });
 
-  it("多个查询词融合后，每份资料最多返回一个最相关证据块", () => {
+  it("多个查询词融合后，每份资料最多返回一个最相关证据块", async () => {
     importKnowledgeDocument(db, {
       scope: "faq",
       title: "退换货政策",
@@ -59,7 +62,7 @@ describe("资料库检索", () => {
     expect(result.hits[0]?.title).toBe("退换货政策");
   });
 
-  it("从英文 COA 文档中召回中文的质检报告查询", () => {
+  it("从英文 COA 文档中召回中文的质检报告查询", async () => {
     importKnowledgeDocument(db, {
       scope: "product",
       title: "RET-26032001 COA",
@@ -71,7 +74,7 @@ describe("资料库检索", () => {
       hits: [expect.objectContaining({ title: "RET-26032001 COA" })],
     });
   });
-  it("plain-text SKU/product rows are retained for product-specific retrieval", () => {
+  it("plain-text SKU/product rows are retained for product-specific retrieval", async () => {
     const demoId = importKnowledgeDocument(db, {
       scope: "general",
       title: "演示资料",
@@ -98,7 +101,7 @@ describe("资料库检索", () => {
     });
   });
 
-  it("applies a single product identity to every chunk in a one-product report", () => {
+  it("applies a single product identity to every chunk in a one-product report", async () => {
     const documentId = importKnowledgeDocument(db, {
       scope: "product",
       title: "TRD-26040101 COA",
@@ -113,7 +116,7 @@ describe("资料库检索", () => {
     expect(tagged.count).toBe(chunks.count);
   });
 
-  it("creates COA test-result chunks with product and batch context without dropping source rows", () => {
+  it("creates COA test-result chunks with product and batch context without dropping source rows", async () => {
     const content = `Certificate of Analysis
 Product Retatrutide CAS No.: 2381089-83-2
 Product No.: RET

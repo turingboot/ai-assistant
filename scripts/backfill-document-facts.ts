@@ -1,9 +1,10 @@
-import { createDb } from "../src/db/client.js";
-import { backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "../src/domain/documentFacts.js";
+import "dotenv/config";
+import { createPostgresDb } from "../src/db/postgres.js";
+import { backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "../src/domain/postgres/documentFacts.js";
 
-const path = process.argv[2] ?? "data/app.sqlite";
-const db = createDb(path);
-const count = backfillDocumentAnalyses(db);
-const refreshed = process.argv.includes("--refresh-quality") ? refreshQualityDocumentAnalyses(db) : 0;
+if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
+const db = await createPostgresDb(process.env.DATABASE_URL);
+const count = await backfillDocumentAnalyses(db);
+const refreshed = process.argv.includes("--refresh-quality") ? await refreshQualityDocumentAnalyses(db) : 0;
 console.log(`Backfilled analysis for ${count} document(s); refreshed ${refreshed} quality document(s).`);
-db.close();
+await db.close();

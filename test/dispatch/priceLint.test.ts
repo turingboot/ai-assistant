@@ -9,7 +9,11 @@
  * 把它们当成价格会把正常回复全拦下来——那比偶尔漏一个假价格更糟。
  */
 import { describe, expect, it } from "vitest";
-import { extractQuotedAmounts, lintOutboundPrices } from "../../src/dispatch/priceLint.js";
+import {
+  extractAuthorizedShippingPolicyAmounts,
+  extractQuotedAmounts,
+  lintOutboundPrices,
+} from "../../src/dispatch/priceLint.js";
 
 describe("lintOutboundPrices — 放行正常回复", () => {
   it("回复里的价格与工具给的一致 → 放行", () => {
@@ -127,5 +131,36 @@ describe("extractQuotedAmounts — 覆盖 get_quote 的每种输出形态", () =
     const result = lintOutboundPrices("170.00 美元 × 30 = 5,100.00 美元", allowed);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.suspicious).toContain("5,100.00");
+  });
+});
+
+describe("shipping-policy amount authorization", () => {
+  it("allows only an amount explicitly carried by the matched shipping FAQ", () => {
+    const toolOutput = [
+      "retrieve_knowledge: Q: Do you ship to the USA?",
+      "A: We ship to the USA. Orders over $2,000 ship free.",
+      "[AUTHORIZED_SHIPPING_POLICY_AMOUNTS: 2,000 | 3,000]",
+    ].join("\n");
+    const allowed = extractAuthorizedShippingPolicyAmounts([toolOutput]);
+
+    expect(lintOutboundPrices("Orders over $2,000 ship free or $3,000 for a second service.", allowed).ok).toBe(true);
+    expect(lintOutboundPrices("Orders over $1,000 ship free.", allowed).ok).toBe(false);
+  });
+
+  it("recognizes a Chinese amount written after the number", () => {
+    const allowed = extractQuotedAmounts(["Orders over 2000 元 ship free."]);
+
+    expect(lintOutboundPrices("满 2000 元包邮。", allowed).ok).toBe(true);
+  });
+
+  it("does not authorize a product price merely because it appears in FAQ output", () => {
+    const toolOutput = [
+      "retrieve_knowledge: Q: What is the price of RET?",
+      "A: RET is $200 per vial.",
+    ].join("\n");
+    const allowed = extractAuthorizedShippingPolicyAmounts([toolOutput]);
+
+    expect(allowed).toEqual([]);
+    expect(lintOutboundPrices("RET is $200 per vial.", allowed).ok).toBe(false);
   });
 });

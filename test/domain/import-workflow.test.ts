@@ -1,18 +1,20 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { importKnowledgeDocument, retrieveKnowledge, setKnowledgeDocumentStatus } from "../../src/domain/knowledge.js";
-import { findDirectFaqMatch, setFaqStatus, upsertFaq } from "../../src/domain/faqs.js";
-import { createPriceVersion, getPriceVersionDiff, getPublishedPriceBySku, publishPriceVersion } from "../../src/domain/priceVersions.js";
-import { listProducts, quoteForProduct, upsertProduct } from "../../src/domain/products.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { importKnowledgeDocument, retrieveKnowledge, setKnowledgeDocumentStatus } from "../../src/domain/postgres/knowledge.js";
+import { findDirectFaqMatch, setFaqStatus, upsertFaq } from "../../src/domain/postgres/faqs.js";
+import { createPriceVersion, getPriceVersionDiff, getPublishedPriceBySku, publishPriceVersion } from "../../src/domain/postgres/priceVersions.js";
+import { listProducts, quoteForProduct, upsertProduct } from "../../src/domain/postgres/products.js";
 
 describe("unified import workflow", () => {
-  let db: Db;
+  let db: Database;
+let dispose: () => Promise<void>;
 
-  beforeEach(() => {
-    db = createDb(":memory:");
+  beforeEach(async () => {
+    const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   });
 
-  it("keeps a document question and answer in one searchable chunk", () => {
+  it("keeps a document question and answer in one searchable chunk", async () => {
     const id = importKnowledgeDocument(db, {
       scope: "general",
       title: "退货政策",
@@ -23,7 +25,7 @@ describe("unified import workflow", () => {
     expect(chunk.content).toContain("七天无理由退货");
   });
 
-  it("excludes disabled documents and FAQs immediately", () => {
+  it("excludes disabled documents and FAQs immediately", async () => {
     const documentId = importKnowledgeDocument(db, { scope: "general", title: "运费", content: "满 2000 元包邮。" });
     expect(retrieveKnowledge(db, ["包邮"], ["general"]).hits).toHaveLength(1);
     setKnowledgeDocumentStatus(db, documentId, "disabled");
@@ -35,7 +37,7 @@ describe("unified import workflow", () => {
     expect(findDirectFaqMatch(db, "支持退货吗")).toBeUndefined();
   });
 
-  it("publishes price changes without deleting SKUs absent from the new file", () => {
+  it("publishes price changes without deleting SKUs absent from the new file", async () => {
     const item = (sku: string, price: number) => ({
       sku,
       productName: sku,
@@ -56,7 +58,7 @@ describe("unified import workflow", () => {
     expect(listProducts(db).map((product) => product.code)).toEqual(["A-1", "B-1"]);
   });
 
-  it("AC2 quotes twenty products across every configured quantity tier", () => {
+  it("AC2 quotes twenty products across every configured quantity tier", async () => {
     for (let i = 1; i <= 20; i++) {
       const code = `AC2-${i}`;
       const base = i * 100;
@@ -76,7 +78,7 @@ describe("unified import workflow", () => {
     }
   });
 
-  it("classifies price review rows as new, unchanged, conflict, or missing", () => {
+  it("classifies price review rows as new, unchanged, conflict, or missing", async () => {
     const make = (sku: string, price: number, specification = "1 pack") => ({
       sku,
       productName: sku,
@@ -96,3 +98,4 @@ describe("unified import workflow", () => {
     expect(kinds).toEqual(expect.arrayContaining([["UNCHANGED", "unchanged"], ["CONFLICT", "conflict"], ["NEW", "new"], ["MISSING", "missing"]]));
   });
 });
+afterEach(async () => { await dispose(); });

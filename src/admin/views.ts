@@ -82,6 +82,10 @@ const STYLE = `
   .form-actions .cancel-link { margin: 0; }
   .cancel-link { display: inline-block; margin: 14px 0 0 10px; color: #64748b; }
   .pagination { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 16px 18px 18px; }
+  .product-list-toolbar { display: flex; align-items: end; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
+  .product-list-toolbar .search-form { margin: 0; }
+  .add-product-button { margin: 0; white-space: nowrap; }
+  .card:has(> .legacy-product-form) { display: none; }
   .page-button { display: inline-flex; align-items: center; min-height: 32px; padding: 0 11px; border: 1px solid #cbd5e1; border-radius: 6px; color: #334155; text-decoration: none; font-size: 13px; background: #fff; }
   .page-button:hover { border-color: #2563eb; color: #2563eb; }
   .page-button.disabled { color: #cbd5e1; background: #f8fafc; }
@@ -142,6 +146,8 @@ const STYLE = `
     .page-header { min-height: 56px; padding: 0 18px; }
     main { padding: 20px 18px 36px; overflow-x: auto; }
     .search-form { align-items: stretch; flex-wrap: wrap; }
+    .product-list-toolbar { align-items: stretch; flex-direction: column; }
+    .add-product-button { align-self: flex-end; }
     .search-form input { max-width: none; flex: 1 1 220px; }
     .faq-layout { grid-template-columns: 1fr; grid-template-areas: "list" "editor"; }
     .product-edit-heading, .product-edit-form { padding-left: 18px; padding-right: 18px; }
@@ -184,8 +190,7 @@ export function layout(title: string, current: string, body: string): string {
   const nav = [
     navLink("/admin/chat", "调试对话", current, "chat"),
     navGroup("产品与价格", "产品列表", "/admin/products", [
-      ["/admin/import", "统一资料导入"],
-      ["/admin/products/excel-import", "Excel/CSV 导入"],
+      ["/admin/import", "知识库"],
     ], current),
     navLink("/admin/faqs", "常见问题", current, "faqs"),
     ...NAV.slice(1).map(([href, label]) => navLink(href, label, current, href.includes("settings") ? "settings" : "hand")),

@@ -1,4 +1,4 @@
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 import { normalizeText, tokenizeForSearch } from "./faqSearch.js";
 import type { EmbeddingProvider } from "./embeddings.js";
 import type { SemanticIndex } from "./semanticIndex.js";
@@ -61,7 +61,7 @@ interface KnowledgeChunk {
 
 type KnowledgeTagType = "sku" | "model" | "report" | "batch" | "product" | "cas";
 
-interface KnowledgeTag {
+export interface KnowledgeTag {
   type: KnowledgeTagType;
   value: string;
 }
@@ -84,7 +84,7 @@ function splitLongText(text: string, prefix: string): string[] {
 }
 
 /** Preserve headings, numbered clauses, and table-like rows before using a size window. */
-function extractTags(content: string): KnowledgeChunk["tags"] {
+export function extractTags(content: string): KnowledgeChunk["tags"] {
   const tags = new Map<string, KnowledgeTag>();
   const matcher = /(?:SKU|产品编码|货号|型号)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/giu;
   for (const match of content.matchAll(matcher)) {
@@ -96,7 +96,7 @@ function extractTags(content: string): KnowledgeChunk["tags"] {
   return [...tags.values()];
 }
 
-function extractDocumentTags(title: string, content: string): KnowledgeTag[] {
+export function extractDocumentTags(title: string, content: string): KnowledgeTag[] {
   const tags = new Map<string, KnowledgeTag>();
   const add = (type: KnowledgeTagType, value: string | undefined) => {
     const normalized = value?.trim().toUpperCase();
@@ -117,7 +117,7 @@ function extractDocumentTags(title: string, content: string): KnowledgeTag[] {
   return [...tags.values()];
 }
 
-function mergeTags(...groups: KnowledgeTag[][]): KnowledgeTag[] {
+export function mergeTags(...groups: KnowledgeTag[][]): KnowledgeTag[] {
   const tags = new Map<string, KnowledgeTag>();
   for (const group of groups) for (const tag of group) tags.set(`${tag.type}:${tag.value}`, tag);
   return [...tags.values()];
@@ -335,7 +335,7 @@ function buildCoaChunks(title: string, content: string): KnowledgeChunk[] {
   return chunks;
 }
 
-function buildChunks(title: string, content: string): KnowledgeChunk[] {
+export function buildChunks(title: string, content: string): KnowledgeChunk[] {
   if (/certificate\s+of\s+analysis|\bcoa\b/iu.test(`${title}\n${content}`)) return buildCoaChunks(title, content);
   const rawLines = content.replace(/\r\n/g, "\n").split("\n");
   const lines: string[] = [];
@@ -720,7 +720,7 @@ export function retrieveKnowledge(
     JOIN knowledge_documents d ON d.id = c.document_id
     WHERE d.status = 'active' AND d.scope IN (${scopeMarks}) AND t.term IN (${termMarks})
     GROUP BY c.id ORDER BY matched DESC, c.id DESC LIMIT ?`).all(...scopes, ...queryTokens, COARSE_LIMIT)
-    .filter((row) => (!restrictToReport || restrictedDocumentIds.includes(Number((row as { documentId: number }).documentId)))
+    .filter((row: { documentId: number; chunkId: number }) => (!restrictToReport || restrictedDocumentIds.includes(Number(row.documentId)))
       && (!restrictToProductChunks || restrictedProductChunkIds.includes(Number((row as { chunkId: number }).chunkId)))) as Array<{ chunkId: number; documentId: number; matched: number }>;
   const normalizedTerms = terms.map(normalizeText).filter(Boolean);
   const titleDocuments = db.prepare(`SELECT id, title FROM knowledge_documents

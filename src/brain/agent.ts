@@ -20,6 +20,12 @@ import {
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
+export interface InitialConversationMessage {
+  direction: "in" | "out";
+  text: string;
+  ts: number;
+}
+
 export type BrainTool = ToolDefinition;
 
 export interface CreateBrainSessionOptions {
@@ -33,6 +39,8 @@ export interface CreateBrainSessionOptions {
   /** 能力白名单:此数组即全集 */
   tools: BrainTool[];
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  /** Completed customer conversation restored from the channel's durable store. */
+  initialHistory?: readonly InitialConversationMessage[];
 }
 
 export interface BrainSession {
@@ -44,7 +52,7 @@ export interface BrainSession {
 export async function createBrainSession(
   options: CreateBrainSessionOptions,
 ): Promise<BrainSession> {
-  const { waId, model, modelRuntime, systemPrompt, tools, thinkingLevel = "off" } = options;
+  const { waId, model, modelRuntime, systemPrompt, tools, thinkingLevel = "off", initialHistory = [] } = options;
 
   const settingsManager = SettingsManager.inMemory({
     // 压缩由我们自己在 T7 按历史轮数控制,避免两套机制打架
@@ -66,6 +74,32 @@ export async function createBrainSession(
   });
   await resourceLoader.reload();
 
+  const sessionManager = SessionManager.inMemory();
+  for (const message of initialHistory) {
+    if (!message.text.trim()) continue;
+    if (message.direction === "in") {
+      sessionManager.appendMessage({ role: "user", content: message.text, timestamp: message.ts });
+    } else {
+      sessionManager.appendMessage({
+        role: "assistant",
+        content: [{ type: "text", text: message.text }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: message.ts,
+      });
+    }
+  }
+
   const { session } = await createAgentSession({
     model,
     modelRuntime,
@@ -75,7 +109,7 @@ export async function createBrainSession(
     tools: tools.map((tool) => tool.name),
     customTools: tools,
     resourceLoader,
-    sessionManager: SessionManager.inMemory(),
+    sessionManager,
     settingsManager,
   });
 

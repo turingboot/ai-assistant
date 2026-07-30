@@ -23,7 +23,7 @@
  * 后续若命中率不达标,升级路径:接 Voyage/OpenAI 嵌入 API 叠加向量召回,
  * 本文件的对外接口不用改。
  */
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 import type { Faq } from "./faqs.js";
 
 const DEFAULT_THRESHOLD = 0.18;

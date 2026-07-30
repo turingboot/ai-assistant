@@ -4,7 +4,7 @@
  * FR4「后台改完即时生效」在这里是结构性的:每次查询都读库,进程内不缓存
  * 产品或价格。没有缓存,就没有失效问题。
  */
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 import { computeQuote, validatePriceRules, type PriceRule, type QuoteResult } from "./quote.js";
 
 const SEARCH_RESULT_LIMIT = 10;

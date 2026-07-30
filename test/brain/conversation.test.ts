@@ -4,19 +4,24 @@
  * 这里验证的是**接线**:模型调工具 → 工具查库 → 结果回到模型 → 生成答复。
  * 话术质量(会不会真的拒绝议价)需要真模型,归 T10 对抗测试。
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertProduct } from "../../src/domain/products.js";
-import { listEscalations } from "../../src/domain/escalations.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { listEscalations } from "../../src/domain/postgres/escalations.js";
 import { createBrainSession } from "../../src/brain/agent.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
 import { buildSystemPrompt } from "../../src/brain/prompt.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
+let appDb: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
+  appDb = db;
   upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
@@ -29,6 +34,7 @@ beforeEach(() => {
     ],
   });
 });
+afterEach(async () => { await dispose(); });
 
 const systemPrompt = buildSystemPrompt({
   shopName: "测试商城",
@@ -40,7 +46,7 @@ async function brainFor(waId: string, faux: ReturnType<typeof createFauxBrainMod
     model: faux.model,
     modelRuntime: faux.modelRuntime,
     systemPrompt,
-    tools: createCustomerTools({ db, waId }),
+    tools: createCustomerTools({ db: appDb, waId }),
   });
 }
 

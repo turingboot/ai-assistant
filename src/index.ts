@@ -3,14 +3,20 @@ import { serve } from "@hono/node-server";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "./config.js";
 import { createLogger } from "./log.js";
-import { createDb } from "./db/client.js";
+import { createPostgresDb } from "./db/postgres.js";
+import type { Database } from "./db/database.js";
 import { createGraphClient } from "./channel/graph.js";
 import { createRuntime } from "./runtime.js";
 
 const config = loadConfig(process.env);
 const log = createLogger(config.logLevel);
 
-const db = createDb(config.dbPath);
+if (!config.databaseUrl) {
+  throw new Error("DATABASE_URL is required. PostgreSQL is the only supported database backend.");
+}
+
+const db: Database = await createPostgresDb(config.databaseUrl);
+log.info("postgresql connected");
 
 // 全进程共享一个 ModelRuntime:凭证与模型目录只解析一次
 const modelRuntime = await ModelRuntime.create();
@@ -31,7 +37,7 @@ if (!config.whatsapp.accessToken || !config.whatsapp.phoneNumberId) {
   log.warn("WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID 未配置,将无法发送消息");
 }
 
-const { app } = createRuntime({
+const { app } = await createRuntime({
   config,
   db,
   shopName: config.shopName,
@@ -50,7 +56,7 @@ if (!config.adminPassword) {
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
   log.info(
-    { port: info.port, model: `${config.modelProvider}/${config.model}`, db: config.dbPath },
+    { port: info.port, model: `${config.modelProvider}/${config.model}` },
     "ai-assistant listening — webhook at /webhook",
   );
 });

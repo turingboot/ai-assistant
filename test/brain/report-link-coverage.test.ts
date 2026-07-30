@@ -1,16 +1,22 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
-import { upsertProduct } from "../../src/domain/products.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
+let appDb: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
+  appDb = db;
 });
+afterEach(async () => { await dispose(); });
 
 async function reportLookup(product: string): Promise<string> {
-  const tool = createCustomerTools({ db, waId: "8613800001111" }).find((entry) => entry.name === "lookup_verified_fact");
+  const tool = createCustomerTools({ db: appDb, waId: "8613800001111" }).find((entry) => entry.name === "lookup_verified_fact");
   if (!tool) throw new Error("Missing report-link tool");
   const result = await tool.execute("call-1", { kind: "report_link", product } as never, undefined, undefined, undefined as never);
   return result.content.map((item) => ("text" in item ? item.text : "")).join("");

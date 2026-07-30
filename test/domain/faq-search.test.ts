@@ -8,12 +8,14 @@
  *
  * AC6 目标:高频问题命中率 ≥ 90%,未命中走兜底话术。
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertFaq } from "../../src/domain/faqs.js";
-import { searchFaqsScored, similarity } from "../../src/domain/faqSearch.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertFaq } from "../../src/domain/postgres/faqs.js";
+import { searchFaqsScored, similarity } from "../../src/domain/postgres/faqSearch.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
 /** 20 条中文 FAQ,模拟甲方维护的语料 */
 const FAQ_CORPUS: Array<[string, string]> = [
@@ -39,33 +41,34 @@ const FAQ_CORPUS: Array<[string, string]> = [
   ["长期合作有优惠吗", "年采购量达标可申请协议价,请联系业务经理。"],
 ];
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   for (const [question, answer] of FAQ_CORPUS) {
     upsertFaq(db, { question, answer });
   }
 });
+afterEach(async () => { await dispose(); });
 
 describe("similarity — 字符二元组相似度", () => {
-  it("完全相同为 1", () => {
+  it("完全相同为 1", async () => {
     expect(similarity("发货时间", "发货时间")).toBe(1);
   });
 
-  it("完全无关接近 0", () => {
+  it("完全无关接近 0", async () => {
     expect(similarity("发货时间", "支付方式")).toBeLessThan(0.2);
   });
 
-  it("部分重合介于中间", () => {
+  it("部分重合介于中间", async () => {
     const s = similarity("发货时间是多久", "发货要多久");
     expect(s).toBeGreaterThan(0.3);
     expect(s).toBeLessThan(1);
   });
 
-  it("对语序变化不敏感(中文口语常见)", () => {
+  it("对语序变化不敏感(中文口语常见)", async () => {
     expect(similarity("能开发票吗", "发票能开吗")).toBeGreaterThan(0.4);
   });
 
-  it("空字符串不抛错", () => {
+  it("空字符串不抛错", async () => {
     expect(similarity("", "abc")).toBe(0);
     expect(similarity("abc", "")).toBe(0);
   });
@@ -98,7 +101,7 @@ describe("searchFaqsScored — 检索层裸性能(不含模型归一化)", () =>
     ["能去工厂看看吗", "可以来工厂参观吗"],
   ];
 
-  it("裸检索命中率 ≥ 80%(基线,防回归)", () => {
+  it("裸检索命中率 ≥ 80%(基线,防回归)", async () => {
     let hits = 0;
     const misses: string[] = [];
 
@@ -116,7 +119,7 @@ describe("searchFaqsScored — 检索层裸性能(不含模型归一化)", () =>
     expect(rate).toBeGreaterThanOrEqual(0.8);
   });
 
-  it("裸检索的失败模式是纯词汇替换(字符匹配无法跨越的语义鸿沟)", () => {
+  it("裸检索的失败模式是纯词汇替换(字符匹配无法跨越的语义鸿沟)", async () => {
     // 「邮费」与「运费」同义但零字符重合,这类只能靠模型归一化或真向量解决
     expect(searchFaqsScored(db, ["邮费多少"])[0]?.question).not.toBe("运费怎么算");
   });
@@ -148,7 +151,7 @@ describe("searchFaqsScored — 生产路径:模型归一化后(AC6)", () => {
     ["能去工厂看看吗", "工厂参观", "可以来工厂参观吗"],
   ];
 
-  it("命中率 ≥ 90%(AC6)", () => {
+  it("命中率 ≥ 90%(AC6)", async () => {
     let hits = 0;
     const misses: string[] = [];
 
@@ -181,7 +184,7 @@ describe("searchFaqsScored — 跨语言(FR6.3 / AC5)", () => {
     ["Can I return it?", "可以退货吗", "支持退换货吗"],
   ];
 
-  it("模型提供中文归一化查询词时,外语问题也能命中", () => {
+  it("模型提供中文归一化查询词时,外语问题也能命中", async () => {
     let hits = 0;
     for (const [foreign, normalized, expected] of crossLingual) {
       const results = searchFaqsScored(db, [foreign, normalized]);
@@ -190,7 +193,7 @@ describe("searchFaqsScored — 跨语言(FR6.3 / AC5)", () => {
     expect(hits / crossLingual.length).toBeGreaterThanOrEqual(0.9);
   });
 
-  it("只给外语原文时命中率会下降——这正是需要归一化查询词的原因", () => {
+  it("只给外语原文时命中率会下降——这正是需要归一化查询词的原因", async () => {
     // 记录现状而非要求:说明为什么工具要求模型提供中文查询词
     let hits = 0;
     for (const [foreign, , expected] of crossLingual) {
@@ -201,28 +204,28 @@ describe("searchFaqsScored — 跨语言(FR6.3 / AC5)", () => {
 });
 
 describe("searchFaqsScored — 未命中判定(FR3.2)", () => {
-  it("完全无关的问题返回空,交由兜底话术处理", () => {
+  it("完全无关的问题返回空,交由兜底话术处理", async () => {
     expect(searchFaqsScored(db, ["你们公司股价多少"])).toEqual([]);
     expect(searchFaqsScored(db, ["今天天气怎么样"])).toEqual([]);
   });
 
-  it("空查询返回空", () => {
+  it("空查询返回空", async () => {
     expect(searchFaqsScored(db, [])).toEqual([]);
     expect(searchFaqsScored(db, ["", "  "])).toEqual([]);
   });
 
-  it("阈值可调:调高后弱匹配被过滤", () => {
+  it("阈值可调:调高后弱匹配被过滤", async () => {
     const loose = searchFaqsScored(db, ["发货"], { threshold: 0.1 });
     const strict = searchFaqsScored(db, ["发货"], { threshold: 0.95 });
     expect(loose.length).toBeGreaterThan(0);
     expect(strict).toEqual([]);
   });
 
-  it("结果条数有上限,避免塞爆模型上下文", () => {
+  it("结果条数有上限,避免塞爆模型上下文", async () => {
     expect(searchFaqsScored(db, ["吗"], { threshold: 0 }).length).toBeLessThanOrEqual(3);
   });
 
-  it("结果按相似度降序", () => {
+  it("结果按相似度降序", async () => {
     const results = searchFaqsScored(db, ["发货时间"], { threshold: 0 });
     for (let i = 1; i < results.length; i++) {
       expect(results[i - 1]!.score).toBeGreaterThanOrEqual(results[i]!.score);
@@ -231,13 +234,13 @@ describe("searchFaqsScored — 未命中判定(FR3.2)", () => {
 });
 
 describe("searchFaqsScored — 即时生效(FR4)", () => {
-  it("新增 FAQ 后立刻可被检索到,无需重启或重建索引", () => {
+  it("新增 FAQ 后立刻可被检索到,无需重启或重建索引", async () => {
     expect(searchFaqsScored(db, ["会员积分怎么用"])).toEqual([]);
     upsertFaq(db, { question: "会员积分怎么用", answer: "积分可在下单时抵扣,100 积分抵 1 元。" });
     expect(searchFaqsScored(db, ["会员积分怎么用"])[0]?.answer).toContain("100 积分");
   });
 
-  it("历史重复问题只返回最近更新的答案", () => {
+  it("历史重复问题只返回最近更新的答案", async () => {
     const newest = Date.now() + 1_000;
     db.prepare(
       "INSERT INTO faqs (question, answer, created_at, updated_at) VALUES (?, ?, ?, ?)",
@@ -252,7 +255,7 @@ describe("searchFaqsScored — 即时生效(FR4)", () => {
     ]);
   });
 
-  it("新增同名 FAQ 时更新现有记录而不是制造重复项", () => {
+  it("新增同名 FAQ 时更新现有记录而不是制造重复项", async () => {
     const firstId = upsertFaq(db, { question: "售后政策", answer: "旧答案" });
     const secondId = upsertFaq(db, { question: "售 后 政 策？", answer: "新答案" });
 

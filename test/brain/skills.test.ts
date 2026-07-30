@@ -42,6 +42,14 @@ describe("customer skills loader", () => {
     expect(prompt).toContain("load_skill");
   });
 
+  it("limits every price reply to one SKU, including full-list requests", () => {
+    const prompt = buildSystemPrompt({ shopName: "Test Shop" });
+    const pricing = formatLoadSkillResult("pricing");
+
+    expect(prompt).toContain("A price reply must cover exactly one SKU");
+    expect(pricing).toContain("never provide a multi-SKU price list");
+  });
+
   it("把「跟随客户语种」放在结构铁律第一条,而不是普通策略条目", () => {
     const prompt = buildSystemPrompt({ shopName: "Test Shop" });
     const structural = prompt.slice(prompt.indexOf("## Structural rules"));
