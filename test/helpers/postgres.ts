@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import "dotenv/config";
 import { Pool, type QueryResultRow } from "pg";
@@ -51,7 +51,12 @@ export async function createPostgresTestDatabase(): Promise<PostgresTestDatabase
   });
   const db = new ScopedPostgresDatabase(pool);
   try {
-    for (const filename of ["001_postgres.sql", "002_postgres_indexes.sql", "003_product_vectors.sql"]) {
+    // Read the directory rather than a hardcoded list: a new migration must
+    // reach the tests without anyone remembering to add it here.
+    const migrations = (await readdir(resolve("db", "migrations")))
+      .filter((file) => /^\d+_.+\.sql$/u.test(file))
+      .sort();
+    for (const filename of migrations) {
       await db.query(await readFile(resolve("db", "migrations", filename), "utf8"));
     }
   } catch (error) {
