@@ -6,6 +6,7 @@ import {
   retrieveKnowledge,
   setKnowledgeDocumentStatus,
 } from "../../src/domain/postgres/knowledge.js";
+import { buildChunks } from "../../src/domain/knowledge.js";
 
 let db: Database;
 let dispose: () => Promise<void>;
@@ -145,5 +146,24 @@ Storage Keep in tight container, protect from light.`;
     const source = chunks.filter((chunk) => chunk.kind === "coa_source").map((chunk) => chunk.content).join("\n");
     expect(source).toContain("Appearance White or almost white loose powder White loose powder");
     expect(source).toContain("Storage Keep in tight container, protect from light.");
+  });
+
+  it("keeps scanned pages and unknown table rows in separate searchable chunks", () => {
+    const chunks = buildChunks("unknown scan.pdf", `-- 1 of 2 --
+Product: Example Peptide
+Test results
+Item  Specification  Result
+Purity  98.0-100.0%  99.2%
+Water  NMT 5.0%  2.1%
+
+-- 2 of 2 --
+Notes
+Store in a cool, dry place.`);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.some((chunk) => chunk.kind === "scanned_table" && chunk.pageNumber === 1)).toBe(true);
+    expect(chunks.some((chunk) => chunk.kind === "scanned_section" && chunk.pageNumber === 2)).toBe(true);
+    expect(chunks.filter((chunk) => chunk.pageNumber === 1).every((chunk) => Boolean(chunk.content))).toBe(true);
+    expect(chunks.filter((chunk) => chunk.pageNumber === 1).some((chunk) => chunk.content.includes("Purity"))).toBe(true);
   });
 });

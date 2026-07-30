@@ -141,7 +141,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const searchProducts: BrainTool = {
     name: "search_products",
     label: "Search products",
-    description: "Search catalog by name, code, specification, or need. Returns catalog-supported product descriptions as evidence, but never authoritative quotes.",
+    description: "Search catalog by name, code, specification, or need. Returns ranked retrieval candidates, not automatically confirmed need matches. For a need/use/category/effect request, qualify each candidate only from its Description. Never use these results as authoritative quotes.",
     parameters: Type.Object({
       query: Type.String({ description: "Product keyword, name, specification or code" }),
     }),
@@ -162,10 +162,13 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           // provider is temporarily unavailable.
         }
       }
-      if (hits.length > 0) return text(hits.map((p) => [
-        `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`,
-        p.description ? `  Description: ${p.description}` : null,
-      ].filter((line): line is string => line !== null).join("\n")).join("\n"));
+      if (hits.length > 0) return text([
+        "[INTERNAL ranked product candidates. Candidate presence is not proof of relevance. For a need/use/category/effect request, evaluate every row and qualify it only when Description directly supports the customer's requested meaning. Name, code, specification, and semantic proximity alone are insufficient.]",
+        ...hits.map((p) => [
+          `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`,
+          p.description ? `  Description: ${p.description}` : null,
+        ].filter((line): line is string => line !== null).join("\n")),
+      ].join("\n"));
 
       const publishedPrices = await getPublishedPrices(db, params.query);
       if (publishedPrices.length > 0) {
