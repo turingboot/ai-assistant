@@ -1,4 +1,5 @@
 #!/bin/sh
+# Docker 容器入口：等 Postgres → migration + 导入 db/seed-data.sql → 启动应用
 set -e
 
 if [ -z "${DATABASE_URL:-}" ]; then
@@ -6,9 +7,9 @@ if [ -z "${DATABASE_URL:-}" ]; then
   exit 1
 fi
 
-echo "Waiting for PostgreSQL..."
+echo "==> Waiting for PostgreSQL..."
 attempt=1
-max_attempts="${DB_WAIT_ATTEMPTS:-60}"
+max_attempts="${DB_WAIT_ATTEMPTS:-90}"
 until node --input-type=module -e '
   import { Pool } from "pg";
 
@@ -19,7 +20,7 @@ until node --input-type=module -e '
 
   try {
     const url = new URL(process.env.DATABASE_URL);
-    console.log(`checking ${url.hostname}:${url.port || 5432}/${url.pathname.slice(1)}`);
+    console.log(`checking ${url.hostname}:${url.port || 5432}${url.pathname}`);
     await pool.query("SELECT 1");
     console.log("db ready");
   } catch (error) {
@@ -39,7 +40,10 @@ do
   sleep 2
 done
 
-# Apply migrations + load seed data (idempotent; skipped if product data exists).
+# Default: 空库才导入 seed；FORCE_SEED=1 时清空业务表后重灌
+echo "==> Migrations + seed (FORCE_SEED=${FORCE_SEED:-0})..."
+echo "    source: db/seed-data.sql"
 npx tsx scripts/load-seed.ts
 
+echo "==> Starting assistant on 0.0.0.0:${PORT:-3000}"
 exec npx tsx src/index.ts

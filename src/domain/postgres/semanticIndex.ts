@@ -47,13 +47,43 @@ export class PgVectorSemanticIndex implements AsyncSemanticIndex {
       const config = (await client.query<{ dimension: number; model: string }>(
         "SELECT dimension, model FROM knowledge_vector_config WHERE id = 1",
       )).rows[0];
-      if (config && (config.dimension !== this.dimension || (config.model && config.model !== this.model))) {
-        throw new Error("Embedding model or dimension changed; rebuild the vector index before enabling the new model");
+      const configMismatch = Boolean(
+        config && (Number(config.dimension) !== this.dimension || (config.model && config.model !== this.model)),
+      );
+
+      if (configMismatch) {
+        // Seed dumps and local .env often disagree (e.g. seed 2048 vs EMBEDDING_DIMENSION=1536).
+        // Drop stored vectors + indexes, then let runtime reindex with the configured model.
+        // Old embeddings are not reusable across dimension/model changes.
+        console.warn(
+          `[semanticIndex] embedding config changed `
+          + `(was model=${config!.model} dim=${config!.dimension}, `
+          + `now model=${this.model} dim=${this.dimension}); clearing vector tables for rebuild`,
+        );
+        for (const indexName of [
+          "idx_knowledge_chunk_vectors_hnsw_vector",
+          "idx_knowledge_chunk_vectors_hnsw_halfvec",
+          "idx_faq_vectors_hnsw_vector",
+          "idx_faq_vectors_hnsw_halfvec",
+          "idx_product_vectors_hnsw_vector",
+          "idx_product_vectors_hnsw_halfvec",
+        ]) {
+          await client.query(`DROP INDEX IF EXISTS ${indexName}`);
+        }
+        await client.query("TRUNCATE TABLE knowledge_chunk_vectors, faq_vectors, product_vectors");
+        await client.query(
+          "UPDATE knowledge_vector_config SET dimension = $1, model = $2 WHERE id = 1",
+          [this.dimension, this.model],
+        );
+      } else if (!config) {
+        await client.query(
+          "INSERT INTO knowledge_vector_config (id, dimension, model) VALUES (1, $1, $2)",
+          [this.dimension, this.model],
+        );
       }
-      if (!config) {
-        await client.query("INSERT INTO knowledge_vector_config (id, dimension, model) VALUES (1, $1, $2)", [this.dimension, this.model]);
-      }
+
       // pgvector requires a fixed dimension for a performant HNSW index.
+      // When tables still hold rows of another width this cast would fail; rebuild path truncates first.
       await client.query(`ALTER TABLE knowledge_chunk_vectors ALTER COLUMN embedding TYPE ${this.vectorType}(${this.dimension}) USING embedding::${this.vectorType}`);
       await client.query(`ALTER TABLE faq_vectors ALTER COLUMN embedding TYPE ${this.vectorType}(${this.dimension}) USING embedding::${this.vectorType}`);
       await client.query(`ALTER TABLE product_vectors ALTER COLUMN embedding TYPE ${this.vectorType}(${this.dimension}) USING embedding::${this.vectorType}`);
