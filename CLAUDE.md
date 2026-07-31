@@ -25,7 +25,7 @@ npm run deploy:local        # docker compose: postgres(pgvector) + assistant
 
 **The suite is not green, and that predates any change you make.** ~147 tests across 14 files fail, and `npm run typecheck` reports ~181 errors of which only one (`src/domain/documentFacts.ts:289`) is in `src/`. Nearly all of it is one unfinished piece of the PostgreSQL migration: tests still call the now-`async` repositories synchronously, so they assert against a `Promise` (`expected Promise{…} to have property 'length'`). Get a baseline before and after your edit rather than reading a red suite as your regression — and note the suite hits a real database, so the failing-file count drifts run to run. These files are currently green and cover the brain, dispatch, and channel layers: `test/brain/{agent,skills,history,context-window}`, `test/dispatch/*`, `test/channel/sender`, `test/config`.
 
-`MODEL` is **required** and written `provider/model-id`; a bare `qwen3-32b` is read as belonging to the configured OpenAI-compatible endpoint. There is deliberately no default — the model id on a self-hosted endpoint cannot be guessed. Model tier matters and is not enforced in code: a small/flash-tier model measurably stops following language switches after Chinese history where a larger one does not. See `docs/SKILLS-TOOLS-ROUTING.md`.
+`MODEL` is **required** and written `provider/model-id`, split on the first slash only; a bare `qwen3-32b` is read as belonging to the configured OpenAI-compatible endpoint. There is deliberately no default — the model id on a self-hosted endpoint cannot be guessed. Model tier matters and is not enforced in code: a small/flash-tier model measurably stops following language switches after Chinese history where a larger one does not. See `docs/SKILLS-TOOLS-ROUTING.md` and the Model providers section below.
 
 ## Request path
 
@@ -55,13 +55,16 @@ One inbound message crosses five layers, in this order:
 
 ## Model providers
 
-**The model is an OpenAI-compatible endpoint** — a self-hosted vLLM/Ollama, an in-house gateway, or any vendor speaking `/v1/chat/completions`. It is added by **declaring it to pi**, never by writing a client: `OPENAI_COMPAT_BASE_URL` (the on/off switch) plus optional key, limits and provider id, which `resolveModel` hands to `ModelRuntime.registerProvider()` under pi's built-in `openai-completions` dialect. The turn loop, tool calling, retries and streaming all stay pi's.
+There is no hand-rolled provider layer, and there must not be one. `src/brain/model.ts` is the single entry point: `resolveModel()` calls `ModelRuntime.create()`, registers a configured endpoint if there is one, resolves `provider/model-id` through `getModel()`, and raises an error listing `getProviders()` when it misses. Use it from scripts too, so debug tooling and the server agree on model spelling and credential source.
 
-There is no hand-rolled provider layer, and there must not be one. `src/brain/model.ts` is the single entry point: `resolveModel()` calls `ModelRuntime.create()`, registers the endpoint, resolves `provider/model-id` through `getModel()`, and raises an error listing `getProviders()` when it misses. Use it from scripts too, so debug tooling and the server agree on model spelling and credential source.
+**Two ways to name a model, and the first is preferred.**
 
-Three details are load-bearing:
+1. **A provider pi already ships** (~36 of them: `openrouter`, `openai`, `deepseek`, `google`, `groq`, …). Set `MODEL=<provider>/<model-id>` and the provider's key env var — pi already knows the base URL, context window, output cap and pricing, and they track pi upgrades. The key env var comes from pi's own `env-api-keys` map and is not always guessable (`google` → `GEMINI_API_KEY`, `huggingface` → `HF_TOKEN`, `vercel-ai-gateway` → `AI_GATEWAY_API_KEY`); read that map rather than inferring. Note `MODEL` splits on the **first** slash only, so `openrouter/openai/gpt-5.5` is provider `openrouter` + model `openai/gpt-5.5`.
+2. **An endpoint pi does not ship** — self-hosted vLLM/Ollama, an in-house gateway, any vendor speaking `/v1/chat/completions`. Add it by **declaring it to pi**, never by writing a client: `OPENAI_COMPAT_BASE_URL` (the on/off switch) plus optional key, limits and provider id, which `resolveModel` hands to `ModelRuntime.registerProvider()` under pi's built-in `openai-completions` dialect. Here `OPENAI_COMPAT_CONTEXT_WINDOW` / `_MAX_TOKENS` matter: pi cannot know a self-hosted endpoint's limits, so a wrong value silently mis-sizes context.
 
-- Registration happens **only when the configured `providerId` matches the provider named in `MODEL`**, so a configured endpoint can never shadow one of the ~36 providers pi ships. Those remain reachable by naming them in `MODEL`; this codebase reads no `*_API_KEY` for them and hardcodes no provider name.
+Either way the turn loop, tool calling, retries and streaming stay pi's. Three details are load-bearing:
+
+- Registration fires **only when the configured `providerId` matches the provider named in `MODEL`**, so a configured endpoint can never shadow a built-in one.
 - **A missing key becomes an inert placeholder.** Measured: pi reports a key-less provider as unauthenticated and then refuses to open the session — which is exactly the common case for a local model.
 - **`compat` is left unset on purpose.** pi auto-detects OpenAI dialect quirks (`max_tokens` vs `max_completion_tokens`, developer-vs-system role) from the base URL; hardcoding a guess would override a better answer.
 
