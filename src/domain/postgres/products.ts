@@ -159,6 +159,76 @@ export async function searchProductsByKeyword(db: SqlClient, keyword: string, li
   return rows.map(toProduct);
 }
 
+/**
+ * 把一句客户原话解析成目录里的一个 SKU —— 报价与检索共用这一个入口。
+ *
+ * 存在的理由:客户说的「Retatrutide 50mg」跨了两个字段(name=Retatrutide,
+ * spec=50mg*10vials),而 `searchProductsByKeyword` 要求整串作为连续子串落在
+ * 同一字段里,于是**客户说得越具体越查不到**:只说产品名能查到 11 个规格,
+ * 补上规格反而 0 命中。这里改成先按名字圈出候选,再用查询里的剂量去筛规格。
+ *
+ * 剂量筛选刻意用结构化比对而不是向量:50mg / 10mg / 15mg 的 embedding
+ * 距离几乎不可分(实测「Retatrutide 10mg」的 top10 里没有 RT10),
+ * 而报价选错 SKU 就是报错价,必须确定、可复现。
+ */
+export type ProductResolution =
+  | { status: "unique"; product: Product }
+  /** 名字认出来了,但规格没锁定 —— 应该让客户在这些里挑,而不是说「没有价格」 */
+  | { status: "ambiguous"; candidates: Product[] }
+  | { status: "none" };
+
+const normalizeName = (value: string): string => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
+
+/** 抽出剂量记号:"50mg *10 vials" → ["50mg","10vial"];全角 × 与空格都不影响 */
+function doseTokens(value: string): string[] {
+  return [...value.matchAll(/(\d+(?:\.\d+)?)\s*(mg|ml|iu|mcg|g|vials?)\b/giu)].map(
+    (match) => `${match[1]}${match[2]!.toLocaleLowerCase().replace(/s$/u, "")}`,
+  );
+}
+
+export async function resolveProduct(db: SqlClient, query: string): Promise<ProductResolution> {
+  const normalizedQuery = normalizeName(query);
+  if (!normalizedQuery) return { status: "none" };
+  const all = await listProducts(db);
+
+  // 货号最具体,优先于名字。模型常把货号单独当 query 传("SM10"),或原样带在
+  // 句子里("TSM5 Tesamorelin");按名字走会退化成同名族歧义 —— SM10 会和 TSM10
+  // 撞在一起。货号按完整 token 比对,不做子串,否则 SM10 会被 TSM10 吞掉。
+  const byExactCode = all.filter((product) => normalizeName(product.code) === normalizedQuery);
+  if (byExactCode.length === 1) return { status: "unique", product: byExactCode[0]! };
+  const tokens = new Set(normalizedQuery.split(/[^\p{L}\p{N}\-/]+/u).filter(Boolean));
+  const byCodeToken = all.filter((product) => tokens.has(normalizeName(product.code)));
+  if (byCodeToken.length === 1) return { status: "unique", product: byCodeToken[0]! };
+
+  const exact = all.filter((product) => normalizeName(product.name) === normalizedQuery);
+  let byName = exact;
+  if (byName.length === 0) {
+    const embedded = all.filter((product) => normalizedQuery.includes(normalizeName(product.name)));
+    // 最长名字优先:"PEG MGF 2mg" 同时包含 "MGF" 与 "PEG MGF",要的是后者
+    const longest = Math.max(0, ...embedded.map((product) => product.name.length));
+    byName = embedded.filter((product) => product.name.length === longest);
+  }
+
+  if (byName.length > 0) {
+    const wanted = doseTokens(query);
+    if (wanted.length > 0) {
+      const bySpec = byName.filter((product) => {
+        const have = doseTokens(product.spec ?? "");
+        return wanted.every((token) => have.includes(token));
+      });
+      if (bySpec.length === 1) return { status: "unique", product: bySpec[0]! };
+      if (bySpec.length > 1) return { status: "ambiguous", candidates: bySpec };
+    }
+    return byName.length === 1
+      ? { status: "unique", product: byName[0]! }
+      : { status: "ambiguous", candidates: byName };
+  }
+
+  const keyword = await searchProductsByKeyword(db, query);
+  if (keyword.length === 1) return { status: "unique", product: keyword[0]! };
+  return keyword.length > 1 ? { status: "ambiguous", candidates: keyword } : { status: "none" };
+}
+
 /** The embedding source contains catalog prose only: prices never enter semantic retrieval. */
 export function productEmbeddingText(product: Pick<Product, "code" | "name" | "spec" | "description">): string {
   return [
