@@ -12,7 +12,7 @@
  */
 import { createInterface } from "node:readline/promises";
 import "dotenv/config";
-import { DEFAULT_MODEL, parseModel } from "../src/config.js";
+import { DEFAULT_MODEL, loadOpenAiCompatProvider, parseModel } from "../src/config.js";
 import { createPostgresDb } from "../src/db/postgres.js";
 import { createBrainSession, type BrainSession } from "../src/brain/agent.js";
 import { resolveModel } from "../src/brain/model.js";
@@ -25,9 +25,10 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required");
 const waId = process.env.WA_ID ?? "8613800000000";
 
 // 先解析模型再开库:配置错时不必先建连接池,报错也保持一行可读信息。
-const { model, modelRuntime, label: modelLabel } = await resolveModel(
-  parseModel(process.env.MODEL ?? DEFAULT_MODEL),
-).catch((error: unknown) => {
+const { model, modelRuntime, label: modelLabel } = await resolveModel({
+  ...parseModel(process.env.MODEL ?? DEFAULT_MODEL),
+  openaiCompat: loadOpenAiCompatProvider(process.env),
+}).catch((error: unknown) => {
   console.error(`\n${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
 });
