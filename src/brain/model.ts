@@ -7,12 +7,15 @@
  */
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
+import type { OpenAiCompatProvider } from "../config.js";
 
 export interface ModelSpec {
   /** provider id,如 anthropic / deepseek / openai */
   modelProvider: string;
   /** 模型 id,如 claude-opus-4-8 / deepseek-chat */
   model: string;
+  /** 可选的自建 OpenAI 兼容端点;providerId 与 modelProvider 相符时才注册 */
+  openaiCompat?: OpenAiCompatProvider | undefined;
 }
 
 export interface ResolvedModel {
@@ -28,6 +31,7 @@ export interface ResolvedModel {
  */
 export async function resolveModel(spec: ModelSpec): Promise<ResolvedModel> {
   const modelRuntime = await ModelRuntime.create();
+  registerOpenAiCompatProvider(modelRuntime, spec);
   const model = modelRuntime.getModel(spec.modelProvider, spec.model);
   if (!model) {
     const available = modelRuntime
@@ -45,4 +49,54 @@ export async function resolveModel(spec: ModelSpec): Promise<ResolvedModel> {
     modelRuntime,
     label: `${spec.modelProvider}/${spec.model}`,
   };
+}
+
+/**
+ * Teach pi about a self-hosted OpenAI-compatible endpoint.
+ *
+ * pi ships a catalog of known providers; anything else is unknown to `getModel`
+ * until registered. `registerProvider` is pi's own extension point for exactly
+ * this, so the endpoint becomes a real provider rather than a second code path:
+ * the agent loop, tool calling, retries and streaming all stay pi's.
+ *
+ * Only the model named in MODEL is declared. Enumerating the endpoint's catalog
+ * would mean an extra network call at boot for a session that can only ever use
+ * one model, and many gateways do not implement /v1/models faithfully.
+ *
+ * `compat` is deliberately left unset: pi auto-detects OpenAI dialect quirks
+ * (max_tokens vs max_completion_tokens, developer-vs-system role, …) from the
+ * base URL, and guessing here would override a better answer.
+ */
+function registerOpenAiCompatProvider(modelRuntime: ModelRuntime, spec: ModelSpec): void {
+  const compat = spec.openaiCompat;
+  if (!compat || compat.providerId !== spec.modelProvider) return;
+
+  modelRuntime.registerProvider(compat.providerId, {
+    name: compat.providerId,
+    baseUrl: compat.baseUrl,
+    api: "openai-completions",
+    // A local vLLM or Ollama usually accepts any bearer token, but pi reports a
+    // provider with no key as unauthenticated and the session then refuses to
+    // start. Send an inert placeholder so key-less endpoints work; anything
+    // that does check credentials gets the real key the operator configured.
+    apiKey: compat.apiKey || "not-required",
+    models: [{
+      id: spec.model,
+      name: spec.model,
+      api: "openai-completions",
+      baseUrl: compat.baseUrl,
+      reasoning: compat.reasoning,
+      input: ["text"],
+      // Rates are per 1M tokens and default to 0: a self-hosted endpoint has no
+      // list price, and reporting a made-up one is worse than reporting none.
+      cost: {
+        input: compat.costInput,
+        output: compat.costOutput,
+        cacheRead: 0,
+        cacheWrite: 0,
+      },
+      contextWindow: compat.contextWindow,
+      maxTokens: compat.maxTokens,
+    }],
+  });
 }

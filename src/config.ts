@@ -1,3 +1,27 @@
+/**
+ * A self-declared OpenAI-compatible endpoint (vLLM, Ollama, one-api, an
+ * in-house gateway, or any vendor exposing /v1/chat/completions).
+ *
+ * pi's catalog only knows providers it ships. Registering one here makes the
+ * endpoint a first-class provider inside pi's ModelRuntime, so it reaches the
+ * brain through exactly the same path as anthropic or deepseek — no second
+ * client, no branch in the turn loop.
+ */
+export interface OpenAiCompatProvider {
+  /** provider id used in MODEL, e.g. `openai-compat/qwen3-32b` */
+  providerId: string;
+  /** OpenAI-compatible base URL, e.g. https://host/v1 */
+  baseUrl: string;
+  apiKey: string | undefined;
+  contextWindow: number;
+  maxTokens: number;
+  /** Set for reasoning models so pi may map thinking levels. */
+  reasoning: boolean;
+  /** USD per 1M tokens; 0 when the operator has not declared a rate. */
+  costInput: number;
+  costOutput: number;
+}
+
 export interface AppConfig {
   port: number;
   logLevel: string;
@@ -8,6 +32,7 @@ export interface AppConfig {
   databaseUrl: string | undefined;
   shopName: string;
   adminPassword: string | undefined;
+  openaiCompat: OpenAiCompatProvider | undefined;
   embedding: {
     apiUrl: string;
     apiKey: string | undefined;
@@ -38,6 +63,56 @@ export function parseModel(raw: string): { modelProvider: string; model: string 
   const slash = raw.indexOf("/");
   if (slash <= 0) return { modelProvider: "anthropic", model: raw };
   return { modelProvider: raw.slice(0, slash), model: raw.slice(slash + 1) };
+}
+
+export const DEFAULT_OPENAI_COMPAT_PROVIDER_ID = "openai-compat";
+
+function positiveInteger(env: Env, key: string, fallback: number): number {
+  const raw = env[key];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`${key} 必须是正整数,当前值: ${raw}`);
+  }
+  return value;
+}
+
+function nonNegativeNumber(env: Env, key: string): number {
+  const raw = env[key];
+  if (raw === undefined || raw === "") return 0;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`${key} 必须是非负数字,当前值: ${raw}`);
+  }
+  return value;
+}
+
+/**
+ * Read the optional OpenAI-compatible provider. `OPENAI_COMPAT_BASE_URL` is the
+ * switch: absent means the feature is off entirely.
+ *
+ * Exported separately from loadConfig so scripts/ can register the same
+ * provider without also demanding WhatsApp credentials they do not use.
+ */
+export function loadOpenAiCompatProvider(env: Env): OpenAiCompatProvider | undefined {
+  const baseUrl = env.OPENAI_COMPAT_BASE_URL?.trim();
+  if (!baseUrl) return undefined;
+
+  const providerId = (env.OPENAI_COMPAT_PROVIDER_ID?.trim() || DEFAULT_OPENAI_COMPAT_PROVIDER_ID);
+  // The id becomes the left half of MODEL, so a slash would make MODEL ambiguous.
+  if (providerId.includes("/")) {
+    throw new Error(`OPENAI_COMPAT_PROVIDER_ID 不能包含 "/",当前值: ${providerId}`);
+  }
+  return {
+    providerId,
+    baseUrl,
+    apiKey: env.OPENAI_COMPAT_API_KEY,
+    contextWindow: positiveInteger(env, "OPENAI_COMPAT_CONTEXT_WINDOW", 128_000),
+    maxTokens: positiveInteger(env, "OPENAI_COMPAT_MAX_TOKENS", 8_192),
+    reasoning: env.OPENAI_COMPAT_REASONING === "true",
+    costInput: nonNegativeNumber(env, "OPENAI_COMPAT_COST_INPUT"),
+    costOutput: nonNegativeNumber(env, "OPENAI_COMPAT_COST_OUTPUT"),
+  };
 }
 
 function required(env: Env, key: string): string {
@@ -77,6 +152,7 @@ export function loadConfig(env: Env): AppConfig {
     databaseUrl: env.DATABASE_URL,
     shopName: env.SHOP_NAME ?? "本店",
     adminPassword: env.ADMIN_PASSWORD,
+    openaiCompat: loadOpenAiCompatProvider(env),
     embedding,
     whatsapp: {
       verifyToken: required(env, "WHATSAPP_VERIFY_TOKEN"),
