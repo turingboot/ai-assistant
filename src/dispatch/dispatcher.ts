@@ -7,7 +7,7 @@
  *     ├─ 该客户已有 turn 在跑? → session.followUp() 排队,不起第二个 turn
  *     └─ 否 → 进 debounce 缓冲,窗口内的连发合并成一条 prompt
  *                 ↓ 窗口到期
- *          全局限流闸门(护 Anthropic 速率)
+ *          全局限流闸门(护模型 provider 速率)
  *                 ↓
  *          发 typing → 跑 turn → 按节奏延迟 → 发送
  *

@@ -2,10 +2,10 @@
  * A self-declared OpenAI-compatible endpoint (vLLM, Ollama, one-api, an
  * in-house gateway, or any vendor exposing /v1/chat/completions).
  *
- * pi's catalog only knows providers it ships. Registering one here makes the
- * endpoint a first-class provider inside pi's ModelRuntime, so it reaches the
- * brain through exactly the same path as anthropic or deepseek — no second
- * client, no branch in the turn loop.
+ * This is the project's normal way to configure a model. pi's catalog only
+ * knows providers it ships; registering one here makes the endpoint a
+ * first-class provider inside pi's ModelRuntime, so it reaches the brain
+ * through pi's ordinary path — no second client, no branch in the turn loop.
  */
 export interface OpenAiCompatProvider {
   /** provider id used in MODEL, e.g. `openai-compat/qwen3-32b` */
@@ -25,9 +25,9 @@ export interface OpenAiCompatProvider {
 export interface AppConfig {
   port: number;
   logLevel: string;
-  /** 模型 provider,如 anthropic / deepseek / openai */
+  /** provider id,通常是自建端点的 openai-compat */
   modelProvider: string;
-  /** 模型 id,如 claude-opus-4-8 / deepseek-chat */
+  /** 模型 id,如 qwen3-32b */
   model: string;
   databaseUrl: string | undefined;
   shopName: string;
@@ -49,19 +49,17 @@ export interface AppConfig {
 
 type Env = Record<string, string | undefined>;
 
-/** 未配置 MODEL 时的默认模型;scripts/ 下的调试工具复用同一个值。 */
-export const DEFAULT_MODEL = "anthropic/claude-opus-4-8";
-
 /**
  * MODEL 支持两种写法:
- *   "deepseek/deepseek-chat"   → provider + id
- *   "claude-opus-4-8"          → 省略 provider 时默认 anthropic
+ *   "openai-compat/qwen3-32b"  → provider + 模型 id
+ *   "qwen3-32b"                → 省略 provider 时按自建 OpenAI 兼容端点解析
  *
+ * 没有默认模型:自建端点上的模型 id 无从猜测,所以 MODEL 是必填项。
  * 供 scripts/ 下的调试工具复用,确保它们与服务端认同一套写法。
  */
 export function parseModel(raw: string): { modelProvider: string; model: string } {
   const slash = raw.indexOf("/");
-  if (slash <= 0) return { modelProvider: "anthropic", model: raw };
+  if (slash <= 0) return { modelProvider: DEFAULT_OPENAI_COMPAT_PROVIDER_ID, model: raw };
   return { modelProvider: raw.slice(0, slash), model: raw.slice(slash + 1) };
 }
 
@@ -148,7 +146,7 @@ export function loadConfig(env: Env): AppConfig {
   return {
     port,
     logLevel: env.LOG_LEVEL ?? "info",
-    ...parseModel(env.MODEL ?? DEFAULT_MODEL),
+    ...parseModel(required(env, "MODEL")),
     databaseUrl: env.DATABASE_URL,
     shopName: env.SHOP_NAME ?? "本店",
     adminPassword: env.ADMIN_PASSWORD,

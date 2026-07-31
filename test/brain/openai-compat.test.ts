@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_OPENAI_COMPAT_PROVIDER_ID, loadConfig, loadOpenAiCompatProvider } from "../../src/config.js";
 import { resolveModel } from "../../src/brain/model.js";
 
-const minimalEnv = { WHATSAPP_VERIFY_TOKEN: "verify-me" };
+const minimalEnv = { WHATSAPP_VERIFY_TOKEN: "verify-me", MODEL: "openai-compat/qwen3-32b" };
 
 describe("OpenAI-compatible provider config", () => {
   it("stays off until a base URL is given", () => {
@@ -106,8 +106,8 @@ describe("OpenAI-compatible provider registration", () => {
       .rejects.toThrow(/找不到模型 not-vllm/u);
   });
 
-  it("leaves built-in providers working when no endpoint is configured", async () => {
-    const resolved = await resolveModel({ modelProvider: "anthropic", model: "claude-opus-4-8" });
-    expect(resolved.model.provider).toBe("anthropic");
+  it("leaves providers pi already ships working when no endpoint is configured", async () => {
+    const resolved = await resolveModel({ modelProvider: "openai", model: "gpt-4o" });
+    expect(resolved.model.provider).toBe("openai");
   });
 });

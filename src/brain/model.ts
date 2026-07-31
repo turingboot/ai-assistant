@@ -1,18 +1,18 @@
 /**
  * 模型解析:MODEL 字符串 → pi 的 ModelRuntime + Model。
  *
- * provider 目录与凭证解析全部由 pi 的 ModelRuntime 负责(见 AGENTS.md 的
- * agent 实现原则)。本文件不认识任何具体 provider,也不读任何 *_API_KEY:
- * 能用哪些 provider 完全取决于 pi 的 catalog 与它解析到的凭证。
+ * 常规配置是一个 OpenAI 兼容端点(见 config.ts 的 OpenAiCompatProvider),
+ * 由下面的 registerOpenAiCompatProvider 声明给 pi。turn loop、工具调用、
+ * 重试与流式仍然全归 pi;本文件不实现任何 provider 协议。
  */
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import type { OpenAiCompatProvider } from "../config.js";
 
 export interface ModelSpec {
-  /** provider id,如 anthropic / deepseek / openai */
+  /** provider id,通常是自建端点的 openai-compat */
   modelProvider: string;
-  /** 模型 id,如 claude-opus-4-8 / deepseek-chat */
+  /** 模型 id,如 qwen3-32b */
   model: string;
   /** 可选的自建 OpenAI 兼容端点;providerId 与 modelProvider 相符时才注册 */
   openaiCompat?: OpenAiCompatProvider | undefined;
