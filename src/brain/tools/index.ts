@@ -13,10 +13,11 @@ import { formatMinor } from "../../domain/quote.js";
 import {
   getPriceRules,
   getProductByCode,
-  listProducts,
   quoteForProduct,
+  resolveProduct,
   searchProductsBySemantic,
   searchProductsByKeyword,
+  type ProductResolution,
 } from "../../domain/postgres/products.js";
 import { searchFaqs, searchFaqsBySemantic } from "../../domain/postgres/faqs.js";
 import { retrieveKnowledge } from "../../domain/postgres/knowledge.js";
@@ -24,7 +25,7 @@ import { answerableDocumentIds, getDocumentAnalysis, listDocumentFacts } from ".
 import { findConfirmedDocumentLinks } from "../../domain/postgres/documentLinks.js";
 import type { EmbeddingProvider } from "../../domain/embeddings.js";
 import type { AsyncSemanticIndex } from "../../domain/postgres/semanticIndex.js";
-import { createEscalation } from "../../domain/postgres/escalations.js";
+import { recordEscalation } from "../../domain/postgres/escalations.js";
 import { recordToolCall } from "../../domain/postgres/conversations.js";
 import { getPublishedPrices } from "../../domain/postgres/priceVersions.js";
 import { createLogger } from "../../log.js";
@@ -55,18 +56,6 @@ function normalizedQualityField(value: string): string {
   return value.trim().toLowerCase()
     .replace(/[^a-z0-9]+/gu, "_")
     .replace(/^_+|_+$/gu, "");
-}
-
-async function productMatches(db: SqlClient, query: string) {
-  const normalize = (value: string) => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
-  const normalizedQuery = normalize(query);
-  const allProducts = await listProducts(db);
-  const exact = allProducts.filter((product) => normalize(product.name) === normalizedQuery);
-  if (exact.length > 0) return exact;
-  // Tool callers may pass a customer's full question rather than a bare name.
-  // Prefer a uniquely embedded catalog name before falling back to keyword SQL.
-  const embedded = allProducts.filter((product) => normalizedQuery.includes(normalize(product.name)));
-  return embedded.length === 1 ? embedded : searchProductsByKeyword(db, query);
 }
 
 function describeTier(minQty: number, maxQty: number | null): string {
@@ -154,6 +143,13 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       // apply when keyword matching found nothing; otherwise an unrelated
       // nearest neighbor can displace an exact description match.
       let hits = await searchProductsByKeyword(db, params.query);
+      if (hits.length === 0) {
+        // 关键词要求整串落在同一字段里,「产品名 + 规格」天然跨字段。
+        // 与 get_quote 共用同一个解析器,两个工具不会再给出互相矛盾的结论。
+        const resolution = await resolveProduct(db, params.query);
+        if (resolution.status === "unique") hits = [resolution.product];
+        else if (resolution.status === "ambiguous") hits = resolution.candidates;
+      }
       if (semanticSearch && hits.length === 0) {
         try {
           const [embedding] = await semanticSearch.provider.embed([params.query]);
@@ -341,7 +337,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         })));
         const unreadableHplc = analyses.find(({ analysis }) => analysis?.documentType === "hplc" && analysis.extractionStatus === "needs_review")?.document;
         if (unreadableHplc) {
-          await createEscalation(db, {
+          await recordEscalation(db, {
             waId,
             reason: `扫描型 HPLC 报告需要 OCR 或人工核对: ${unreadableHplc.title}`,
           });
@@ -363,7 +359,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       }
       if (documents.status === "empty" || documents.status === "low_confidence") {
         if (documents.status === "low_confidence") {
-          await createEscalation(db, {
+          await recordEscalation(db, {
             waId,
             reason: `资料检索置信度不足: ${params.query}`,
             snapshot: JSON.stringify(documents),
@@ -374,7 +370,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         );
       }
       if (documents.status === "conflict") {
-        await createEscalation(db, {
+        await recordEscalation(db, {
           waId,
           reason: `资料存在待确认差异: ${params.query}`,
           snapshot: JSON.stringify(documents),
@@ -407,8 +403,15 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       reason: Type.String({ description: "Why a human is needed; briefly state what the customer wants" }),
     }),
     execute: async (_id: string, params: { reason: string }) => {
-      await createEscalation(db, { waId, reason: params.reason });
-      return text("A human follow-up ticket has been recorded. Tell the customer a colleague will contact them shortly; do not promise a specific time.");
+      const outcome = await recordEscalation(db, { waId, reason: params.reason });
+      if (outcome === "created") {
+        return text("A human follow-up ticket has been recorded. Tell the customer a colleague will contact them shortly; do not promise a specific time.");
+      }
+      // 单子已经开着了。再让模型重复一遍「已经帮您提交了」,客户会觉得每一句都在被打发走 ——
+      // 截图里的死循环有一半是这个感觉造成的。
+      return text(
+        "[INTERNAL an open follow-up ticket already exists for this customer and now covers this request too. Do NOT tell the customer again that you are escalating or that a colleague will contact them — they were already told. Simply continue helping with whatever else they asked.]",
+      );
     },
   };
 
@@ -422,21 +425,34 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       quantity: Type.Optional(Type.Number({ description: "Legacy quantity for tier totals" })),
     }),
     execute: async (_id: string, params: { query?: string; product_code?: string; quantity?: number }) => {
-      let query = params.query ?? params.product_code ?? "";
-      const prices: Awaited<ReturnType<typeof getPublishedPrices>> = [];
-      if (!params.product_code && params.quantity !== undefined) {
-        const matches = await productMatches(db, query);
-        if (matches.length === 1) params = { ...params, product_code: matches[0]!.code };
+      const query = params.query ?? params.product_code ?? "";
+      // product_code 优先当货号用;查不到再退回按整句解析,兼容模型把整句塞进 product_code
+      const byCode = params.product_code ? await getProductByCode(db, params.product_code) : undefined;
+      const resolution: ProductResolution = byCode
+        ? { status: "unique", product: byCode }
+        : await resolveProduct(db, query);
+
+      if (resolution.status === "ambiguous") {
+        return text(
+          `[INTERNAL required next reply: The product name is already resolved, but several SKUs/specifications match. Show these exact tool-supported specifications and ask the customer which specification they want. Do not ask which product they mean, do not say there is no price, and do not invent prices.]\n${resolution.candidates
+            .slice(0, 12)
+            .map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`)
+            .join("\n")}`,
+        );
       }
-      if (!prices.length && params.product_code && params.quantity !== undefined) {
-        const exactProduct = await getProductByCode(db, params.product_code);
-        const embeddedProducts = exactProduct ? [exactProduct] : await searchProductsByKeyword(db, params.product_code);
-        const productCode = embeddedProducts.length === 1 ? embeddedProducts[0]!.code : params.product_code;
-        const result = await quoteForProduct(db, productCode, params.quantity);
+      if (resolution.status === "none") {
+        return text(
+          "[INTERNAL no catalog product matched this wording — this is a lookup miss, not a confirmed absence of price. Do not tell the customer the product has no price. Ask for the product name or code as printed in the catalog, or escalate.]",
+        );
+      }
+
+      const product = resolution.product;
+      if (params.quantity !== undefined) {
+        const result = await quoteForProduct(db, product.code, params.quantity);
         switch (result.status) {
           case "ok":
             return text([
-              `Product code: ${productCode}`,
+              `Product code: ${product.code}`,
               `Quantity: ${result.qty}`,
               `Unit price: ${formatMinor(result.unitPriceMinor)} ${result.currency}`,
               `Total: ${formatMinor(result.totalMinor)} ${result.currency}`,
@@ -452,32 +468,17 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
             return text("Invalid quantity; cannot quote. Ask the customer for the exact number of units.");
         }
       }
-      if (!prices.length) {
-        const hits = await productMatches(db, query);
-        if (hits.length === 1) {
-          const product = hits[0]!;
-          const rules = await getPriceRules(db, product.id);
-          if (rules.length > 0) {
-            return text([
-              `Product: ${product.name} (${product.code})`,
-              product.spec ? `Specification: ${product.spec}` : null,
-              ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}: ${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `, MOQ: ${rule.moq}` : ""}`),
-            ].filter((line): line is string => line !== null).join("\n"));
-          }
-        }
-        if (hits.length > 1) return text(`[INTERNAL required next reply: The product name is already resolved, but several SKUs/specifications match. Show these exact tool-supported specifications and ask the customer which specification they want. Do not ask which product they mean and do not invent prices.]\n${hits.slice(0, 12).map((p) => `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`).join("\n")}`);
-        return text("No published price found; cannot quote. Re-check the product and specification, or escalate.");
+
+      // 没给数量:回整张档位表,模型据此报价并追问数量
+      const rules = await getPriceRules(db, product.id);
+      if (rules.length === 0) {
+        return text(`No price rule is configured for ${product.code}; cannot quote. Escalate for a human price confirmation.`);
       }
-      const lines = prices.slice(0, 8).map((price) => [
-        `SKU:${price.sku}`,
-        `Product: ${price.productName}`,
-        `Specification: ${price.specification}`,
-        `Price/USD:$${formatMinor(price.priceUsdMinor)}`,
-        `20+ Kit:${price.priceTier20Minor === null ? "-" : `$${formatMinor(price.priceTier20Minor)}`}`,
-        `50+ Kit:${price.priceTier50Minor === null ? "-" : `$${formatMinor(price.priceTier50Minor)}`}`,
-        `Report link: ${price.testReportUrl ?? "-"}`,
-      ].join("\n"));
-      return text(prices.length > 1 ? `Several quotable specifications match; ask the customer to confirm the SKU or specification:\n${lines.join("\n\n")}` : lines[0]!);
+      return text([
+        `Product: ${product.name} (${product.code})`,
+        product.spec ? `Specification: ${product.spec}` : null,
+        ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}: ${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `, MOQ: ${rule.moq}` : ""}`),
+      ].filter((line): line is string => line !== null).join("\n"));
     },
   };
 
