@@ -32,6 +32,7 @@ import { Progress } from "./components/ui/progress";
 import { Skeleton } from "./components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
 import { Textarea } from "./components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import "./styles.css";
 
 interface ChatTurn { role: "customer" | "bot"; text: string; tools?: string[]; ms?: number; }
@@ -97,9 +98,28 @@ function StatusBadge({ tone = "muted", children }: { tone?: "good" | "warn" | "b
   return <UiBadge variant={variant}>{children}</UiBadge>;
 }
 
+function TruncatedTooltip({ value, className }: { value: string; className?: string }): React.JSX.Element {
+  const textRef = useRef<HTMLSpanElement>(null);
+  const [isTruncated, setIsTruncated] = useState(false);
+
+  useEffect(() => {
+    const element = textRef.current;
+    if (!element) return;
+    const update = () => setIsTruncated(element.scrollWidth > element.clientWidth);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [value]);
+
+  const text = <span ref={textRef} className={className}>{value}</span>;
+  return <Tooltip><TooltipTrigger asChild>{text}</TooltipTrigger>{isTruncated && <TooltipContent>{value}</TooltipContent>}</Tooltip>;
+}
+
 function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
   const path = window.location.pathname;
   return (
+    <TooltipProvider delayDuration={300}>
     <div className="console-shell">
       <header className="topbar"><a className="brand" href="/admin/ui"><Bot />客服运营后台</a></header>
       <aside className="sidebar">
@@ -113,6 +133,7 @@ function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
       </aside>
       {children}
     </div>
+    </TooltipProvider>
   );
 }
 
@@ -396,8 +417,8 @@ function ImportPage(): React.JSX.Element {
         <Card className="panel documents-card">
           <CardHeader className="documents-header"><div className="documents-list-heading"><div><CardTitle>知识库文件</CardTitle><p>{filteredDocuments.length} 份资料 · 已纳入 AI 检索范围</p></div><UiBadge variant="secondary">{documents.filter((document) => document.status === "active").length} 已启用</UiBadge></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索文件名或识别内容" /></CardHeader>
           <CardContent className="table-wrap documents-table-wrap">
-            <Table><TableHeader><TableRow><TableHead>文件名</TableHead><TableHead>大小</TableHead><TableHead>状态</TableHead><TableHead>上传时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>
-              {visibleDocuments.map((document) => { const processing = document.queue?.status === "queued" || document.queue?.status === "processing"; return <TableRow key={document.id}><TableCell><div className="document-name"><div className="document-file-icon"><FileUp /></div><div><strong>{document.title}</strong><small>{document.analysis?.documentType ?? "待识别资料"}</small></div></div>{processing && <div className="document-progress"><Progress value={42} /><span>正在建立索引</span></div>}</TableCell><TableCell className="muted-value">{formatBytes(document.sizeBytes)}</TableCell><TableCell><StatusBadge tone={processing ? "warn" : document.status === "active" ? "good" : "muted"}>{processing ? "处理中" : document.status === "active" ? "已就绪" : "已停用"}</StatusBadge></TableCell><TableCell className="muted-value">{new Date(document.updatedAt).toLocaleString("zh-CN")}</TableCell><TableCell className="row-actions"><Button variant="outline" onClick={() => void request(`/admin/api/imports/${document.id}`, { method: "PATCH", ...json({ status: document.status === "active" ? "disabled" : "active" }) }).then(load)}>{document.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" onClick={() => { if (confirm("删除这份资料？")) void request(`/admin/api/imports/${document.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></TableCell></TableRow>; })}
+            <Table><TableHeader><TableRow><TableHead>文件名</TableHead><TableHead>状态</TableHead><TableHead>上传时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>
+              {visibleDocuments.map((document) => { const processing = document.queue?.status === "queued" || document.queue?.status === "processing"; return <TableRow key={document.id}><TableCell><div className="document-name"><div className="document-file-icon"><FileUp /></div><div><strong>{document.title}</strong><small>{document.analysis?.documentType ?? "待识别资料"}</small></div></div>{processing && <div className="document-progress"><Progress value={42} /><span>正在建立索引</span></div>}</TableCell><TableCell><StatusBadge tone={processing ? "warn" : document.status === "active" ? "good" : "muted"}>{processing ? "处理中" : document.status === "active" ? "已就绪" : "已停用"}</StatusBadge></TableCell><TableCell className="muted-value">{new Date(document.updatedAt).toLocaleString("zh-CN")}</TableCell><TableCell className="row-actions"><Button variant="outline" onClick={() => void request(`/admin/api/imports/${document.id}`, { method: "PATCH", ...json({ status: document.status === "active" ? "disabled" : "active" }) }).then(load)}>{document.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" onClick={() => { if (confirm("删除这份资料？")) void request(`/admin/api/imports/${document.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></TableCell></TableRow>; })}
             </TableBody></Table>
             {visibleDocuments.length === 0 && <div className="faq-empty">没有找到匹配的资料</div>}
             <Pagination page={page} total={filteredDocuments.length} pageSize={pageSize} onPageChange={setPage} />
@@ -597,12 +618,11 @@ function FaqsPage(): React.JSX.Element {
           </CardHeader>
           <CardContent className="table-wrap faq-table-wrap">
             <Table>
-              <TableHeader><TableRow><TableHead>问题</TableHead><TableHead>分类</TableHead><TableHead>更新时间</TableHead><TableHead>状态</TableHead><TableHead className="faq-actions-head">操作</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>问题</TableHead><TableHead>分类</TableHead><TableHead>状态</TableHead><TableHead className="faq-actions-head">操作</TableHead></TableRow></TableHeader>
               <TableBody>
                 {faqs.map((faq) => <TableRow key={faq.id}>
                   <TableCell className="faq-question-cell"><strong>{faq.question}</strong><small>{faq.answer}</small></TableCell>
                   <TableCell>{faq.productCode ? <UiBadge variant="secondary">{faq.productCode}</UiBadge> : <span className="muted-value">未分类</span>}</TableCell>
-                  <TableCell className="muted-value">{faq.updatedAt ? new Date(faq.updatedAt).toLocaleDateString("zh-CN") : "—"}</TableCell>
                   <TableCell><StatusBadge tone={faq.status === "active" ? "good" : "muted"}>{faq.status === "active" ? "启用" : "停用"}</StatusBadge></TableCell>
                   <TableCell><div className="row-actions"><Button variant="outline" onClick={() => setEditing(faq)}><Pencil />编辑</Button><Button variant="outline" onClick={() => void request(`/admin/api/faqs/${faq.id}/status`, { method: "PATCH", ...json({ status: faq.status === "active" ? "disabled" : "active" }) }).then(() => load())}>{faq.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" onClick={() => setDeleting(faq)}><Trash2 />删除</Button></div></TableCell>
                 </TableRow>)}
@@ -632,15 +652,10 @@ function EscalationsPage(): React.JSX.Element {
   const [error, setError] = useState("");
   const load = () => request<{ escalations: Escalation[] }>("/admin/api/escalations").then((data) => setRows(data.escalations)).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); }, []);
-  useEffect(() => {
-    document.querySelectorAll<HTMLElement>(".escalation-user strong, .escalation-user small").forEach((element) => {
-      element.title = element.textContent ?? "";
-    });
-  }, [rows, page, query]);
   const filtered = rows.filter((row) => `${row.waId} ${row.reason} ${row.snapshot ?? ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const pageSize = 10;
   const visibleRows = filtered.slice((page - 1) * pageSize, page * pageSize);
-  return <Shell><main className="workspace escalations-workspace"><div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={rows.some((row) => row.status === "pending") ? "warning" : "success"}>{rows.filter((row) => row.status === "pending").length} 个待接管</UiBadge></div><ErrorLine value={error} /><Card className="panel escalations-panel"><CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>优先处理等待时间最长的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" /></CardHeader><CardContent className="table-wrap escalations-table-wrap"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>会话状态</TableHead><TableHead>等待时间</TableHead><TableHead>客服状态</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>{visibleRows.map((row) => <TableRow key={row.id}><TableCell><div className="escalation-user"><div className="user-avatar">{row.waId.slice(-2)}</div><div><strong>{row.waId}</strong><small>{row.reason}</small></div></div></TableCell><TableCell><div className="escalation-reason">{row.snapshot ? <span className="truncate-tooltip">{row.snapshot}</span> : <span className="muted-value">等待会话摘要</span>}<StatusBadge tone={row.status === "pending" ? "warn" : "good"}>{row.status === "pending" ? "等待接管" : "已完成"}</StatusBadge></div></TableCell><TableCell className={row.status === "pending" ? "wait-time" : "muted-value"}>{row.status === "pending" ? formatWaitTime(row.createdAt) : "—"}<small>{new Date(row.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small></TableCell><TableCell><StatusBadge tone={row.status === "pending" ? "info" : "good"}>{row.status === "pending" ? "待分配客服" : "已处理"}</StatusBadge></TableCell><TableCell>{row.status === "pending" ? <Button onClick={() => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH" }).then(load)}>接管会话</Button> : <Button variant="ghost" disabled>已归档</Button>}</TableCell></TableRow>)}</TableBody></Table>{visibleRows.length === 0 && <div className="faq-empty">当前没有匹配的转接会话</div>}<Pagination page={page} total={filtered.length} pageSize={pageSize} onPageChange={setPage} /></CardContent></Card></main></Shell>;
+  return <Shell><main className="workspace escalations-workspace"><div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={rows.some((row) => row.status === "pending") ? "warning" : "success"}>{rows.filter((row) => row.status === "pending").length} 个待接管</UiBadge></div><ErrorLine value={error} /><Card className="panel escalations-panel"><CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>优先处理等待时间最长的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" /></CardHeader><CardContent className="table-wrap escalations-table-wrap"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>会话状态</TableHead><TableHead>等待时间</TableHead><TableHead>客服状态</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>{visibleRows.map((row) => <TableRow key={row.id}><TableCell><div className="escalation-user"><div className="user-avatar">{row.waId.slice(-2)}</div><div><strong>{row.waId}</strong><TruncatedTooltip value={row.reason} className="escalation-user-reason" /></div></div></TableCell><TableCell><div className="escalation-reason">{row.snapshot ? <TruncatedTooltip value={row.snapshot} className="truncate-tooltip" /> : <span className="muted-value">等待会话摘要</span>}</div></TableCell><TableCell className={row.status === "pending" ? "wait-time" : "muted-value"}>{row.status === "pending" ? formatWaitTime(row.createdAt) : "—"}<small>{new Date(row.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small></TableCell><TableCell><StatusBadge tone={row.status === "pending" ? "info" : "good"}>{row.status === "pending" ? "待分配客服" : "已处理"}</StatusBadge></TableCell><TableCell>{row.status === "pending" ? <Button onClick={() => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH" }).then(load)}>接管会话</Button> : <Button variant="ghost" disabled>已归档</Button>}</TableCell></TableRow>)}</TableBody></Table>{visibleRows.length === 0 && <div className="faq-empty">当前没有匹配的转接会话</div>}<Pagination page={page} total={filtered.length} pageSize={pageSize} onPageChange={setPage} /></CardContent></Card></main></Shell>;
 }
 
 function SettingsPage(): React.JSX.Element {
@@ -654,13 +669,7 @@ function SettingsPage(): React.JSX.Element {
     setSettings(next);
     setNotice("设置已保存。");
   }
-  async function reset(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    const waId = String(new FormData(event.currentTarget).get("waId") ?? "");
-    const result = await request<{ deletedMessages: number }>(`/admin/api/conversations/${encodeURIComponent(waId)}/reset`, { method: "POST" });
-    setNotice(`已清空 ${result.deletedMessages} 条会话消息。`);
-  }
-  return <Shell><main className="workspace"><div className="workspace-heading"><div><h1>系统设置</h1><p>保存后立即更新客服调度和全局策略。</p></div></div><ErrorLine value={error} /><Notice value={notice} />{settings && <Card className="panel"><CardContent><form className="admin-form" onSubmit={save}><label>店铺名称<input name="shopName" defaultValue={settings.shopName} /></label><label>消息合并窗口(ms)<input name="debounceMs" type="number" min="0" defaultValue={settings.debounceMs} /></label><label>回复延迟下限(ms)<input name="delayMinMs" type="number" min="0" defaultValue={settings.delayMinMs} /></label><label>回复延迟上限(ms)<input name="delayMaxMs" type="number" min="0" defaultValue={settings.delayMaxMs} /></label><label className="wide">全局回复策略<textarea name="replyStrategy" defaultValue={settings.replyStrategy} /></label><label className="wide">多轮对话策略<textarea name="multiTurnStrategy" defaultValue={settings.multiTurnStrategy} /></label><div className="form-actions"><Button type="submit">保存设置</Button></div></form></CardContent></Card>}<Card className="panel editor-card"><CardHeader><CardTitle>重置 WhatsApp 测试会话</CardTitle></CardHeader><CardContent><form className="inline-form" onSubmit={reset}><input name="waId" placeholder="WhatsApp 手机号" required /><Button type="submit" variant="outline">清空上下文</Button></form></CardContent></Card></main></Shell>;
+  return <Shell><main className="workspace"><div className="workspace-heading"><div><h1>系统设置</h1><p>保存后立即更新客服调度和全局策略。</p></div></div><ErrorLine value={error} /><Notice value={notice} />{settings && <Card className="panel"><CardContent><form className="admin-form" onSubmit={save}><label>店铺名称<input name="shopName" defaultValue={settings.shopName} /></label><label>消息合并窗口(ms)<input name="debounceMs" type="number" min="0" defaultValue={settings.debounceMs} /></label><label>回复延迟下限(ms)<input name="delayMinMs" type="number" min="0" defaultValue={settings.delayMinMs} /></label><label>回复延迟上限(ms)<input name="delayMaxMs" type="number" min="0" defaultValue={settings.delayMaxMs} /></label><label className="wide">全局回复策略<textarea name="replyStrategy" defaultValue={settings.replyStrategy} /></label><label className="wide">多轮对话策略<textarea name="multiTurnStrategy" defaultValue={settings.multiTurnStrategy} /></label><div className="form-actions"><Button type="submit">保存设置</Button></div></form></CardContent></Card>}</main></Shell>;
 }
 
 function LoginPage(): React.JSX.Element {

@@ -235,7 +235,7 @@ td a { color: #bec7ff; text-decoration: underline; text-underline-offset: 3px; }
 .faq-question-cell { width: 43%; }
 .faq-question-cell strong { display: block; color: #f0f2f6; font-size: 14px; font-weight: 580; line-height: 1.5; }
 .faq-question-cell small { display: -webkit-box; overflow: hidden; max-width: 500px; margin-top: 5px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.faq-actions-head { width: 240px; }
+.faq-actions-head { width: 240px; text-align: center; }
 .muted-value { color: var(--muted-foreground); }
 .faq-empty { padding: 56px 20px; color: var(--muted-foreground); text-align: center; }
 .delete-dialog { max-width: 440px !important; border-color: rgba(224, 107, 115, 0.22) !important; background: linear-gradient(180deg, #2b272d, #242329) !important; }
@@ -364,7 +364,7 @@ td a { color: #bec7ff; text-decoration: underline; text-underline-offset: 3px; }
 .escalation-user { display: flex; align-items: center; gap: 11px; }
 .user-avatar { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border: 1px solid rgba(173, 185, 255, 0.22); border-radius: 1rem; background: linear-gradient(145deg, #30364a, #252a38); color: #c5ceff; font-size: 11px; font-weight: 650; box-shadow: var(--shadow-control); }
 .escalation-user strong { display: block; color: #eef0f4; font-size: 14px; font-weight: 580; }
-.escalation-user small { display: block; max-width: 230px; margin-top: 3px; overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+.escalation-user small, .escalation-user-reason { display: block; max-width: 230px; margin-top: 3px; overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
 .escalation-reason { display: grid; max-width: 320px; gap: 8px; }
 .escalation-reason > span:first-child { overflow: hidden; color: #d8dae1; text-overflow: ellipsis; white-space: nowrap; }
 .truncate-tooltip { overflow: hidden; color: #d8dae1; cursor: help; text-overflow: ellipsis; white-space: nowrap; }
