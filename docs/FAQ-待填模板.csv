@@ -1,0 +1,33 @@
+分类,问题（中文）,问题（英文，可选）,标准答案（待填）,备注
+说明,,,,"填写规则：1) 一行一条问答，答案就是机器人对客户的原话，会被逐字采用；2) 答案里不要写价格和起订量（见下方红线）；3) 不确定的宁可留空——留空时机器人会转人工，写错会直接讲给客户；4) 填完交给我们导入，或在后台 /admin/faqs 逐条录入。"
+红线,,,,"绝对不要写进 FAQ 的内容：① 任何具体价格 —— 价格只能来自产品库的报价规则；② 起订量 —— 它是每个 SKU 各自的，写进 FAQ 会和产品库冲突（上一版就因此出现『FAQ 说 10 起订、产品库是 20』）；③ 具体批次的检测数值 —— 那些来自 COA 文档。"
+订购,最小起订量是多少,What is your minimum order quantity?,,"留空。起订量随 SKU 不同，机器人会从产品库读取并逐个报。"
+订购,怎么下单,How do I place an order?,,
+订购,可以混合规格下单吗,Can I mix different specifications in one order?,,
+订购,可以先订样品吗,Can I order a sample first?,,"若有样品费请写清币种"
+付款,支持哪些付款方式,What payment methods do you accept?,,"海外业务请写实际可用的：T/T、Western Union、加密货币等"
+付款,需要预付多少,What deposit is required?,,
+付款,可以开发票或形式发票吗,Can you provide an invoice / proforma invoice?,,
+发货,发货时间是多久,How long does shipping take?,,"区分备货时间与运输时间"
+发货,发到我们国家要多久,How long to ship to my country?,,"若不同区域差异大，写区间并说明以实际为准"
+发货,用什么物流,Which carrier do you use?,,
+发货,运费怎么算,How is shipping calculated?,,"如有包邮门槛请写明币种与金额"
+发货,清关有问题怎么办,What if there is a customs issue?,,"这条建议写明兜底做法（补发/退款/协助文件）"
+发货,可以提供物流单号吗,Can you provide a tracking number?,,"注意：V1.0 机器人没有查物流的能力，答案里只说会由同事提供"
+质检,有检测报告吗,Do you have a COA / test report?,,"报告链接与批次数据由系统从产品库和 COA 文档中读取，这里只写政策口径"
+质检,报告是第三方出的吗,Is the test report from a third-party lab?,,
+质检,可以按批次提供报告吗,Can you provide the COA for a specific batch?,,
+质检,纯度是多少,What is the purity?,,"留空。纯度是每个批次各自的，机器人从已确认的 COA 事实里读取"
+售后,收到货有问题怎么办,What if the product arrives damaged or incorrect?,,
+售后,支持退换货吗,Do you accept returns or exchanges?,,
+售后,发货不对或少发怎么处理,What if the shipment is wrong or short?,,
+产品,产品怎么保存,How should the product be stored?,,
+产品,有效期多久,What is the shelf life?,,
+产品,包装是什么样的,How is the product packaged?,,
+产品,可以定制标签或包装吗,Can you customize the label or packaging?,,
+合规,你们的产品是什么用途,What are these products intended for?,,"肽类必须写清用途与免责口径，这条建议由法务或负责人确认后再填"
+合规,可以给用法用量建议吗,Can you advise on dosage?,,"强烈建议写成明确拒绝 + 转人工，机器人不应给医疗建议"
+合规,发往我们国家合法吗,Is it legal to ship to my country?,,"建议写成不做法律判断 + 由客户自行确认 + 转人工"
+联系,怎么联系你们,How can I contact you?,,"写实际可用的渠道；若只有 WhatsApp 就只写 WhatsApp"
+联系,工作时间是什么时候,What are your working hours?,,"写清时区"
+联系,能转人工吗,Can I talk to a human?,,
