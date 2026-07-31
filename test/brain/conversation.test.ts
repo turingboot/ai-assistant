@@ -4,19 +4,24 @@
  * 这里验证的是**接线**:模型调工具 → 工具查库 → 结果回到模型 → 生成答复。
  * 话术质量(会不会真的拒绝议价)需要真模型,归 T10 对抗测试。
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertProduct } from "../../src/domain/products.js";
-import { listEscalations } from "../../src/domain/escalations.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { listEscalations } from "../../src/domain/postgres/escalations.js";
 import { createBrainSession } from "../../src/brain/agent.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
-import { buildSystemPrompt, DEFAULT_FALLBACK_SCRIPT } from "../../src/brain/prompt.js";
+import { buildSystemPrompt } from "../../src/brain/prompt.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
+let appDb: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
+  appDb = db;
   upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
@@ -29,10 +34,10 @@ beforeEach(() => {
     ],
   });
 });
+afterEach(async () => { await dispose(); });
 
 const systemPrompt = buildSystemPrompt({
   shopName: "测试商城",
-  fallbackScript: DEFAULT_FALLBACK_SCRIPT,
 });
 
 async function brainFor(waId: string, faux: ReturnType<typeof createFauxBrainModel>) {
@@ -41,7 +46,7 @@ async function brainFor(waId: string, faux: ReturnType<typeof createFauxBrainMod
     model: faux.model,
     modelRuntime: faux.modelRuntime,
     systemPrompt,
-    tools: createCustomerTools({ db, waId }),
+    tools: createCustomerTools({ db: appDb, waId }),
   });
 }
 
@@ -79,24 +84,26 @@ describe("询价整链路", () => {
     const brain = await brainFor("8613800003333", faux);
     await brain.session.prompt("空隙商品 500 个什么价");
 
-    expect(JSON.stringify(brain.session.agent.state.messages)).toContain("无法报价");
+    expect(JSON.stringify(brain.session.agent.state.messages)).toContain("cannot quote");
     brain.dispose();
   });
 });
 
 describe("系统提示接入", () => {
-  it("会话的系统提示含价格铁律,且不含 pi 编码助手内容", async () => {
+  it("会话的系统提示含价格铁律、skill catalog,且不含 pi 编码助手内容", async () => {
     const faux = createFauxBrainModel();
     const brain = await brainFor("8613800004444", faux);
 
     const prompt = brain.session.agent.state.systemPrompt;
-    expect(prompt).toContain("没有定价权");
-    expect(prompt).toContain("一字不改");
+    expect(prompt).toMatch(/no pricing authority|get_quote/i);
+    expect(prompt).toContain("Available skills");
+    expect(prompt).toContain("pricing");
+    expect(prompt).toContain("load_skill");
     expect(prompt.toLowerCase()).not.toContain("coding agent");
     brain.dispose();
   });
 
-  it("五个业务工具全部挂上,且无内建工具", async () => {
+  it("受限业务工具全部挂上(含 load_skill),且无内建工具", async () => {
     const faux = createFauxBrainModel();
     const brain = await brainFor("8613800005555", faux);
 
@@ -104,9 +111,26 @@ describe("系统提示接入", () => {
       "escalate_to_human",
       "get_product_details",
       "get_quote",
-      "search_faq",
+      "load_skill",
+      "lookup_verified_fact",
+      "retrieve_knowledge",
       "search_products",
     ]);
+    brain.dispose();
+  });
+
+  it("模型可 load_skill 后再 get_quote", async () => {
+    const faux = createFauxBrainModel();
+    faux.setScript([
+      faux.toolCall("load_skill", { name: "pricing" }),
+      faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+      faux.text("150 units: 9 CNY each, 1350 total."),
+    ]);
+    const brain = await brainFor("8613800005556", faux);
+    await brain.session.prompt("mug 150 price");
+    const history = JSON.stringify(brain.session.agent.state.messages);
+    expect(history).toContain("get_quote");
+    expect(history).toContain("9.00");
     brain.dispose();
   });
 });

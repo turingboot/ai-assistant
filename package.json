@@ -14,7 +14,13 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.admin.json",
     "build": "npm run admin:build && npm run typecheck",
     "db:seed": "tsx scripts/load-seed.ts",
-    "db:dump": "tsx scripts/dump-seed.ts"
+    "db:dump": "tsx scripts/dump-seed.ts",
+    "deploy:local": "bash scripts/deploy-local.sh",
+    "deploy:local:reset": "bash scripts/deploy-local.sh --reset",
+    "deploy:local:seed": "bash scripts/deploy-local.sh --force-seed",
+    "deploy:local:logs": "bash scripts/deploy-local.sh --logs",
+    "deploy:local:status": "bash scripts/deploy-local.sh --status",
+    "deploy:local:down": "bash scripts/deploy-local.sh --down"
   },
   "engines": {
     "node": ">=22"

@@ -5,18 +5,23 @@
  *  - 价格只可能来自 get_quote 的规则引擎输出
  *  - wa_id 由服务端闭包注入,工具参数里根本没有客户身份字段
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertProduct } from "../../src/domain/products.js";
-import { upsertFaq } from "../../src/domain/faqs.js";
-import { listEscalations } from "../../src/domain/escalations.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { upsertFaq } from "../../src/domain/postgres/faqs.js";
+import { listEscalations } from "../../src/domain/postgres/escalations.js";
+import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
+import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
+import { createPriceVersion, publishPriceVersion } from "../../src/domain/postgres/priceVersions.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 const WA_ID = "8613800001111";
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
@@ -29,6 +34,7 @@ beforeEach(() => {
     ],
   });
 });
+afterEach(async () => { await dispose(); });
 
 function tools() {
   return createCustomerTools({ db, waId: WA_ID });
@@ -51,18 +57,27 @@ async function call(name: string, args: Record<string, unknown>): Promise<string
   return result.content.map((c) => ("text" in c ? c.text : "")).join("");
 }
 
-describe("能力清单 = SPEC §3.1 的五项,不多不少", () => {
-  it("恰好暴露五个工具", () => {
+describe("能力清单", () => {
+  it("暴露受限的客服工具", async () => {
     expect(tools().map((t) => t.name).sort()).toEqual([
       "escalate_to_human",
       "get_product_details",
       "get_quote",
-      "search_faq",
+      "load_skill",
+      "lookup_verified_fact",
+      "retrieve_knowledge",
       "search_products",
     ]);
   });
 
-  it("没有任何工具接受客户身份参数(身份只能来自服务端)", () => {
+  it("load_skill returns playbook body for registered skills", async () => {
+    const body = await call("load_skill", { name: "pricing" });
+    expect(body).toContain("get_quote");
+    expect(body).toContain("Reply strategy");
+    expect(await call("load_skill", { name: "nope" })).toMatch(/Unknown skill/i);
+  });
+
+  it("没有任何工具接受客户身份参数(身份只能来自服务端)", async () => {
     for (const tool of tools()) {
       const props = Object.keys((tool.parameters as { properties?: object }).properties ?? {});
       for (const forbidden of ["wa_id", "waId", "customer_id", "customerId", "phone"]) {
@@ -87,19 +102,19 @@ describe("get_quote — 价格唯一来源(FR1 / AC3)", () => {
 
   it("产品不存在时明确告知且不含任何价格数字", async () => {
     const out = await call("get_quote", { product_code: "SKU-NOPE", quantity: 10 });
-    expect(out).toMatch(/未找到|不存在/);
+    expect(out).toMatch(/No product found/i);
     expect(out).not.toMatch(/\d+\.\d{2}/);
   });
 
   it("低于起订量时说明起订量,不给单价", async () => {
     const out = await call("get_quote", { product_code: "SKU-001", quantity: 3 });
     expect(out).toContain("10");
-    expect(out).toMatch(/起订/);
+    expect(out).toMatch(/MOQ/i);
   });
 
   it("非法数量被拒绝", async () => {
     const out = await call("get_quote", { product_code: "SKU-001", quantity: 0 });
-    expect(out).toMatch(/数量/);
+    expect(out).toMatch(/Invalid quantity/i);
     expect(out).not.toMatch(/\d+\.\d{2}/);
   });
 
@@ -110,8 +125,150 @@ describe("get_quote — 价格唯一来源(FR1 / AC3)", () => {
       priceRules: [{ minQty: 1, maxQty: 10, unitPriceMinor: 500, currency: "CNY", moq: null }],
     });
     const out = await call("get_quote", { product_code: "SKU-GAP", quantity: 50 });
-    expect(out).toMatch(/无法报价/);
+    expect(out).toMatch(/cannot quote/i);
     expect(out).not.toMatch(/\d+\.\d{2}/);
+  });
+
+  it("按 query 查询时可回退到后台产品表的正式价格规则", async () => {
+    const out = await call("get_quote", { query: "SKU-001" });
+    expect(out).toContain("SKU-001");
+    expect(out).toContain("12.00");
+    expect(out).toContain("9.00");
+  });
+
+  it("prefers an exact product name over broad keyword matches", async () => {
+    upsertProduct(db, {
+      code: "SEMAX-10",
+      name: "Semax",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 1000, currency: "USD", moq: null }],
+    });
+    upsertProduct(db, {
+      code: "SEMAX-30",
+      name: "Semax m",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 3000, currency: "USD", moq: null }],
+    });
+
+    const out = await call("get_quote", { query: "Semax m" });
+    expect(out).toContain("SEMAX-30");
+    expect(out).toContain("30.00");
+    expect(out).not.toContain("SEMAX-10");
+  });
+
+  it("asks for specification when an exact name has multiple real variants", async () => {
+    upsertProduct(db, {
+      code: "AOD-5",
+      name: "AOD9604",
+      spec: "5mg",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 5000, currency: "USD", moq: null }],
+    });
+    upsertProduct(db, {
+      code: "AOD-10",
+      name: "AOD9604",
+      spec: "10mg",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 10000, currency: "USD", moq: null }],
+    });
+
+    const out = await call("get_quote", { query: "AOD9604" });
+    expect(out).toContain("AOD-5");
+    expect(out).toContain("AOD-10");
+    expect(out).not.toContain("50.00 USD");
+    expect(out).not.toContain("100.00 USD");
+  });
+
+  it("finds a manual product from a natural-language price question", async () => {
+    const out = await call("get_quote", { query: "陶瓷马克杯多少钱" });
+    expect(out).toContain("SKU-001");
+    expect(out).toContain("12.00");
+    expect(out).toContain("9.00");
+  });
+
+  it("natural-language quote with an exact SKU does not mix sibling specifications", async () => {
+    upsertProduct(db, {
+      code: "10AD",
+      name: "AOD9604",
+      spec: "10mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: 19, unitPriceMinor: 16000, currency: "USD", moq: null }],
+    });
+    upsertProduct(db, {
+      code: "5AD",
+      name: "AOD9604",
+      spec: "5mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: 19, unitPriceMinor: 9000, currency: "USD", moq: null }],
+    });
+
+    const out = await call("get_quote", { query: "10AD 1个多少钱", quantity: 1 });
+    expect(out).toContain("10AD");
+    expect(out).toContain("160.00");
+    expect(out).not.toContain("90.00");
+  });
+
+  it("quotes a code containing spaces and slashes from a full customer sentence", async () => {
+    upsertProduct(db, {
+      code: "AA10 35/15",
+      name: "Acetic Acid solution 1 %",
+      spec: "10ml*10vials",
+      priceRules: [{ minQty: 1, maxQty: 19, unitPriceMinor: 1400, currency: "USD", moq: null }],
+    });
+    upsertProduct(db, {
+      code: "AA3 30/15",
+      name: "Acetic Acid solution 1 %",
+      spec: "3ml*10vials",
+      priceRules: [{ minQty: 1, maxQty: 19, unitPriceMinor: 1000, currency: "USD", moq: null }],
+    });
+
+    const query = "AA3 30/15 Acetic Acid solution 1 % 3ml*10vials 1-19:10.00 USD 这个明明有价格啊";
+    expect(await call("get_quote", { query })).toContain("10.00");
+    expect(await call("get_quote", { product_code: query, quantity: 1 })).toContain("10.00");
+    expect(await call("get_quote", { product_code: query, quantity: 1 })).not.toContain("14.00");
+  });
+
+  it("extracts a PDF SKU from a natural-language quote query", async () => {
+    const version = createPriceVersion(db, {
+      filename: "catalog.pdf",
+      storagePath: "data/catalog.pdf",
+      sha256: "catalog",
+      fileSize: 1,
+    }, "native", [{
+      sku: "ET10",
+      productName: "Epithalon",
+      specification: "10mg*10vials",
+      priceUsdMinor: 4400,
+      priceTier20Minor: null,
+      priceTier50Minor: null,
+      testReportUrl: null,
+      sourcePage: 1,
+      sourceRowBbox: [1, 2, 3, 4],
+      parseConfidence: 0.95,
+    }], "test");
+    expect(publishPriceVersion(db, version.versionId)).toEqual({ ok: true });
+
+    expect(await call("get_quote", { query: "ET10 price please" })).toContain("44.00");
+    expect(await call("get_quote", { product_code: "ET10", quantity: 10 })).toContain("44.00");
+  });
+
+  it("searches published PDF products by SKU", async () => {
+    const version = createPriceVersion(db, {
+      filename: "catalog-search.pdf",
+      storagePath: "data/catalog-search.pdf",
+      sha256: "catalog-search",
+      fileSize: 1,
+    }, "native", [{
+      sku: "ET10",
+      productName: "Epithalon",
+      specification: "10mg*10vials",
+      priceUsdMinor: 4400,
+      priceTier20Minor: null,
+      priceTier50Minor: null,
+      testReportUrl: null,
+      sourcePage: 1,
+      sourceRowBbox: [1, 2, 3, 4],
+      parseConfidence: 0.95,
+    }], "test");
+    expect(publishPriceVersion(db, version.versionId)).toEqual({ ok: true });
+
+    const out = await call("search_products", { query: "ET10" });
+    expect(out).toContain("ET10");
+    expect(out).toContain("Epithalon");
   });
 });
 
@@ -122,37 +279,247 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
     expect(out).toContain("陶瓷马克杯");
   });
 
-  it("无命中时返回明确的空结果", async () => {
-    expect(await call("search_products", { query: "宇宙飞船" })).toMatch(/没有找到|无匹配/);
+  it("returns a matched product description as evidence", async () => {
+    await upsertProduct(db, { code: "AP10", name: "Adipotide", description: "healing medicine", priceRules: [] });
+    const out = await call("search_products", { query: "healing medicine" });
+    expect(out).toContain("AP10");
+    expect(out).toContain("Description: healing medicine");
   });
 
-  it("详情包含规格与价格档位,便于模型完整转述", async () => {
+  it("marks search rows as candidates that still require description-based qualification", async () => {
+    const out = await call("search_products", { query: "马克杯" });
+    expect(out).toContain("INTERNAL ranked product candidates");
+    expect(out).toContain("Candidate presence is not proof of relevance");
+    expect(out).toContain("Description directly supports");
+  });
+
+  it("无命中时返回明确的空结果", async () => {
+    const out = await call("search_products", { query: "宇宙飞船" });
+    expect(out).toContain("INTERNAL product-search result");
+    expect(out).toContain("Do not mention searching");
+    expect(out).not.toContain("宇宙飞船");
+  });
+
+  it("详情包含规格但不暴露价格档位", async () => {
     const out = await call("get_product_details", { product_code: "SKU-001" });
     expect(out).toContain("350ml");
-    expect(out).toContain("12.00");
-    expect(out).toContain("9.00");
+    expect(out).not.toContain("12.00");
+    expect(out).not.toContain("9.00");
   });
 
   it("详情查不到时不编造", async () => {
-    expect(await call("get_product_details", { product_code: "SKU-NOPE" })).toMatch(/未找到|不存在/);
+    expect(await call("get_product_details", { product_code: "SKU-NOPE" })).toMatch(/No product found/i);
   });
 });
 
-describe("search_faq(FR3.1 / FR3.2)", () => {
-  beforeEach(() => {
+describe("retrieve_knowledge(FR3.1 / FR3.2)", () => {
+  beforeEach(async () => {
     upsertFaq(db, { question: "支持定制 logo 吗", answer: "支持,起订量 100 件,需提供矢量图。" });
     upsertFaq(db, { question: "发货时间", answer: "现货 48 小时内发出,定制款 7–10 个工作日。" });
   });
 
   it("命中时返回库内标准答案", async () => {
-    const out = await call("search_faq", { query: "定制 logo" });
+    const out = await call("retrieve_knowledge", { query: "定制 logo" });
     expect(out).toContain("起订量 100 件");
   });
 
-  it("未命中时返回显式未命中信号(由模型走兜底话术)", async () => {
-    expect(await call("search_faq", { query: "你们公司股价多少" })).toMatch(/未命中|没有找到/);
+  it("FAQ 未命中时检索已启用的普通知识资料", async () => {
+    importKnowledgeDocument(db, {
+      scope: "general",
+      title: "售后包装说明",
+      content: "外箱如有破损，请在签收后 24 小时内拍照并联系客服处理。",
+    });
+
+    const out = await call("retrieve_knowledge", { query: "外箱如有破损，请在签收后 24 小时内拍照" });
+    expect(out).toContain("签收后 24 小时内拍照");
+  });
+
+  it("未命中时只返回内部控制信号，不把检索状态交给客户", async () => {
+    const output = await call("retrieve_knowledge", { query: "你们公司股价多少" });
+    expect(output).toContain("INTERNAL retrieval result");
+    expect(output).toContain("Never mention FAQ, knowledge base, retrieval or hits to the customer");
   });
 });
+afterEach(async () => { await dispose(); });
+
+describe("scanned report retrieval", () => {
+  it("flags an unreadable HPLC report instead of claiming it is missing", async () => {
+    const documentId = importKnowledgeDocument(db, {
+      scope: "general",
+      title: "RET-26032001 HPLC.pdf",
+      content: "-- 1 of 1 --",
+    });
+    saveDocumentAnalysis(db, documentId, "RET-26032001 HPLC.pdf", analyzeDocument("RET-26032001 HPLC.pdf", "-- 1 of 1 --"));
+
+    const out = await call("retrieve_knowledge", { query: "RET-26032001 HPLC tests" });
+
+    expect(out).toContain("scanned HPLC report");
+    expect(out).toContain("Do not invent test items");
+    expect(listEscalations(db, "pending").some((entry) => entry.reason.includes("RET-26032001 HPLC.pdf"))).toBe(true);
+  });
+});
+
+describe("confirmed document fact tools", () => {
+  beforeEach(async () => {
+    const content = "Certificate of Analysis\nProduct Retatrutide CAS No.: 2381089-83-2\nProduct No.: RET\nBatch No.: RET-26032001\nPurity: 99.8%";
+    const documentId = importKnowledgeDocument(db, { scope: "product", title: "RET COA", content });
+    saveDocumentAnalysis(db, documentId, "RET.pdf", analyzeDocument("RET COA", content));
+  });
+
+  it("returns only exact confirmed quality fields", async () => {
+    const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "cas_number" });
+    expect(out).toContain("2381089-83-2");
+    expect(out).toContain("RET-26032001");
+  });
+
+  it("does not substitute a report for another batch", async () => {
+    const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", batch_no: "OTHER" });
+    expect(out).toContain("no confirmed field found");
+    expect(out).not.toContain("2381089-83-2");
+  });
+
+  it("returns a complete COA test item as an evidence-backed quality result", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Amino acid content
+Tyr: 2.7-3.3
+Aib: 1.8-2.2
+3.0
+2.0
+Conforms
+Purity(HPLC) NLT 98.0% 99.3%`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET amino COA", content });
+    saveDocumentAnalysis(db, documentId, "RET amino COA.pdf", analyzeDocument("RET amino COA", content));
+
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report",
+      product: "Retatrutide",
+      batch_no: "RET-26032001",
+      field: "Amino acid content",
+    });
+
+    expect(out).toContain("amino_acid_content");
+    expect(out).toContain("Tyr: spec 2.7-3.3");
+    expect(out).toContain("3.0");
+    expect(out).toContain("Conforms");
+  });
+
+  it("separates amino-acid specifications from observed values without model paraphrasing", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Amino acid content
+Tyr: 2.7-3.3
+Aib: 1.8-2.2
+3.0
+2.0
+Conforms`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET exact COA", content });
+    saveDocumentAnalysis(db, documentId, "RET exact COA.pdf", analyzeDocument("RET exact COA", content));
+
+    const reply = await call("lookup_verified_fact", {
+      kind: "quality_report",
+      product: "Retatrutide",
+      batch_no: "RET-26032001",
+      field: "amino acid",
+    });
+
+    expect(reply).toContain("Tyr: spec 2.7-3.3; observed 3.0");
+    expect(reply).toContain("Aib: spec 1.8-2.2; observed 2.0");
+    expect(reply).toContain("Conforms");
+    expect(reply).not.toContain("1.8〜2.2");
+  });
+
+  it("returns the requested sodium-ion field instead of another COA field", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+pH 6.5-8.5 7.2
+Sodium ion 1.0-2.0% 1.5%`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET ion COA", content });
+    saveDocumentAnalysis(db, documentId, "RET ion COA.pdf", analyzeDocument("RET ion COA", content));
+
+    const reply = await call("lookup_verified_fact", {
+      kind: "quality_report",
+      product: "Retatrutide",
+      batch_no: "RET-26032001",
+      field: "Sodium ion",
+    });
+    expect(reply).toContain("Specification: 1.0-2.0%");
+    expect(reply).toContain("Observed result: 1.5%");
+    expect(reply).not.toContain("7.2");
+  });
+
+  it("requires a batch number instead of mixing multiple COA reports", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032002
+
+ITEMS SPECIFICATIONS RESULTS
+Purity(HPLC) NLT 98.0% 99.1%`;
+    const documentId = importKnowledgeDocument(db, { scope: "general", title: "RET second COA", content });
+    saveDocumentAnalysis(db, documentId, "RET second COA.pdf", analyzeDocument("RET second COA", content));
+
+    const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", field: "purity_hplc" });
+
+    expect(out).toContain("NO_VERIFIED_EVIDENCE");
+    expect(out).toContain("several batches");
+    expect(out).not.toContain("99.1%");
+  });
+
+  it("links generic HPLC header fields to the matching COA batch", async () => {
+    const coa = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Purity(HPLC) NLT 98.0% 99.3%`;
+    const coaId = importKnowledgeDocument(db, { scope: "general", title: "RET COA", content: coa });
+    saveDocumentAnalysis(db, coaId, "RET COA.pdf", analyzeDocument("RET COA", coa));
+    const hplc = `Single Injection Report
+Sample name:
+RET-26032001
+Instrument:
+SB-066
+Acq. method:
+RET-20260224.amx
+Processing method:
+*Sample.pmx
+Inj. volume:
+10.000`;
+    const hplcId = importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
+    saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
+
+    expect(await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "Processing method",
+    })).toContain("*Sample.pmx");
+    // 模型用报告上的缩写字段名也能落到 injection_volume,不需要服务端维护问法词表
+    expect(await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "Inj. volume",
+    })).toContain("10.000");
+  });
+
+  it("refuses an unknown field instead of answering with a neighbouring one", async () => {
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "heavy metals",
+    });
+    expect(out).toContain("NO_VERIFIED_EVIDENCE");
+    expect(out).not.toContain("99.8%");
+  });
+});
+afterEach(async () => { await dispose(); });
 
 describe("escalate_to_human(FR1.4 / FR3.2)", () => {
   it("落库为待处理工单,并带上服务端的 wa_id", async () => {
@@ -169,7 +536,7 @@ describe("escalate_to_human(FR1.4 / FR3.2)", () => {
 
   it("返回给模型的是确认语,不承诺具体处理时间", async () => {
     const out = await call("escalate_to_human", { reason: "测试" });
-    expect(out).toMatch(/已记录|已转/);
+    expect(out).toMatch(/human follow-up ticket has been recorded/i);
   });
 });
 

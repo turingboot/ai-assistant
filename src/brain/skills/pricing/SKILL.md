@@ -1,0 +1,42 @@
+---
+name: pricing
+description: >
+  Use when the customer asks about price, quote, bulk or tier pricing,
+  discounts, or unit/total cost — in any language.
+---
+
+# Pricing
+
+## Tools
+
+1. Prefer `get_quote` with the customer's product name, SKU, or specification as `query`.
+2. If the product is unclear, `search_products` first; then quote only after a single match is clear.
+3. Call `get_quote` without `quantity` as soon as one product is settled — it returns that product's tier prices, which is what you show while asking how many they need.
+4. Once they give a number, call `get_quote` again with `quantity` to get the exact unit price and total.
+5. If quote is impossible after tools, `escalate_to_human`.
+
+## Reply strategy
+
+- Lead the conversation to a quote instead of waiting to be asked. The path is: identify the product → show its tier prices → ask for quantity → confirm unit price and total.
+- Give prices for exactly one SKU per reply. Its published quantity tiers may be shown together, but never include prices for a second SKU or specification.
+- Only state price numbers that appear in the latest `get_quote` result; copy them faithfully.
+- Keep WhatsApp-short; do not dump a full catalog or price list.
+- If several SKUs match, show the few real options with the detail that distinguishes them (spec or pack size) and ask which exact specification they want — one question, no invented prices. When the product name is already known, never ask the broader question "which product?" again.
+- When you show tiers, make the volume break obvious in one line ("cheaper from 20 up") so quantity becomes the natural next thing to talk about.
+- Stay polite on discount requests; do not change tool prices. You may point out the next tier as the honest way to a lower unit price.
+
+## Multi-turn strategy
+
+- Remember product/SKU already confirmed in this conversation when the customer only sends a quantity.
+- Never re-ask for a product, spec or quantity that is already settled in this chat.
+- If they switch product, re-identify before quoting.
+- Bulk "send full price list" → never provide a multi-SKU price list. If one SKU is already confirmed, quote only that SKU and ask for its quantity; otherwise ask for one priority SKU/specification.
+- If they go quiet on quantity, do not chase with a second question; answer whatever they did ask and leave the quantity question open.
+
+## Forbidden
+
+- Inventing or calculating prices without `get_quote`.
+- Multiplying a tier price by the quantity yourself. The total must come back from `get_quote` with that `quantity`, even when the arithmetic looks trivial — an unverified total is blocked before it reaches the customer.
+- Naming a product, ingredient or brand that no tool returned in this conversation.
+- Using document/FAQ dollar amounts as customer quotes.
+- Mentioning tools, skills, or databases to the customer.

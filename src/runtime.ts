@@ -1,11 +1,8 @@
 /**
- * 运行时接线(T3):把通道、调度、大脑、发送接成一条链路。
+ * 运行时接线:通道、调度、agent-core 大脑、发送。
  *
- *   webhook POST → 验签/去重 → 记录入站 → 调度器
- *        → (debounce 合并 / 同客户串行 / 全局限流)
- *        → 大脑(5 工具 + 客服提示)→ 节奏延迟 → 出站发送 → 记录出站
- *
- * 所有外部依赖(模型、Graph API)都可注入,便于端到端测试。
+ * 主路径: inbound → dispatcher → brain.session.prompt → tools/skills → reply
+ * 软策略(意图/回复/多轮)由 system + skills 控制;本文件只做结构护栏与接线。
  */
 import type { Hono } from "hono";
 import type { Model } from "@earendil-works/pi-ai";
@@ -15,20 +12,40 @@ import { createAdminApp } from "./admin/server.js";
 import type { ChatBackend } from "./admin/chat.js";
 import type { AppConfig } from "./config.js";
 import { createLogger } from "./log.js";
-import type { Db } from "./db/client.js";
+import type { Database } from "./db/database.js";
 import { createBrainSession } from "./brain/agent.js";
 import { createCustomerTools } from "./brain/tools/index.js";
-import { buildSystemPrompt, DEFAULT_FALLBACK_SCRIPT } from "./brain/prompt.js";
+import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
-import { extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
+import { extractAuthorizedShippingPolicyAmounts, extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
 import { createSender, type GraphPayload } from "./channel/sender.js";
 import {
   getLastInboundAt,
   getLastInboundWamid,
+  getCompletedConversationHistory,
+  CONTEXT_MESSAGE_LIMIT,
+  clampContextMessageLimit,
+  sessionRebuildMessageLimit,
   recordInbound,
   recordOutbound,
-} from "./domain/conversations.js";
-import { createEscalation } from "./domain/escalations.js";
+} from "./domain/postgres/conversations.js";
+import { createEscalation } from "./domain/postgres/escalations.js";
+import { indexActiveFaqs } from "./domain/postgres/faqs.js";
+import { getProductByCode, indexActiveProducts, indexProduct } from "./domain/postgres/products.js";
+import { getSetting, getSettingNumber } from "./domain/postgres/settings.js";
+import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
+import { PgVectorSemanticIndex, type AsyncSemanticIndex } from "./domain/postgres/semanticIndex.js";
+import { syncCurrentPricesToProducts } from "./domain/postgres/priceVersions.js";
+import { backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "./domain/postgres/documentFacts.js";
+import {
+  rebuildCoaKnowledgeChunks,
+  indexActiveKnowledgeDocuments,
+  indexKnowledgeDocument,
+  enqueueDocumentIndex,
+  listIndexQueue,
+  clearIndexQueueEntry,
+  startIndexScheduler,
+} from "./domain/postgres/knowledge.js";
 
 export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
   debounceMs: 2500,
@@ -41,17 +58,12 @@ export const DEFAULT_DISPATCH_SETTINGS: DispatcherSettings = {
 
 export interface RuntimeOptions {
   config: AppConfig;
-  db: Db;
+  db: Database;
   shopName: string;
-  /** 为某个客户提供模型与运行时(生产:共享 ModelRuntime;测试:faux) */
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
-  /** 调用 Graph API(生产:真 HTTP;测试:假实现) */
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
   settingsOverride?: Partial<DispatcherSettings>;
-  fallbackScript?: string;
-  /** 管理后台密码;不传则不挂载后台(测试场景) */
   adminPassword?: string;
-  /** 显示在调试对话页的模型标识,如 "deepseek/deepseek-chat" */
   modelLabel?: string;
 }
 
@@ -60,7 +72,12 @@ export interface Runtime {
   dispatcher: Dispatcher;
 }
 
-export function createRuntime(options: RuntimeOptions): Runtime {
+interface RuntimeSemanticSearch {
+  index: AsyncSemanticIndex;
+  provider: EmbeddingProvider;
+}
+
+export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const {
     config,
     db,
@@ -68,71 +85,158 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     modelFor,
     graph,
     settingsOverride,
-    fallbackScript,
     adminPassword,
     modelLabel,
   } = options;
   const log = createLogger(config.logLevel);
 
+  const syncedProducts = await syncCurrentPricesToProducts(db);
+  if (syncedProducts > 0) log.info({ products: syncedProducts }, "synced current prices into product catalog");
+  const backfilledDocuments = await backfillDocumentAnalyses(db);
+  if (backfilledDocuments > 0) log.info({ documents: backfilledDocuments }, "backfilled document analysis");
+  const rebuiltCoaChunks = await rebuildCoaKnowledgeChunks(db);
+  if (rebuiltCoaChunks > 0) log.info({ documents: rebuiltCoaChunks }, "rebuilt COA knowledge chunks");
+  const refreshedQualityDocuments = await refreshQualityDocumentAnalyses(db);
+  if (refreshedQualityDocuments > 0) log.info({ documents: refreshedQualityDocuments }, "refreshed quality document facts");
+
+  const semanticSearch: RuntimeSemanticSearch | undefined = config.embedding
+    ? {
+      index: new PgVectorSemanticIndex(db, config.embedding.dimension, config.embedding.model),
+      provider: new OpenAiCompatibleEmbeddingProvider(config.embedding),
+    }
+    : undefined;
+  if (semanticSearch) {
+    void indexActiveKnowledgeDocuments(db, semanticSearch.provider, semanticSearch.index)
+      .catch((error: unknown) => log.warn({ err: error }, "semantic knowledge reindex deferred"));
+    startIndexScheduler(db, semanticSearch.provider, semanticSearch.index, 30_000,
+      (msg) => log.info({}, msg));
+    void indexActiveFaqs(db, semanticSearch.provider, semanticSearch.index)
+      .catch((error: unknown) => log.warn({ err: error }, "semantic FAQ reindex deferred"));
+    void indexActiveProducts(db, semanticSearch.provider, semanticSearch.index)
+      .catch((error: unknown) => log.warn({ err: error }, "semantic product reindex deferred"));
+  }
+
   const settings: DispatcherSettings = { ...DEFAULT_DISPATCH_SETTINGS, ...settingsOverride };
-  const systemPrompt = buildSystemPrompt({
-    shopName,
-    fallbackScript: fallbackScript ?? DEFAULT_FALLBACK_SCRIPT,
-  });
+
+  async function refreshRuntimeSettings(): Promise<void> {
+    settings.delayMinMs = await getSettingNumber(db, "delayMinMs", settingsOverride?.delayMinMs ?? DEFAULT_DISPATCH_SETTINGS.delayMinMs);
+    settings.delayMaxMs = await getSettingNumber(db, "delayMaxMs", settingsOverride?.delayMaxMs ?? DEFAULT_DISPATCH_SETTINGS.delayMaxMs);
+    settings.delayPerCharMs = await getSettingNumber(db, "delayPerCharMs", settingsOverride?.delayPerCharMs ?? DEFAULT_DISPATCH_SETTINGS.delayPerCharMs);
+    settings.delayCapMs = await getSettingNumber(db, "delayCapMs", settingsOverride?.delayCapMs ?? DEFAULT_DISPATCH_SETTINGS.delayCapMs);
+    settings.debounceMs = await getSettingNumber(db, "debounceMs", settingsOverride?.debounceMs ?? DEFAULT_DISPATCH_SETTINGS.debounceMs);
+  }
+
+  async function currentSystemPrompt(): Promise<string> {
+    const replyStrategy = (await getSetting(db, "replyStrategy")).trim();
+    const multiTurnStrategy = (await getSetting(db, "multiTurnStrategy")).trim();
+    return buildSystemPrompt({
+      shopName: await getSetting(db, "shopName", shopName),
+      ...(replyStrategy ? { replyStrategyExtra: replyStrategy } : {}),
+      ...(multiTurnStrategy ? { multiTurnStrategyExtra: multiTurnStrategy } : {}),
+    });
+  }
+
+  await refreshRuntimeSettings();
 
   const sender = createSender({
     graph,
-    lastInboundAt: (waId) => getLastInboundAt(db, waId),
-    lastInboundWamid: (waId) => getLastInboundWamid(db, waId),
+    lastInboundAt: async (waId) => getLastInboundAt(db, waId),
+    lastInboundWamid: async (waId) => getLastInboundWamid(db, waId),
   });
 
   const dispatcher = createDispatcher({
     settings,
     brainFor: async (waId) => {
-      const { model, modelRuntime } = modelFor(waId);
-      const brain = await createBrainSession({
-        waId,
-        model,
-        modelRuntime,
-        systemPrompt,
-        tools: createCustomerTools({ db, waId }),
-      });
+      const createCustomerBrain = async () => {
+        const { model, modelRuntime } = modelFor(waId);
+        // Read per rebuild, not once per process: a back-office change must
+        // reach the next session without a restart (FR4).
+        const replayLimit = clampContextMessageLimit(
+          await getSettingNumber(db, "contextMessageLimit", CONTEXT_MESSAGE_LIMIT),
+        );
+        const initialHistory = await getCompletedConversationHistory(db, waId, replayLimit);
+        const session = await createBrainSession({
+          waId,
+          model,
+          modelRuntime,
+          systemPrompt: await currentSystemPrompt(),
+          tools: createCustomerTools({ db, waId, ...(semanticSearch ? { semanticSearch } : {}) }),
+          initialHistory,
+        });
+        return { session, rebuildAt: sessionRebuildMessageLimit(replayLimit) };
+      };
+      let current = await createCustomerBrain();
+      let brain = current.session;
       return {
         async prompt(text: string): Promise<string> {
+          // Recycle the session once live conversation has grown well past the
+          // replay window, so accumulated tool chains do not ride along forever.
+          // The threshold is derived from the replay window and is always
+          // greater than it — were they equal, a freshly rebuilt session would
+          // already satisfy its own trigger and rebuild on every single turn.
+          if (conversationMessageCount(brain.session.agent.state.messages) >= current.rebuildAt) {
+            brain.dispose();
+            current = await createCustomerBrain();
+            brain = current.session;
+          }
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
 
+          const outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
           const messages = brain.session.agent.state.messages;
-          const reply = lastAssistantText(messages);
-
-          // 第三道价格防线:回复里的金额必须是本轮 get_quote 给过的。
-          // 前两道(价格只从工具出、工具白名单)是结构性的;这道是运行时兜底。
-          const quoted = extractQuotedAmounts(toolOutputsSince(messages, before));
-          const lint = lintOutboundPrices(reply, quoted);
-          if (!lint.ok) {
-            log.error(
-              { waId, suspicious: lint.suspicious, allowed: quoted },
-              "出站回复含未经工具确认的价格,已拦截并转人工",
-            );
-            createEscalation(db, {
+          let reply = outcome.text;
+          if (!reply) {
+            const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
+            log.error({
               waId,
-              reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
-              snapshot: reply,
-            });
+              reason,
+              assistantTail: brain.session.agent.state.messages
+                .slice(Math.max(0, before))
+                .map((message) => {
+                  const entry = message as { role?: unknown; content?: unknown; stopReason?: unknown; errorMessage?: unknown };
+                  return {
+                    role: entry.role,
+                    stopReason: entry.stopReason,
+                    contentType: Array.isArray(entry.content) ? entry.content.map((block) => (block as { type?: unknown }).type) : typeof entry.content,
+                    errorMessage: entry.errorMessage,
+                  };
+                }),
+            }, "模型回复不可用,已转人工");
+            await createEscalation(db, { waId, reason: `系统转人工: ${reason}` });
             return "";
           }
+
+          const allToolOutputs = toolOutputsSince(messages, before);
+          const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
+          const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
+          const lint = lintOutboundPrices(reply, allowedAmounts);
+          if (!lint.ok) {
+            const blockedReply = reply;
+            const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts);
+            reply = recovered.text;
+            if (recovered.usedFallback) {
+              log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retries; sent safe clarification");
+              await createEscalation(db, { waId, reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`, snapshot: blockedReply });
+            }
+          }
+          // Language selection belongs to the Pi Agent prompt. Do not use a
+          // keyword classifier here: it cannot reliably distinguish English,
+          // Spanish, Portuguese, French, or other Latin-script languages.
           return reply;
         },
         async followUp(text: string): Promise<void> {
           await brain.session.followUp(text);
         },
-        dispose: brain.dispose,
+        // Must dispose whatever session is live now. Capturing `brain.dispose`
+        // here would bind the first session forever, so every rebuilt session
+        // would leak when the dispatcher's LRU evicts this customer.
+        dispose: () => brain.dispose(),
       };
     },
     send: async (waId, text) => {
       const result = await sender.sendText(waId, text);
       if (result.sent) {
-        recordOutbound(db, { waId, text });
+        await recordOutbound(db, { waId, text });
       } else {
         log.warn({ waId, reason: result.reason }, "outbound not sent");
       }
@@ -144,8 +248,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   });
 
   const app = createApp(config, {
-    onMessage: (message) => {
-      recordInbound(db, {
+    onMessage: async (message) => {
+      await recordInbound(db, {
         waId: message.waId,
         wamid: message.wamid,
         text: message.text,
@@ -156,14 +260,72 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   });
 
   if (adminPassword) {
+    const debugChat = createDebugChat({
+      db,
+      modelFor,
+      getSystemPrompt: currentSystemPrompt,
+      ...(semanticSearch ? { semanticSearch } : {}),
+    });
     app.route(
       "/",
-      createAdminApp({
+      await createAdminApp({
         db,
         password: adminPassword,
         modelLabel: modelLabel ?? `${config.modelProvider}/${config.model}`,
-        // 调试对话:与真实客户走同一套提示与工具,只是绕开通道与延迟
-        chat: createDebugChat({ db, shopName, systemPrompt, modelFor }),
+        onSettingsUpdated: () => {
+          void refreshRuntimeSettings().then(() => {
+            dispatcher.resetSessions();
+            debugChat.resetAll();
+          });
+        },
+        onConversationReset: (waId) => {
+          dispatcher.resetSession(waId);
+        },
+        onCatalogChanged: async (changedCodes) => {
+          dispatcher.resetSessions();
+          debugChat.resetAll();
+          if (semanticSearch) {
+            if (changedCodes && changedCodes.length > 0) {
+              try {
+                await Promise.all(changedCodes.map(async (code) => {
+                  const product = await getProductByCode(db, code);
+                  if (product) await indexProduct(product, semanticSearch.provider, semanticSearch.index);
+                }));
+              } catch (error) {
+                // A committed catalog edit must not become a failed admin
+                // request just because the optional embedding provider is down.
+                // The database-backed keyword path is already current; retry
+                // the complete vector refresh in the background.
+                log.warn({ err: error }, "semantic product refresh deferred after catalog edit");
+                void indexActiveProducts(db, semanticSearch.provider, semanticSearch.index)
+                  .catch((retryError: unknown) => log.warn({ err: retryError }, "semantic product reindex deferred"));
+              }
+            } else {
+              // Imports and bulk catalog operations do not identify every
+              // changed SKU. Refresh their vectors in the background so the
+              // management request remains responsive.
+              void indexActiveProducts(db, semanticSearch.provider, semanticSearch.index)
+                .catch((error: unknown) => log.warn({ err: error }, "semantic product reindex deferred"));
+            }
+          }
+        },
+        onKnowledgeChanged: () => {
+          // Knowledge is queried from PostgreSQL on every tool call. Keeping
+          // the pi session preserves customer context across FAQ hot updates.
+        },
+        ...(semanticSearch ? {
+          knowledgeIndex: {
+            semanticIndex: semanticSearch.index,
+            indexDocument: (documentId: number) => indexKnowledgeDocument(db, documentId, semanticSearch.provider, semanticSearch.index),
+            queue: {
+              list: () => listIndexQueue(db),
+              enqueue: (documentId: number, error?: string) => enqueueDocumentIndex(db, documentId, error),
+              clear: (documentId: number) => clearIndexQueueEntry(db, documentId),
+            },
+          },
+          faqIndex: { provider: semanticSearch.provider, semanticIndex: semanticSearch.index },
+        } : {}),
+        chat: debugChat,
       }),
     );
   }
@@ -171,15 +333,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   return { app, dispatcher };
 }
 
-/**
- * 调试对话后端:供 /admin/chat 使用。
- * 复用完全相同的系统提示与五个工具,只是不经 WhatsApp 通道、不加拟人延迟。
- */
 function createDebugChat(deps: {
-  db: Db;
-  shopName: string;
-  systemPrompt: string;
+  db: Database;
+  getSystemPrompt(): Promise<string>;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
+  semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
   const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
 
@@ -192,8 +350,8 @@ function createDebugChat(deps: {
       waId: sessionId,
       model,
       modelRuntime,
-      systemPrompt: deps.systemPrompt,
-      tools: createCustomerTools({ db: deps.db, waId: sessionId }),
+      systemPrompt: await deps.getSystemPrompt(),
+      tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
     });
     sessions.set(sessionId, brain);
     return brain;
@@ -201,20 +359,37 @@ function createDebugChat(deps: {
 
   return {
     async send(sessionId, text) {
+      const started = Date.now();
       const brain = await sessionFor(sessionId);
       const tools: string[] = [];
       const unsubscribe = brain.session.subscribe((event: { type: string; toolName?: string }) => {
         if (event.type === "tool_execution_start" && event.toolName) tools.push(event.toolName);
       });
 
-      const started = Date.now();
       try {
+        const before = brain.session.agent.state.messages.length;
         await brain.session.prompt(text);
-        return {
-          reply: lastAssistantText(brain.session.agent.state.messages),
-          tools,
-          ms: Date.now() - started,
-        };
+        const outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+        if (outcome.errorMessage) throw new Error(outcome.errorMessage);
+        const messages = brain.session.agent.state.messages;
+        let reply = outcome.text || "(模型没有返回文本)";
+        const allToolOutputs = toolOutputsSince(messages, before);
+        const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
+        const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
+        const lint = lintOutboundPrices(reply, allowedAmounts);
+        if (!lint.ok) {
+          const blockedReply = reply;
+          const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts);
+          reply = recovered.text;
+          if (recovered.usedFallback) {
+            await createEscalation(deps.db, {
+              waId: sessionId,
+              reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
+              snapshot: blockedReply,
+            });
+          }
+        }
+        return { reply, tools, ms: Date.now() - started };
       } finally {
         unsubscribe();
       }
@@ -223,41 +398,123 @@ function createDebugChat(deps: {
       sessions.get(sessionId)?.dispose();
       sessions.delete(sessionId);
     },
+    resetAll() {
+      for (const session of sessions.values()) session.dispose();
+      sessions.clear();
+    },
   };
 }
 
-/** 取本轮新增的工具输出文本,用于校验回复里的金额 */
+const QUOTE_TOOLS = new Set(["get_quote"]);
+
 function toolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
   const outputs: string[] = [];
   for (const raw of messages.slice(fromIndex)) {
-    const message = raw as { role?: string; content?: unknown };
-    if (message?.role !== "toolResult" && message?.role !== "user") continue;
+    const message = raw as { role?: string; toolName?: string; content?: unknown };
+    if (message?.role !== "toolResult" || !message.toolName) continue;
     const content = message.content;
     if (typeof content === "string") {
-      outputs.push(content);
+      outputs.push(`${message.toolName}: ${content}`);
     } else if (Array.isArray(content)) {
       for (const block of content) {
         const b = block as { type?: string; text?: unknown; content?: unknown };
-        if (typeof b?.text === "string") outputs.push(b.text);
-        if (Array.isArray(b?.content)) {
-          for (const inner of b.content) {
-            const i = inner as { text?: unknown };
-            if (typeof i?.text === "string") outputs.push(i.text);
-          }
-        }
+        if (b?.type === "text" && typeof b.text === "string") outputs.push(`${message.toolName}: ${b.text}`);
+        else if (typeof b?.content === "string") outputs.push(`${message.toolName}: ${b.content}`);
       }
     }
   }
   return outputs;
 }
 
-/** 从会话历史里取最后一条助手文本作为要发送的回复 */
-function lastAssistantText(messages: readonly unknown[]): string {
+function quoteToolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
+  return toolOutputsSince(messages, fromIndex).filter((output) => output.startsWith("get_quote: "));
+}
+
+/** Customer/assistant prose is the rolling context boundary; tool chains are not. */
+export function conversationMessageCount(messages: readonly unknown[]): number {
+  return messages.filter((message) => {
+    const entry = message as { role?: unknown; content?: unknown };
+    if (entry.role === "user") return true;
+    if (entry.role !== "assistant" || !Array.isArray(entry.content)) return false;
+    return entry.content.some((block) => (block as { type?: unknown; text?: unknown }).type === "text"
+      && typeof (block as { text?: unknown }).text === "string");
+  }).length;
+}
+
+async function recoverBlockedPriceReply(
+  brain: Awaited<ReturnType<typeof createBrainSession>>,
+  customerText: string,
+  allowedAmounts: readonly string[],
+): Promise<{ text: string; usedFallback: boolean }> {
+  const instructions = [
+    "Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. If several SKUs or specifications match a product already named by the customer, show only the tool-supported specifications and ask which exact specification they want; do not ask which product they mean. Preserve only supported facts and never mention this correction.",
+    "The prior draft still cannot be sent. Output one short customer reply with no prices, currency amounts, or invented facts. If more than one SKU or specification may match, list only tool-supported specifications already present in the conversation and ask the customer to choose one exact specification. Do not ask which product when the product name is already known.",
+  ];
+  for (const instruction of instructions) {
+    const attemptStart = brain.session.agent.state.messages.length;
+    try {
+      await brain.session.followUp(instruction);
+    } catch {
+      // A failed compliance follow-up must still reach the deterministic,
+      // fact-free clarification below rather than becoming a silent turn.
+      continue;
+    }
+    const candidate = lastAssistantOutcome(brain.session.agent.state.messages.slice(attemptStart)).text;
+    if (candidate && lintOutboundPrices(candidate, allowedAmounts).ok) {
+      return { text: candidate, usedFallback: false };
+    }
+  }
+
+  // pi's provider retry handles request failures, not a completed draft that
+  // fails our price policy. This deterministic, fact-free clarification keeps
+  // the channel responsive when model-led compliance rewrites both fail.
+  return { text: safeSpecificationClarification(customerText), usedFallback: true };
+}
+
+function safeSpecificationClarification(customerText: string): string {
+  switch (detectCustomerLanguage(customerText)) {
+    case "zh":
+      return "这个产品有多个规格，请告诉我您要查询的具体规格，我再为您确认准确价格。";
+    case "es":
+      return "Este producto tiene varias especificaciones. ¿Cuál desea consultar para que pueda confirmar el precio exacto?";
+    default:
+      return "This product has multiple specifications. Which exact specification would you like me to check for an accurate price?";
+  }
+}
+
+type CustomerLanguage = "zh" | "en" | "es" | "unknown";
+
+function detectCustomerLanguage(text: string): CustomerLanguage {
+  if (/\p{Script=Han}/u.test(text)) return "zh";
+  const lower = text.toLocaleLowerCase();
+  const spanishMarkers = /\b(el|la|los|las|qué|quién|eres|soy|cómo|cuánto|cuál|para|con|por|una|uno|ayuda|precio|gracias|hola|buenos|buenas|asistente|cliente)\b|[¿¡ñáéíóúü]/u;
+  const englishMarkers = /\b(the|what|who|are|you|how|much|which|for|with|price|help|thanks|your)\b/u;
+  const spanish = spanishMarkers.test(lower);
+  const english = englishMarkers.test(lower);
+  if (spanish && !english) return "es";
+  if (english && !spanish) return "en";
+  // English replies do not have to contain one of the question markers above.
+  // Treat ordinary Latin-script prose as English so the language guard does
+  // not trigger a needless Pi follow-up and consume the next model turn.
+  if (!spanish && /[a-z]/iu.test(lower)) return "en";
+  return "unknown";
+}
+
+function lastAssistantOutcome(messages: readonly unknown[]): { text: string; errorMessage?: string } {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i] as { role?: string; content?: unknown };
+    const message = messages[i] as {
+      role?: string;
+      content?: unknown;
+      stopReason?: string;
+      errorMessage?: unknown;
+    };
     if (message?.role !== "assistant") continue;
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      const detail = typeof message.errorMessage === "string" ? message.errorMessage : "供应商未返回可用结果";
+      return { text: "", errorMessage: `模型请求失败: ${detail}` };
+    }
     const content = message.content;
-    if (typeof content === "string") return content;
+    if (typeof content === "string" && content.trim().length > 0) return { text: content };
     if (Array.isArray(content)) {
       const text = content
         .filter((block): block is { type: string; text: string } => {
@@ -266,8 +523,20 @@ function lastAssistantText(messages: readonly unknown[]): string {
         })
         .map((block) => block.text)
         .join("");
-      if (text.trim().length > 0) return text;
+      if (text.trim().length > 0) return { text };
     }
   }
-  return "";
+  return { text: "" };
+}
+
+async function lastAssistantOutcomeWithEmptyRetry(
+  brain: Awaited<ReturnType<typeof createBrainSession>>,
+  fromIndex: number,
+): Promise<{ text: string; errorMessage?: string; retried: boolean }> {
+  const first = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
+  if (first.text || first.errorMessage) return { ...first, retried: false };
+
+  await brain.session.followUp("Your immediately prior assistant turn produced no customer-visible text. Output only the final customer service reply for the customer's latest message, using exactly the same language as that latest customer message. Do not mention this recovery instruction.");
+  const second = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
+  return { ...second, retried: true };
 }

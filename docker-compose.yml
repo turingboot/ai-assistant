@@ -1,3 +1,12 @@
+# 本地 / 自托管一键栈。
+# 配置唯一来源：项目根目录 .env（ai-assistant/.env）
+#   docker compose --env-file .env up -d --build
+#   或 ./scripts/deploy-local.sh
+#
+# 服务:
+#   postgres  — pgvector/pg16
+#   assistant — 本仓库镜像；环境变量来自 .env
+#   caddy     — 可选 HTTPS（profile=edge）
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -5,6 +14,7 @@ services:
     environment:
       POSTGRES_DB: ai_assistant
       POSTGRES_USER: ai_assistant
+      # 从项目 .env 插值（compose --env-file .env）
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     ports:
       - "127.0.0.1:25432:5432"
@@ -14,22 +24,47 @@ services:
       test: ["CMD-SHELL", "pg_isready -U ai_assistant -d ai_assistant"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
+      start_period: 10s
 
   assistant:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ai-assistant:local
     restart: unless-stopped
-    env_file: .env
+    # 应用运行时配置：MODEL / API keys / WhatsApp / embedding / ADMIN_PASSWORD …
+    env_file:
+      - path: .env
+        required: true
     environment:
+      # 仅覆盖连接串主机名：容器内必须用服务名 postgres，不能用 .env 里的 127.0.0.1
       DATABASE_URL: postgresql://ai_assistant:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/ai_assistant
+      # 其余变量全部来自 env_file(.env)，此处不重复声明以免盖住用户配置
+      FORCE_SEED: ${FORCE_SEED:-0}
+      DB_WAIT_ATTEMPTS: ${DB_WAIT_ATTEMPTS:-90}
     ports:
-      - "127.0.0.1:${HOST_PORT:-3000}:3000"
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      - ./data:/app/data
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 300s
 
-  # Caddy 负责 HTTPS —— Meta 要求 webhook 必须是 HTTPS 且证书有效
   caddy:
+    profiles: ["edge"]
     image: caddy:2
     restart: unless-stopped
     ports:
@@ -40,7 +75,8 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - assistant
+      assistant:
+        condition: service_healthy
 
 volumes:
   postgres_data:

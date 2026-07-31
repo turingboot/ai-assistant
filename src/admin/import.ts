@@ -7,8 +7,8 @@
  * 幂等:按产品编码 upsert,价格规则整组替换。同一文件导多少次结果都一样。
  */
 import * as XLSX from "xlsx";
-import type { Db } from "../db/client.js";
-import { upsertProduct } from "../domain/products.js";
+import type { Database, SqlClient } from "../db/database.js";
+import { upsertProduct } from "../domain/postgres/products.js";
 import type { PriceRule } from "../domain/quote.js";
 
 /** 表头别名:容忍中英文与常见叫法,降低运营填表门槛 */
@@ -156,7 +156,7 @@ function parseRow(row: ImportRow): { ok: true; value: ParsedRow } | { ok: false;
   };
 }
 
-export function importProductRows(db: Db, rows: ImportRow[], filename: string): ImportReport {
+export async function importProductRows(db: Database, rows: ImportRow[], filename: string): Promise<ImportReport> {
   const errors: ImportError[] = [];
   // 按产品编码分组:同编码的多行是同一产品的多个价格档位
   const grouped = new Map<string, ParsedRow[]>();
@@ -175,7 +175,7 @@ export function importProductRows(db: Db, rows: ImportRow[], filename: string): 
   let okRows = 0;
   for (const [code, group] of grouped) {
     const first = group[0]!;
-    const result = upsertProduct(db, {
+    const result = await upsertProduct(db, {
       code,
       name: first.name,
       description: first.description,
@@ -203,10 +203,11 @@ export function importProductRows(db: Db, rows: ImportRow[], filename: string): 
     errors,
   };
 
-  db.prepare(
+  await db.query(
     `INSERT INTO import_logs (filename, total_rows, ok_rows, failed_rows, errors_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(filename, report.totalRows, report.okRows, report.failedRows, JSON.stringify(errors), Date.now());
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [filename, report.totalRows, report.okRows, report.failedRows, JSON.stringify(errors), Date.now()],
+  );
 
   return report;
 }

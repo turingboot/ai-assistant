@@ -4,7 +4,7 @@
  * 三条纪律,镜像 hermes base.py 的 guard-map + pending-merge + debounce:
  *  1. 同一客户串行:一次只跑一个 turn,连发合并,turn 中来消息排队
  *  2. 跨客户并行:不同客户互不阻塞
- *  3. 全局限流:同时在跑的 LLM turn 不超过配置上限(护 Anthropic 速率与成本)
+ *  3. 全局限流:同时在跑的 LLM turn 不超过配置上限(护模型 provider 速率与成本)
  *
  * 大脑用假实现注入,断言的是调度行为而非模型质量。
  */
@@ -173,7 +173,7 @@ describe("跨客户并行(FR7.4 效率)", () => {
   });
 });
 
-describe("全局限流(护 Anthropic 速率与成本)", () => {
+describe("全局限流(护模型 provider 速率与成本)", () => {
   it("同时在跑的 turn 数不超过配置上限", async () => {
     const h = makeHarness({ turnMs: 40 });
     const d = createDispatcher({
@@ -309,6 +309,50 @@ describe("会话复用", () => {
     await d.drain();
 
     expect(seen.sort()).toEqual(["A", "B"]);
+  });
+
+  it("重置会话后，下一条消息会创建新的大脑实例", async () => {
+    let created = 0;
+    const d = createDispatcher({
+      brainFor: async () => {
+        created++;
+        return { async prompt(text: string) { return `ok:${text}`; }, async followUp() {}, dispose() {} };
+      },
+      send: async () => {},
+      typing: async () => {},
+      settings: { debounceMs: 5, maxConcurrentTurns: 5, ...NO_DELAY },
+    });
+
+    d.enqueue({ waId: "A", text: "第一条" });
+    await d.drain();
+    d.resetSessions();
+    d.enqueue({ waId: "A", text: "第二条" });
+    await d.drain();
+
+    expect(created).toBe(2);
+  });
+
+  it("按客户重置会话不会影响其他客户", async () => {
+    const created: string[] = [];
+    const d = createDispatcher({
+      brainFor: async (waId) => {
+        created.push(waId);
+        return { async prompt(text: string) { return `ok:${text}`; }, async followUp() {}, dispose() {} };
+      },
+      send: async () => {},
+      typing: async () => {},
+      settings: { debounceMs: 5, maxConcurrentTurns: 5, ...NO_DELAY },
+    });
+
+    d.enqueue({ waId: "A", text: "a1" });
+    d.enqueue({ waId: "B", text: "b1" });
+    await d.drain();
+    d.resetSession("A");
+    d.enqueue({ waId: "A", text: "a2" });
+    d.enqueue({ waId: "B", text: "b2" });
+    await d.drain();
+
+    expect(created.sort()).toEqual(["A", "A", "B"]);
   });
 });
 

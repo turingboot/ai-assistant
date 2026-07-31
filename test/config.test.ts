@@ -3,18 +3,28 @@ import { loadConfig } from "../src/config.js";
 
 const minimalEnv = {
   WHATSAPP_VERIFY_TOKEN: "verify-me",
+  MODEL: "openai-compat/qwen3-32b",
 };
 
 describe("loadConfig", () => {
   it("throws a clear error when WHATSAPP_VERIFY_TOKEN is missing", () => {
-    expect(() => loadConfig({})).toThrow(/WHATSAPP_VERIFY_TOKEN/);
+    expect(() => loadConfig({ MODEL: "openai-compat/qwen3-32b" })).toThrow(/WHATSAPP_VERIFY_TOKEN/);
   });
 
-  it("applies defaults: port 3000, model claude-opus-4-8, log level info", () => {
+  it("requires MODEL — a self-hosted endpoint's model id cannot be guessed", () => {
+    expect(() => loadConfig({ WHATSAPP_VERIFY_TOKEN: "verify-me" })).toThrow(/MODEL/);
+  });
+
+  it("applies defaults: port 3000, log level info", () => {
     const config = loadConfig(minimalEnv);
     expect(config.port).toBe(3000);
-    expect(config.model).toBe("claude-opus-4-8");
     expect(config.logLevel).toBe("info");
+  });
+
+  it("treats a bare model id as belonging to the OpenAI-compatible endpoint", () => {
+    const config = loadConfig({ ...minimalEnv, MODEL: "qwen3-32b" });
+    expect(config.modelProvider).toBe("openai-compat");
+    expect(config.model).toBe("qwen3-32b");
   });
 
   it("parses PORT as a number and rejects non-numeric values", () => {
@@ -38,5 +48,17 @@ describe("loadConfig", () => {
     const config = loadConfig(minimalEnv);
     expect(config.whatsapp.accessToken).toBeUndefined();
     expect(config.whatsapp.appSecret).toBeUndefined();
+  });
+
+  it("enables semantic indexing only with a complete embedding configuration", () => {
+    const config = loadConfig({
+      ...minimalEnv,
+      EMBEDDING_API_URL: "https://embedding.example/v1/embeddings",
+      EMBEDDING_API_KEY: "key",
+      EMBEDDING_MODEL: "text-embedding-3-small",
+      EMBEDDING_DIMENSION: "1536",
+    });
+    expect(config.embedding).toMatchObject({ model: "text-embedding-3-small", dimension: 1536 });
+    expect(() => loadConfig({ ...minimalEnv, EMBEDDING_API_URL: "https://embedding.example/v1/embeddings" })).toThrow(/EMBEDDING/);
   });
 });

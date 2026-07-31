@@ -35,7 +35,7 @@ import {
 } from "../domain/postgres/knowledge.js";
 import type { AsyncSemanticIndex } from "../domain/postgres/semanticIndex.js";
 import { listEscalations, markEscalationHandled } from "../domain/postgres/escalations.js";
-import { clearConversationHistory } from "../domain/postgres/conversations.js";
+import { clearConversationHistory, CONTEXT_MESSAGE_LIMIT_MIN, CONTEXT_MESSAGE_LIMIT_MAX } from "../domain/postgres/conversations.js";
 import { getAllSettings, setSetting, type SettingKey } from "../domain/postgres/settings.js";
 import { importProductRows, parseWorkbook } from "./import.js";
 import { extractDocumentText, extractKnowledgeDocumentText, extractPdfLinks, extractPricesFromRows, extractPricesFromText, isExplicitPriceTable, type KnowledgeSourceType } from "./documentImport.js";
@@ -830,6 +830,9 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         <label>连发合并窗口(毫秒)</label>
         <input name="debounceMs" value="${escapeHtml(s.debounceMs)}">
         <div class="hint">客户连着发几条时,在这个窗口内的消息会合并成一次回复,更像真人。</div>
+        <label>上下文记忆条数(${CONTEXT_MESSAGE_LIMIT_MIN}–${CONTEXT_MESSAGE_LIMIT_MAX})</label>
+        <input name="contextMessageLimit" value="${escapeHtml(s.contextMessageLimit)}">
+        <div class="hint">机器人往前记多少条对话(客户与回复各算一条)。调大更不容易忘事,但每轮成本更高;调小更省,但可能重复追问。会话回收时机由系统按此值自动推算,无需另设。</div>
         <label>全局回复策略 (markdown, 可选)</label>
         <textarea name="replyStrategy" rows="6" placeholder="Language-neutral reply strategy appended to the system prompt…">${escapeHtml(s.replyStrategy)}</textarea>
         <div class="hint">例如语气、长度、是否列举目录。改完保存即进 system prompt,无需改代码。</div>
@@ -863,6 +866,16 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         errors.push(`${key} 必须是非负数字`);
       }
     }
+
+    // Reject out-of-range values rather than silently clamping: an operator who
+    // typed 500 should be told it did not take effect. The runtime clamps too,
+    // because settings can also be written straight to the database.
+    if (body.contextMessageLimit !== undefined) {
+      const value = Number(body.contextMessageLimit);
+      if (!Number.isInteger(value) || value < CONTEXT_MESSAGE_LIMIT_MIN || value > CONTEXT_MESSAGE_LIMIT_MAX) {
+        errors.push(`上下文记忆条数必须是 ${CONTEXT_MESSAGE_LIMIT_MIN}–${CONTEXT_MESSAGE_LIMIT_MAX} 之间的整数`);
+      }
+    }
     if (errors.length > 0) {
       return c.html(await settingsPage(errors), 400);
     }
@@ -872,7 +885,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       "replyStrategy",
       "multiTurnStrategy",
     ];
-    for (const key of [...numeric, ...textKeys]) {
+    for (const key of [...numeric, "contextMessageLimit" as SettingKey, ...textKeys]) {
       if (body[key] !== undefined) {
         await setSetting(db, key, String(body[key]));
       }

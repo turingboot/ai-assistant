@@ -7,7 +7,7 @@
  *     ├─ 该客户已有 turn 在跑? → session.followUp() 排队,不起第二个 turn
  *     └─ 否 → 进 debounce 缓冲,窗口内的连发合并成一条 prompt
  *                 ↓ 窗口到期
- *          全局限流闸门(护 Anthropic 速率)
+ *          全局限流闸门(护模型 provider 速率)
  *                 ↓
  *          发 typing → 跑 turn → 按节奏延迟 → 发送
  *
@@ -31,7 +31,7 @@ export interface DispatcherSettings extends DelaySettings {
   maxConcurrentTurns: number;
   /** 会话缓存容量(默认 200) */
   sessionCacheSize?: number;
-  /** 会话空闲逐出时长(默认 30 分钟) */
+  /** 会话空闲逐出时长(默认 2 小时；逐出后由持久历史回灌) */
   sessionIdleMs?: number;
 }
 
@@ -61,6 +61,9 @@ export interface Dispatcher {
   enqueue(message: InboundMessage): void;
   /** 等待所有在途工作结束(测试与优雅退出用) */
   drain(): Promise<void>;
+  /** Drop one customer's in-memory agent so the next turn rebuilds from durable history. */
+  resetSession(waId: string): void;
+  resetSessions(): void;
   shutdown(): void;
 }
 
@@ -74,7 +77,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
   // 会话缓存:保住上下文与 prompt cache;空闲逐出释放内存
   const sessions = new LRUCache<string, DispatcherBrain>({
     max: settings.sessionCacheSize ?? 200,
-    ttl: settings.sessionIdleMs ?? 30 * 60 * 1000,
+    ttl: settings.sessionIdleMs ?? 2 * 60 * 60 * 1000,
     updateAgeOnGet: true,
     dispose: (brain) => brain.dispose(),
   });
@@ -181,6 +184,14 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
         await queue.onIdle();
         await Promise.allSettled([...pending]);
       }
+    },
+
+    resetSession(waId: string): void {
+      sessions.delete(waId);
+    },
+
+    resetSessions(): void {
+      sessions.clear();
     },
 
     shutdown(): void {

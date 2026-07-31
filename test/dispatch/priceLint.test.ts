@@ -9,7 +9,11 @@
  * 把它们当成价格会把正常回复全拦下来——那比偶尔漏一个假价格更糟。
  */
 import { describe, expect, it } from "vitest";
-import { lintOutboundPrices } from "../../src/dispatch/priceLint.js";
+import {
+  extractAuthorizedShippingPolicyAmounts,
+  extractQuotedAmounts,
+  lintOutboundPrices,
+} from "../../src/dispatch/priceLint.js";
 
 describe("lintOutboundPrices — 放行正常回复", () => {
   it("回复里的价格与工具给的一致 → 放行", () => {
@@ -84,5 +88,79 @@ describe("lintOutboundPrices — 边界情况", () => {
   it("英文币种表述同样识别", () => {
     expect(lintOutboundPrices("The unit price is 10.00 CNY", ["10.00"]).ok).toBe(true);
     expect(lintOutboundPrices("The unit price is 6.00 CNY", ["10.00"]).ok).toBe(false);
+  });
+});
+
+/**
+ * 提取器决定了「哪些金额允许出现在回复里」。它漏掉一种 get_quote 输出格式,
+ * 后果不是放过假价格,而是把**真价格**整条拦掉、客户收不到消息——
+ * 档位报价就踩过这个坑,所以三种输出形态都要盯住。
+ */
+describe("extractQuotedAmounts — 覆盖 get_quote 的每种输出形态", () => {
+  it("按数量报价:单价与总价都放行", () => {
+    const output = "Product code: 5AD\nQuantity: 20\nUnit price: 88.00 USD\nTotal: 1760.00 USD";
+    const allowed = extractQuotedAmounts([output]);
+    expect(lintOutboundPrices("20 kits at $88.00 each, total $1,760.00.", allowed).ok).toBe(true);
+  });
+
+  it("档位表(无单价/总价标签)同样放行", () => {
+    const output = [
+      "Product: AOD9604 (5AD)",
+      "Specification: 5mg*10vials",
+      "1–19 units: 90.00 USD",
+      "20–49 units: 88.00 USD",
+      "50+ units: 85.00 USD",
+    ].join("\n");
+    const allowed = extractQuotedAmounts([output]);
+    expect(lintOutboundPrices("1–19 kits $90.00, 20–49 kits $88.00, 50+ $85.00.", allowed).ok).toBe(true);
+  });
+
+  it("已发布价目表($ 前缀)放行", () => {
+    const output = "SKU:5AD\nProduct:AOD9604\nPrice/USD:$90.00\n20+ Kit:$88.00\n50+ Kit:$85.00";
+    const allowed = extractQuotedAmounts([output]);
+    expect(lintOutboundPrices("单价 $90.00,20 件起 $88.00。", allowed).ok).toBe(true);
+  });
+
+  it("工具输出里的数量/规格不会被当成可放行金额", () => {
+    const allowed = extractQuotedAmounts(["Product code: 5AD\nQuantity: 20\nUnit price: 88.00 USD"]);
+    expect(lintOutboundPrices("给您优惠到 20 元。", allowed).ok).toBe(false);
+  });
+
+  it("模型自己乘出来的总价仍然拦截", () => {
+    const allowed = extractQuotedAmounts(["Product: AOD9604 (RC10)\n20–49 units: 170.00 USD"]);
+    const result = lintOutboundPrices("170.00 美元 × 30 = 5,100.00 美元", allowed);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.suspicious).toContain("5,100.00");
+  });
+});
+
+describe("shipping-policy amount authorization", () => {
+  it("allows only an amount explicitly carried by the matched shipping FAQ", () => {
+    const toolOutput = [
+      "retrieve_knowledge: Q: Do you ship to the USA?",
+      "A: We ship to the USA. Orders over $2,000 ship free.",
+      "[AUTHORIZED_SHIPPING_POLICY_AMOUNTS: 2,000 | 3,000]",
+    ].join("\n");
+    const allowed = extractAuthorizedShippingPolicyAmounts([toolOutput]);
+
+    expect(lintOutboundPrices("Orders over $2,000 ship free or $3,000 for a second service.", allowed).ok).toBe(true);
+    expect(lintOutboundPrices("Orders over $1,000 ship free.", allowed).ok).toBe(false);
+  });
+
+  it("recognizes a Chinese amount written after the number", () => {
+    const allowed = extractQuotedAmounts(["Orders over 2000 元 ship free."]);
+
+    expect(lintOutboundPrices("满 2000 元包邮。", allowed).ok).toBe(true);
+  });
+
+  it("does not authorize a product price merely because it appears in FAQ output", () => {
+    const toolOutput = [
+      "retrieve_knowledge: Q: What is the price of RET?",
+      "A: RET is $200 per vial.",
+    ].join("\n");
+    const allowed = extractAuthorizedShippingPolicyAmounts([toolOutput]);
+
+    expect(allowed).toEqual([]);
+    expect(lintOutboundPrices("RET is $200 per vial.", allowed).ok).toBe(false);
   });
 });

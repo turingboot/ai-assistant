@@ -2,7 +2,7 @@
  * 转人工工单(SPEC FR1.4 / FR3.2)。
  * wa_id 永远由服务端写入,不接受任何来自对话内容的身份。
  */
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 
 export interface Escalation {
   id: number;

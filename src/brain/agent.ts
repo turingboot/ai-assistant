@@ -1,11 +1,11 @@
 /**
- * 受限客服大脑:每个客户(wa_id)一个 pi-agent 会话。
+ * 受限客服大脑:每个客户(wa_id)一个 pi-agent（agent-core 循环）会话。
  *
- * 三条结构性约束在此落地(对应 SPEC §3.1 / FR7.4):
- *   1. 能力白名单 = 传入的 tools 即全集。noTools:"all" 关掉全部内建工具
- *      (read/bash/edit/write/grep/find/ls),再用 tools 显式列出允许的名字。
- *   2. 系统提示由调用方完全提供;ResourceLoader 的所有发现能力(技能、
- *      AGENTS.md、提示模板、扩展)一律置空,避免开发机上的文件混入客服人设。
+ * 三条结构性约束(对应 SPEC §3.1 / FR7.4):
+ *   1. 能力白名单 = 传入的 tools 即全集。noTools:"all" 关掉全部内建工具,
+ *      再用 tools + customTools 只放行客服 tools（含 load_skill）。
+ *   2. 系统提示由调用方完全提供（含 skill catalog）;本机 AGENTS.md /
+ *      ~/.pi skills 不自动混入。场景剧本由 load_skill 按需拉取。
  *   3. 客户身份由调用方在构造工具时闭包注入,模型无从覆盖。
  */
 import {
@@ -20,6 +20,26 @@ import {
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
+export interface InitialConversationMessage {
+  kind: "message";
+  direction: "in" | "out";
+  text: string;
+  ts: number;
+}
+
+/** A completed tool call restored from the durable transcript. */
+export interface InitialToolCall {
+  kind: "tool";
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  result: string;
+  isError: boolean;
+  ts: number;
+}
+
+export type InitialConversationEntry = InitialConversationMessage | InitialToolCall;
+
 export type BrainTool = ToolDefinition;
 
 export interface CreateBrainSessionOptions {
@@ -33,6 +53,8 @@ export interface CreateBrainSessionOptions {
   /** 能力白名单:此数组即全集 */
   tools: BrainTool[];
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  /** Completed customer conversation restored from the channel's durable store. */
+  initialHistory?: readonly InitialConversationEntry[];
 }
 
 export interface BrainSession {
@@ -44,7 +66,7 @@ export interface BrainSession {
 export async function createBrainSession(
   options: CreateBrainSessionOptions,
 ): Promise<BrainSession> {
-  const { waId, model, modelRuntime, systemPrompt, tools, thinkingLevel = "off" } = options;
+  const { waId, model, modelRuntime, systemPrompt, tools, thinkingLevel = "off", initialHistory = [] } = options;
 
   const settingsManager = SettingsManager.inMemory({
     // 压缩由我们自己在 T7 按历史轮数控制,避免两套机制打架
@@ -52,8 +74,9 @@ export async function createBrainSession(
     retry: { enabled: true, maxRetries: 2 },
   });
 
-  // 关闭一切基于文件系统的资源发现:客服进程不应受开发机/部署机上的
-  // AGENTS.md、.pi/skills、扩展影响。
+  // 关闭本机资源发现(本机 AGENTS.md / ~/.pi skills 都不混入)。
+  // pi 只在 read 工具可用时才把 skills 段拼进 system,而这里没有 read;
+  // 客服剧本一律走自己的 catalog(prompt.ts)+ load_skill tool,所以这里给空表。
   const resourceLoader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: getAgentDir(),
@@ -65,6 +88,55 @@ export async function createBrainSession(
   });
   await resourceLoader.reload();
 
+  const sessionManager = SessionManager.inMemory();
+  // Restored assistant turns carry no real provider accounting; zeroed usage
+  // keeps the message shape valid without inventing token counts or cost.
+  const restoredUsage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const assistantEnvelope = { api: model.api, provider: model.provider, model: model.id, usage: restoredUsage };
+
+  for (const entry of initialHistory) {
+    if (entry.kind === "tool") {
+      // Providers reject a tool result without the call it answers, so the pair
+      // is always replayed together: one assistant turn holding the call,
+      // immediately followed by its result.
+      sessionManager.appendMessage({
+        role: "assistant",
+        content: [{ type: "toolCall", id: entry.toolCallId, name: entry.toolName, arguments: entry.arguments }],
+        ...assistantEnvelope,
+        stopReason: "toolUse",
+        timestamp: entry.ts,
+      });
+      sessionManager.appendMessage({
+        role: "toolResult",
+        toolCallId: entry.toolCallId,
+        toolName: entry.toolName,
+        content: [{ type: "text", text: entry.result }],
+        isError: entry.isError,
+        timestamp: entry.ts,
+      });
+      continue;
+    }
+    if (!entry.text.trim()) continue;
+    if (entry.direction === "in") {
+      sessionManager.appendMessage({ role: "user", content: entry.text, timestamp: entry.ts });
+    } else {
+      sessionManager.appendMessage({
+        role: "assistant",
+        content: [{ type: "text", text: entry.text }],
+        ...assistantEnvelope,
+        stopReason: "stop",
+        timestamp: entry.ts,
+      });
+    }
+  }
+
   const { session } = await createAgentSession({
     model,
     modelRuntime,
@@ -74,7 +146,7 @@ export async function createBrainSession(
     tools: tools.map((tool) => tool.name),
     customTools: tools,
     resourceLoader,
-    sessionManager: SessionManager.inMemory(),
+    sessionManager,
     settingsManager,
   });
 

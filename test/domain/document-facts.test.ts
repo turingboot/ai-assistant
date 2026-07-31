@@ -1,0 +1,119 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { analyzeDocument, listDocumentFacts, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
+import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
+
+let dispose: (() => Promise<void>) | undefined;
+
+describe("document fact extraction", () => {
+  it("extracts confirmed COA fields with product and batch evidence", async () => {
+    const fixture = await createPostgresTestDatabase();
+    const db = fixture.db;
+    dispose = fixture.dispose;
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+Mfg. Date: Mar. 20th, 2026
+Retest Date: Mar. 19th, 2028
+Purity: 99.8%`;
+    const documentId = await importKnowledgeDocument(db, { scope: "product", title: "RET COA", content });
+    const analysis = analyzeDocument("RET COA", content);
+    await saveDocumentAnalysis(db, documentId, "RET.pdf", analysis);
+
+    expect(analysis).toMatchObject({ documentType: "coa", extractionStatus: "ready" });
+    expect(await listDocumentFacts(db, { product: "Retatrutide", batchNo: "RET-26032001", factType: "quality_report" }))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ field: "cas_number", value: "2381089-83-2" }),
+        expect.objectContaining({ field: "batch_number", value: "RET-26032001" }),
+      ]));
+  });
+
+  it("marks image-like HPLC documents for review instead of manufacturing facts", async () => {
+    expect(analyzeDocument("RET HPLC", "-- 1 of 1 --")).toMatchObject({
+      documentType: "hplc",
+      extractionStatus: "needs_review",
+      facts: [],
+    });
+  });
+
+  it("stores every simple COA table row with its specification, result, and conclusion", async () => {
+    const fixture = await createPostgresTestDatabase();
+    const db = fixture.db;
+    dispose = fixture.dispose;
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+pH 6.5-8.5 7.2
+    Sodium ion 1.0～2.0% 1.6%
+Mass spectrum 4731.4±1.0 4732.2`;
+    const documentId = await importKnowledgeDocument(db, { scope: "product", title: "RET COA", content });
+    await saveDocumentAnalysis(db, documentId, "RET.pdf", analyzeDocument("RET COA", content));
+
+    const results = await listDocumentFacts(db, { product: "Retatrutide", batchNo: "RET-26032001", factType: "quality_result" });
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: "ph", value: expect.stringContaining("Specification: 6.5-8.5\nResult: 7.2\nConclusion: Conforms") }),
+      expect.objectContaining({ field: "sodium_ion", value: expect.stringContaining("Specification: 1.0～2.0%\nResult: 1.6%\nConclusion: Conforms") }),
+      expect.objectContaining({ field: "mass_spectrum", value: expect.stringContaining("Specification: 4731.4±1.0\nResult: 4732.2\nConclusion: Conforms") }),
+    ]));
+  });
+
+  it("stores every amino-acid row as an independently queryable quality fact", async () => {
+    const fixture = await createPostgresTestDatabase();
+    const db = fixture.db;
+    dispose = fixture.dispose;
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+Amino acid content
+Tyr: 2.7-3.3
+Aib: 1.8-2.2
+Glu: 4.5-5.5
+3.0
+2.0
+5.0
+Conforms`;
+    const documentId = await importKnowledgeDocument(db, { scope: "product", title: "RET COA", content });
+    await saveDocumentAnalysis(db, documentId, "RET.pdf", analyzeDocument("RET COA", content));
+
+    const results = await listDocumentFacts(db, { product: "Retatrutide", batchNo: "RET-26032001", factType: "quality_result" });
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: "amino_acid_content_tyr", value: expect.stringContaining("Item: Tyr\nSpecification: 2.7-3.3\nResult: 3.0") }),
+      expect.objectContaining({ field: "amino_acid_content_aib", value: expect.stringContaining("Item: Aib\nSpecification: 1.8-2.2\nResult: 2.0") }),
+      expect.objectContaining({ field: "amino_acid_content_glu", value: expect.stringContaining("Item: Glu\nSpecification: 4.5-5.5\nResult: 5.0") }),
+    ]));
+  });
+
+  it("extracts a normalized HPLC peak table without a model-generated summary", () => {
+    const analysis = analyzeDocument("RET HPLC", `Single Injection Report
+Sample name
+RET-26032001
+RT [min] Name Width [min] Area Height Area%
+33.933 0.441 1234567 103211 99.27
+Sum`);
+    expect(analysis).toMatchObject({ documentType: "hplc", extractionStatus: "ready" });
+    expect(analysis.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: "hplc_peak_1", value: expect.stringContaining("Retention time: 33.933 min") }),
+    ]));
+  });
+
+  it("extracts flattened HPLC header fields", () => {
+    const analysis = analyzeDocument("RET HPLC", "Single Injection Report Agilent Technologies\nSample name: RET-26032001 Operator: xumengchen Instrument: SB-066 Injection date: 2026-03-25\nInj. volume: 10.000 Location: P2-D3 Acq. method: RET-20260224.amx Processing method: *Sample.pmx\nRT [min] Name Width [min] Area Height Area%\n33.933 1.16 11562.2936 680.59 99.27\nSum");
+    expect(analysis.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: "sample_name", value: "RET-26032001", batchNo: "RET-26032001" }),
+      expect.objectContaining({ field: "instrument", value: "SB-066" }),
+      expect.objectContaining({ field: "acquisition_method", value: "RET-20260224.amx" }),
+      expect.objectContaining({ field: "processing_method", value: "*Sample.pmx" }),
+    ]));
+  });
+});
+
+afterEach(async () => {
+  await dispose?.();
+  dispose = undefined;
+});
