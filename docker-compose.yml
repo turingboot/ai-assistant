@@ -1,12 +1,32 @@
 services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ai_assistant
+      POSTGRES_USER: ai_assistant
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:25432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai_assistant -d ai_assistant"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   assistant:
     build: .
     restart: unless-stopped
     env_file: .env
-    volumes:
-      - ./data:/app/data
+    environment:
+      DATABASE_URL: postgresql://ai_assistant:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/ai_assistant
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${HOST_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   # Caddy 负责 HTTPS —— Meta 要求 webhook 必须是 HTTPS 且证书有效
   caddy:
@@ -23,5 +43,6 @@ services:
       - assistant
 
 volumes:
+  postgres_data:
   caddy_data:
   caddy_config:

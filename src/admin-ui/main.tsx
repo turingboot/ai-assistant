@@ -1,0 +1,719 @@
+﻿import {
+  Bot,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  FileUp,
+  Loader2,
+  MessageSquareText,
+  Package,
+  Pencil,
+  Plus,
+  RefreshCcw,
+  Search,
+  SendHorizontal,
+  Settings,
+  ShieldAlert,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { Alert, AlertDescription } from "./components/ui/alert";
+import { Badge as UiBadge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
+import { Dialog as AlertDialog, DialogClose as AlertDialogCancel, DialogContent as AlertDialogContent, DialogDescription as AlertDialogDescription, DialogFooter as AlertDialogFooter, DialogHeader as AlertDialogHeader, DialogTitle as AlertDialogTitle } from "./components/ui/dialog";
+import { Input } from "./components/ui/input";
+import { Label } from "./components/ui/label";
+import { Progress } from "./components/ui/progress";
+import { Skeleton } from "./components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
+import { Textarea } from "./components/ui/textarea";
+import "./styles.css";
+
+interface ChatTurn { role: "customer" | "bot"; text: string; tools?: string[]; ms?: number; }
+interface ChatState { transcript: ChatTurn[]; modelLabel: string; }
+interface PriceRule { minQty: number; maxQty: number | null; unitPriceMinor: number; currency: string; moq: number | null; }
+interface Product { id: number; code: string; name: string; description: string | null; spec: string | null; imageUrl: string | null; testReportUrl: string | null; priceRules: PriceRule[]; }
+interface Faq { id: number; question: string; answer: string; status: "active" | "disabled"; productCode: string | null; updatedAt?: number; }
+interface Escalation { id: number; waId: string; reason: string; snapshot: string | null; status: "pending" | "handled"; createdAt: number; }
+interface SettingsState { shopName: string; delayMinMs: string; delayMaxMs: string; debounceMs: string; replyStrategy: string; multiTurnStrategy: string; }
+interface ImportDocument { id: number; title: string; content: string; status: "active" | "disabled"; updatedAt: number; sizeBytes?: number | null; analysis: null | { documentType: string; summary: string; extractionStatus: string }; queue: null | { status: string; retryCount: number; maxRetries: number; lastError?: string | null; }; }
+interface ImportResult { type: "product_import" | "price_pdf" | "knowledge"; versionId?: number; documentId?: number; errors?: string[]; report?: { okRows: number; failedRows: number; errors: Array<{ rowNumber: number; message: string }> }; }
+interface PriceCandidate { id: number; productCode: string; productName: string | null; specification: string | null; minQty: number; maxQty: number | null; unitPriceMinor: number; currency: string; moq: number | null; status: string; reason: string | null; comparison: string; existingPriceMinor: number | null; }
+interface PriceBatch { id: number; filename: string; status: string; createdAt: number; documentId: number | null; candidates: PriceCandidate[]; }
+interface PricePdfRow { id: number; sku: string; productName: string; specification: string; priceUsdMinor: number; price20: number | null; price50: number | null; report: string | null; sourcePage: number; sourceRowIndex: number; }
+interface PricePdfState { version: { id: number; status: string; parserType: string }; rows: PricePdfRow[]; issues: Array<{ sku: string; field: string; message: string; sourcePage: number; sourceRowIndex: number }>; diffs: Array<{ kind: string; sku: string; specification: string }>; }
+
+const nav = [
+  { href: "/admin/ui", label: "会话调试", icon: MessageSquareText },
+  { href: "/admin/products", label: "产品列表", icon: Package },
+  { href: "/admin/import", label: "知识库", icon: FileUp },
+  { href: "/admin/faqs", label: "常见问题", icon: CircleHelp },
+  { href: "/admin/escalations", label: "人工转接", icon: ShieldAlert },
+  { href: "/admin/settings", label: "系统设置", icon: Settings },
+];
+
+function money(minor?: number | null): string {
+  return minor === null || minor === undefined ? "-" : `$${(minor / 100).toFixed(2)}`;
+}
+
+function formatBytes(bytes?: number | null): string {
+  if (!bytes || bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatWaitTime(createdAt: number): string {
+  const elapsedMinutes = Math.max(0, Math.floor((Date.now() - createdAt) / 60000));
+  if (elapsedMinutes < 1) return "刚刚";
+  if (elapsedMinutes < 60) return `${elapsedMinutes} 分钟`;
+  const hours = Math.floor(elapsedMinutes / 60);
+  return `${hours} 小时 ${elapsedMinutes % 60} 分钟`;
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { credentials: "same-origin", ...init });
+  const data = response.status === 204 ? undefined : await response.json();
+  if (!response.ok) {
+    const message = (data as { error?: string; errors?: unknown } | undefined)?.error
+      ?? ((data as { errors?: unknown[] } | undefined)?.errors ?? []).join("；")
+      ?? "请求失败";
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+function json(body: unknown): RequestInit {
+  return { headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+}
+
+function StatusBadge({ tone = "muted", children }: { tone?: "good" | "warn" | "bad" | "muted" | "info"; children: React.ReactNode }): React.JSX.Element {
+  const variant = tone === "good" ? "success" : tone === "warn" ? "warning" : tone === "bad" ? "destructive" : tone === "info" ? "default" : "outline";
+  return <UiBadge variant={variant}>{children}</UiBadge>;
+}
+
+function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
+  const path = window.location.pathname;
+  return (
+    <div className="console-shell">
+      <header className="topbar"><a className="brand" href="/admin/ui"><Bot />客服运营后台</a></header>
+      <aside className="sidebar">
+        <p className="nav-title">管理后台</p>
+        {nav.map(({ href, label, icon: Icon }) => (
+          <a key={href} href={href} className={path === href || (href !== "/admin/ui" && path.startsWith(href)) ? "nav-link active" : "nav-link"}>
+            <Icon /><span>{label}</span>
+          </a>
+        ))}
+        <form className="logout" method="post" action="/admin/logout"><Button type="submit" variant="ghost">退出登录</Button></form>
+      </aside>
+      {children}
+    </div>
+  );
+}
+
+function ErrorLine({ value }: { value: string }): React.JSX.Element | null {
+  return value ? <Alert className="mb-3 border-red-900 bg-red-950 text-red-100"><AlertDescription>{value}</AlertDescription></Alert> : null;
+}
+
+function Notice({ value }: { value: string }): React.JSX.Element | null {
+  return value ? <Alert className="mb-3 border-emerald-900 bg-emerald-950 text-emerald-100"><AlertDescription>{value}</AlertDescription></Alert> : null;
+}
+
+function TableToolbar({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }): React.JSX.Element {
+  return <div className="table-toolbar"><div className="search-field"><Search /><Input value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></div></div>;
+}
+
+function Pagination({ page, total, pageSize, onPageChange }: { page: number; total: number; pageSize: number; onPageChange: (page: number) => void }): React.JSX.Element | null {
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) return null;
+  return <div className="pagination"><span>共 {total} 条，第 {page} / {pageCount} 页</span><div><Button variant="outline" aria-label="上一页" disabled={page === 1} onClick={() => onPageChange(page - 1)}><ChevronLeft /></Button><Button variant="outline" aria-label="下一页" disabled={page === pageCount} onClick={() => onPageChange(page + 1)}><ChevronRight /></Button></div></div>;
+}
+
+function ChatPage(): React.JSX.Element {
+  const [faqs, setFaqs] = useState<Faq[]>([]);
+  const [state, setState] = useState<ChatState>({ transcript: [], modelLabel: "加载中" });
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    void request<ChatState>("/admin/api/chat").then(setState).catch((e: Error) => setError(e.message));
+    void request<{ faqs: Faq[] }>("/admin/api/faqs").then((data) => setFaqs(data.faqs.filter((faq) => faq.status === "active").slice(0, 6))).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    const log = end.current?.parentElement;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [state.transcript, sending]);
+  useEffect(() => {
+    const textarea = composer.current;
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 132)}px`;
+  }, [message]);
+  async function submitMessage(): Promise<void> {
+    if (!message.trim() || sending) return;
+    setSending(true);
+    setError("");
+    const text = message;
+    setMessage("");
+    try {
+      setState(await request<ChatState>("/admin/api/chat", { method: "POST", ...json({ message: text }) }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "消息发送失败");
+    } finally {
+      setSending(false);
+    }
+  }
+  function send(event: FormEvent): void {
+    event.preventDefault();
+    void submitMessage();
+  }
+  return (
+    <Shell>
+      <main className="workspace chat-workspace">
+        <div className="workspace-heading chat-heading">
+          <div><h1>会话调试</h1><p>以真实客户视角验证 AI 回复质量。</p></div>
+          <div className="chat-heading-actions">
+            <div className="chat-statuses" aria-label="会话状态">
+              <UiBadge variant="secondary">AI 助手</UiBadge>
+              <UiBadge variant="outline">{state.modelLabel}</UiBadge>
+              <UiBadge variant="success">知识库已连接</UiBadge>
+            </div>
+          <Button variant="outline" onClick={() => void request<ChatState>("/admin/api/chat/reset", { method: "POST" }).then(setState)}><Trash2 />清空会话</Button>
+          </div>
+        </div>
+        <Card className="panel chat-panel">
+          <CardContent className="chat-log" role="log" aria-live="polite">
+            {state.transcript.length === 0 && !sending && <div className="empty-state"><div className="empty-state-mark"><Bot /></div><strong>开始一段新会话</strong><span>输入客户消息，AI 会结合当前知识库生成回复。</span></div>}
+            {state.transcript.map((turn, index) => (
+              <article className={`chat-turn ${turn.role}`} key={index}>
+                {turn.role === "bot" && <div className="chat-avatar" aria-hidden="true"><Bot /></div>}
+                <div className="turn-content">
+                  <div className="turn-label">{turn.role === "customer" ? "客户" : "客服助手"}</div>
+                  <div className="turn-bubble">{turn.text}</div>
+                  {turn.role === "bot" && <div className="turn-meta">{turn.tools?.length ? `已使用：${turn.tools.join("、")}` : "直接回复"}{turn.ms !== undefined ? ` · ${turn.ms}ms` : ""}</div>}
+                </div>
+              </article>
+            ))}
+            {sending && <article className="chat-turn bot chat-pending"><div className="chat-avatar" aria-hidden="true"><Bot /></div><div className="turn-content"><div className="turn-label">客服助手正在生成</div><div className="turn-bubble pending"><div className="typing-indicator" aria-label="正在生成回复"><span /><span /><span /></div><div className="pending-skeletons"><Skeleton className="h-3 w-44" /><Skeleton className="h-3 w-32" /></div></div></div></article>}
+            <div ref={end} />
+          </CardContent>
+          <form className="chat-composer" onSubmit={send}>
+            <Textarea ref={composer} value={message} onChange={(e) => setMessage(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submitMessage(); } }} placeholder="以客户身份输入一条消息..." disabled={sending} autoFocus rows={1} />
+            <Button type="submit" aria-label="发送消息" disabled={sending || !message.trim()}><SendHorizontal /><span>发送</span></Button>
+          </form>
+          {faqs.length > 0 && <div className="chat-faqs"><span>快捷提问</span><div>{faqs.map((faq) => <Button key={faq.id} type="button" variant="ghost" onClick={() => setMessage(faq.question)}>{faq.question}</Button>)}</div></div>}
+          {error && <div className="chat-error"><ErrorLine value={error} /></div>}
+        </Card>
+      </main>
+    </Shell>
+  );
+}
+
+function ProductsPage(): React.JSX.Element {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [editing, setEditing] = useState<Product | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
+  const showLegacyEditor = false as boolean;
+  const load = () => request<{ products: Product[]; total: number }>(`/admin/api/products?q=${encodeURIComponent(query)}&page=${page}`).then((data) => { setProducts(data.products); setTotal(data.total); }).catch((e: Error) => setError(e.message));
+  useEffect(() => { void load(); }, [query, page]);
+  useEffect(() => {
+    const reportHeader = document.querySelector(".products-table-wrap th:nth-child(4)");
+    if (reportHeader) reportHeader.textContent = "测试报告";
+    document.querySelectorAll<HTMLTableRowElement>(".products-table-wrap tbody tr").forEach((row, index) => {
+      const cell = row.cells.item(3);
+      const reportUrl = products[index]?.testReportUrl;
+      if (!cell) return;
+      cell.replaceChildren();
+      if (!reportUrl) {
+        cell.textContent = "未上传";
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = reportUrl;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.textContent = "查看报告";
+      cell.append(link);
+    });
+  }, [products]);
+  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setError("");
+    try {
+      await request("/admin/api/products", { method: "POST", ...json(Object.fromEntries(new FormData(event.currentTarget))) });
+      setEditing(null);
+      setCreating(false);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存失败");
+    }
+  }
+  const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", priceRules: [] } : null);
+  return (
+    <Shell>
+      <main className="workspace products-workspace">
+        <div className="workspace-heading products-heading"><div><h1>产品与价格</h1><p>管理 AI 客服可引用的产品信息与报价规则。</p></div><div className="products-heading-actions"><div className="search-field products-page-search"><Search /><Input value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} placeholder="搜索产品名称、编码或规格" aria-label="搜索产品" /></div><Button onClick={() => setCreating(true)}><Plus />新增产品</Button></div></div>
+        <ErrorLine value={error} />
+        <Card className="panel products-panel">
+          <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" /></CardHeader>
+          <CardContent className="table-wrap products-table-wrap"><Table><TableHeader><TableRow><TableHead>产品名称</TableHead><TableHead className="product-price-head">价格</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className="products-actions-head">操作</TableHead></TableRow></TableHeader><TableBody>
+            {products.map((product) => { const configured = product.priceRules.length > 0; return <TableRow key={product.id}><TableCell><div className="product-name-cell"><MultilineText value={product.name} className="product-name-lines" /><code>{product.code}</code><small>{product.spec ?? product.description ?? "暂无规格说明"}</small></div></TableCell><TableCell><div className="product-price-cell">{product.priceRules.map((rule) => <span key={`${rule.minQty}-${rule.maxQty}`}><small>{rule.minQty}{rule.maxQty ? `-${rule.maxQty}` : "+"} {rule.currency}</small><strong>{money(rule.unitPriceMinor)}</strong></span>)}{product.priceRules.length === 0 && <span className="muted-value">未配置</span>}</div></TableCell><TableCell><StatusBadge tone={configured ? "good" : "warn"}>{configured ? "已配置" : "待配置"}</StatusBadge></TableCell><TableCell className="muted-value">—</TableCell><TableCell><div className="row-actions"><Button variant="outline" onClick={() => setEditing(product)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></div></TableCell></TableRow>; })}
+          </TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}<Pagination page={page} total={total} pageSize={20} onPageChange={setPage} /></CardContent></Card>
+        {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}>
+          <form className="admin-form" onSubmit={save}>
+            <label>产品编码<Input name="code" required defaultValue={current.code} /></label>
+            <label>产品名称<Input name="name" required defaultValue={current.name} /></label>
+            <label>描述<Input name="description" defaultValue={current.description ?? ""} /></label>
+            <label>规格<Input name="spec" defaultValue={current.spec ?? ""} /></label>
+            <label>图片链接<Input name="imageUrl" defaultValue={current.imageUrl ?? ""} /></label>
+            <label>检测报告链接<Input name="testReportUrl" defaultValue={current.testReportUrl ?? ""} /></label>
+            <label className="wide">价格档位<Textarea name="rules" required defaultValue={current.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label>
+            <div className="form-actions"><Button type="submit">保存</Button></div>
+          </form>
+        </EditorCard> : null) : null}
+        <ProductDialog product={current} onClose={() => { setEditing(null); setCreating(false); }} onSave={save} />
+      </main>
+    </Shell>
+  );
+}
+
+function EditorCard({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
+  return <Card className="panel editor-card"><CardHeader><CardTitle>{title}</CardTitle><Button variant="ghost" onClick={onClose}>关闭</Button></CardHeader><CardContent>{children}</CardContent></Card>;
+}
+
+function ProductDialog({ product, onClose, onSave }: { product: Product | null; onClose: () => void; onSave: (event: FormEvent<HTMLFormElement>) => Promise<void> }): React.JSX.Element {
+  return <Dialog open={product !== null} onOpenChange={(open) => !open && onClose()}>
+    <DialogContent className="product-dialog max-w-3xl">
+      <DialogHeader><DialogTitle>{product?.id ? "编辑产品" : "新增产品"}</DialogTitle><DialogDescription>保存后立即更新产品与报价规则。</DialogDescription></DialogHeader>
+      {product && <form className="admin-form" onSubmit={onSave}>
+        <label>产品编码<Input name="code" required defaultValue={product.code} /></label>
+        <label>产品名称<Input name="name" required defaultValue={product.name} /></label>
+        <label>描述<Input name="description" defaultValue={product.description ?? ""} /></label>
+        <label>规格<Input name="spec" defaultValue={product.spec ?? ""} /></label>
+        <label>图片链接<Input name="imageUrl" defaultValue={product.imageUrl ?? ""} /></label>
+        <label>测试报告链接<Input name="testReportUrl" defaultValue={product.testReportUrl ?? ""} /></label>
+        <label className="wide">价格档位<Textarea name="rules" required defaultValue={product.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label>
+        <DialogFooter className="wide"><Button type="button" variant="outline" onClick={onClose}>取消</Button><Button type="submit">保存产品</Button></DialogFooter>
+      </form>}
+    </DialogContent>
+  </Dialog>;
+}
+
+function ImportPage(): React.JSX.Element {
+  const [documents, setDocuments] = useState<ImportDocument[]>([]);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const load = () => request<{ documents: ImportDocument[] }>("/admin/api/imports").then((data) => setDocuments(data.documents)).catch((e: Error) => setError(e.message));
+  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const dropzone = document.querySelector(".upload-dropzone");
+    const input = document.querySelector<HTMLInputElement>("#knowledge-file");
+    const preventDefault = (event: Event) => event.preventDefault();
+    const receiveFile = (event: Event) => {
+      event.preventDefault();
+      const file = (event as DragEvent).dataTransfer?.files.item(0);
+      if (file) setSelectedFile(file);
+    };
+    const selectFile = () => setSelectedFile(input?.files?.item(0) ?? null);
+    dropzone?.addEventListener("dragover", preventDefault);
+    dropzone?.addEventListener("drop", receiveFile);
+    input?.addEventListener("change", selectFile);
+    return () => {
+      dropzone?.removeEventListener("dragover", preventDefault);
+      dropzone?.removeEventListener("drop", receiveFile);
+      input?.removeEventListener("change", selectFile);
+    };
+  }, []);
+  const filteredDocuments = documents.filter((document) => `${document.title} ${document.analysis?.summary ?? ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const pageSize = 10;
+  const visibleDocuments = filteredDocuments.slice((page - 1) * pageSize, page * pageSize);
+  async function upload(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const uploadFile = selectedFile ?? form.get("file");
+    if (!(uploadFile instanceof File) || uploadFile.size === 0) {
+      setError("请选择要上传的资料文件");
+      return;
+    }
+    setUploading(true);
+    setError("");
+    setNotice("");
+    try {
+      form.set("file", uploadFile);
+      const result = await request<ImportResult>("/admin/api/imports", { method: "POST", body: form });
+      if (result.type === "price_pdf" && result.versionId) {
+        window.location.href = `/admin/products/price-pdf/review?id=${result.versionId}`;
+        return;
+      }
+      if (result.type === "product_import") setNotice(`产品导入完成：成功 ${result.report?.okRows ?? 0} 条，失败 ${result.report?.failedRows ?? 0} 条。`);
+      if (result.type === "knowledge") setNotice("资料已导入并加入检索列表。");
+      setSelectedFile(null);
+      formElement.reset();
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "导入失败");
+    } finally {
+      setUploading(false);
+    }
+  }
+  return (
+    <Shell>
+      <main className="workspace import-workspace">
+        <div className="workspace-heading import-heading">
+          <div><h1>统一资料导入</h1><p>将产品资料、价格表和业务文档集中到 AI 知识库。</p></div>
+          <UiBadge variant="secondary">知识库管理</UiBadge>
+        </div>
+        <ErrorLine value={error} /><Notice value={notice} />
+        <Card className="panel upload-card">
+          <CardHeader className="upload-card-header">
+            <div><CardTitle>添加知识库资料</CardTitle><p className="upload-card-description">上传后系统会自动提取内容、识别类型并建立检索索引。</p></div>
+            <UiBadge variant="outline">支持 6 种格式</UiBadge>
+          </CardHeader>
+          <CardContent>
+            <form className="upload-form upload-form-modern" onSubmit={upload}>
+              <label className="upload-dropzone" htmlFor="knowledge-file" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files.item(0); if (file) setSelectedFile(file); }}><div className="upload-dropzone-icon"><FileUp /></div><strong>{selectedFile?.name ?? "上传资料文件"}</strong><span>{selectedFile ? `已选择 ${formatBytes(selectedFile.size)}，点击上传并处理` : "拖放到这里，或点击选择文件"}</span><small>PDF、DOCX、TXT、MD、CSV、XLSX、XLS</small><Input id="knowledge-file" className="upload-file-input" type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required onChange={(event) => setSelectedFile(event.currentTarget.files?.item(0) ?? null)} /></label>
+              <label className="upload-title-field">资料标题<span>可选，默认使用文件名</span><Input name="title" placeholder="例如：2025 产品知识手册" /></label>
+              <div className="upload-actions"><Button type="submit" disabled={uploading}>{uploading ? <Loader2 className="spin" /> : <FileUp />} {uploading ? "处理中" : "上传并处理"}</Button>{uploading && <div className="upload-progress"><div><span>正在解析并建立索引</span><UiBadge variant="secondary">处理中</UiBadge></div><Progress value={58} /></div>}</div>
+            </form>
+          </CardContent>
+        </Card>
+        <Card className="panel documents-card">
+          <CardHeader className="documents-header"><div className="documents-list-heading"><div><CardTitle>知识库文件</CardTitle><p>{filteredDocuments.length} 份资料 · 已纳入 AI 检索范围</p></div><UiBadge variant="secondary">{documents.filter((document) => document.status === "active").length} 已启用</UiBadge></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索文件名或识别内容" /></CardHeader>
+          <CardContent className="table-wrap documents-table-wrap">
+            <Table><TableHeader><TableRow><TableHead>文件名</TableHead><TableHead>大小</TableHead><TableHead>状态</TableHead><TableHead>上传时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>
+              {visibleDocuments.map((document) => { const processing = document.queue?.status === "queued" || document.queue?.status === "processing"; return <TableRow key={document.id}><TableCell><div className="document-name"><div className="document-file-icon"><FileUp /></div><div><strong>{document.title}</strong><small>{document.analysis?.documentType ?? "待识别资料"}</small></div></div>{processing && <div className="document-progress"><Progress value={42} /><span>正在建立索引</span></div>}</TableCell><TableCell className="muted-value">{formatBytes(document.sizeBytes)}</TableCell><TableCell><StatusBadge tone={processing ? "warn" : document.status === "active" ? "good" : "muted"}>{processing ? "处理中" : document.status === "active" ? "已就绪" : "已停用"}</StatusBadge></TableCell><TableCell className="muted-value">{new Date(document.updatedAt).toLocaleString("zh-CN")}</TableCell><TableCell className="row-actions"><Button variant="outline" onClick={() => void request(`/admin/api/imports/${document.id}`, { method: "PATCH", ...json({ status: document.status === "active" ? "disabled" : "active" }) }).then(load)}>{document.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" onClick={() => { if (confirm("删除这份资料？")) void request(`/admin/api/imports/${document.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></TableCell></TableRow>; })}
+            </TableBody></Table>
+            {visibleDocuments.length === 0 && <div className="faq-empty">没有找到匹配的资料</div>}
+            <Pagination page={page} total={filteredDocuments.length} pageSize={pageSize} onPageChange={setPage} />
+          </CardContent>
+        </Card>
+      </main>
+    </Shell>
+  );
+}
+
+function PriceReviewPage(): React.JSX.Element {
+  const params = new URLSearchParams(window.location.search);
+  const [batchId, setBatchId] = useState(params.get("id") ?? "");
+  const [batch, setBatch] = useState<PriceBatch | null>(null);
+  const [editing, setEditing] = useState<PriceCandidate | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const load = (id = batchId) => id ? request<{ batch: PriceBatch }>(`/admin/api/price-review/${id}`).then((data) => setBatch(data.batch)).catch((e: Error) => setError(e.message)) : Promise.resolve();
+  useEffect(() => {
+    const docId = params.get("docId");
+    if (docId) void request<{ id: number }>(`/admin/api/price-review/by-document/${docId}`).then((data) => { setBatchId(String(data.id)); return load(String(data.id)); }).catch((e: Error) => setError(e.message));
+    else void load();
+  }, []);
+  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (!editing) return;
+    const body = Object.fromEntries(new FormData(event.currentTarget));
+    await request(`/admin/api/price-review/candidates/${editing.id}`, { method: "PATCH", ...json({ ...body, unitPrice: Number(body.unitPrice) }) });
+    setEditing(null);
+    await load();
+  }
+  async function confirmBatch(): Promise<void> {
+    if (!batch || !confirm("确认发布为当前价格？")) return;
+    try {
+      await request(`/admin/api/price-review/${batch.id}/confirm`, { method: "POST" });
+      setNotice("报价规则已发布。");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "发布失败");
+    }
+  }
+  return (
+    <Shell><main className="workspace"><div className="workspace-heading"><div><h1>价格审核</h1><p>{batch ? `批次 ${batch.id} · ${batch.filename}` : "输入审核批次 ID 查看待确认价格。"}</p></div>{batch?.status === "pending" && <Button onClick={() => void confirmBatch()}><CheckCircle2 />确认并发布</Button>}</div><ErrorLine value={error} /><Notice value={notice} />{!batch && <Card className="panel"><CardContent><form className="inline-form" onSubmit={(e) => { e.preventDefault(); void load(); }}><Input value={batchId} onChange={(e) => setBatchId(e.target.value)} placeholder="批次 ID" /><Button type="submit">加载</Button></form></CardContent></Card>}{batch && <Card className="panel"><CardContent className="table-wrap"><table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>数量</th><th>单价</th><th>状态</th><th /></tr></thead><tbody>{batch.candidates.map((row) => <tr key={row.id}><td><code>{row.productCode}</code></td><td>{row.productName ?? "-"}</td><td>{row.specification ?? "-"}</td><td>{row.minQty}{row.maxQty ? `-${row.maxQty}` : "+"}</td><td>{money(row.unitPriceMinor)} {row.currency}</td><td><StatusBadge tone={row.status === "ready" ? "good" : row.status === "invalid" ? "bad" : "warn"}>{row.status}</StatusBadge><small>{row.reason}</small></td><td className="row-actions"><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条候选价格？")) void request(`/admin/api/price-review/candidates/${row.id}`, { method: "DELETE" }).then(() => load()); }}><Trash2 />删除</Button></td></tr>)}</tbody></table></CardContent></Card>}{editing && <EditorCard title="编辑候选价格" onClose={() => setEditing(null)}><form className="admin-form" onSubmit={save}><label>SKU<input name="productCode" defaultValue={editing.productCode} required /></label><label>产品名称<input name="productName" defaultValue={editing.productName ?? ""} /></label><label>规格<input name="specification" defaultValue={editing.specification ?? ""} /></label><label>单价 USD<input name="unitPrice" type="number" step="0.01" defaultValue={(editing.unitPriceMinor / 100).toFixed(2)} required /></label><div className="form-actions"><Button type="submit">保存</Button></div></form></EditorCard>}</main></Shell>
+  );
+}
+
+function PricePdfImportPage(): React.JSX.Element {
+  const [error, setError] = useState("");
+  const [uploading, setUploading] = useState(false);
+  async function upload(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setUploading(true);
+    setError("");
+    try {
+      const result = await request<{ versionId: number }>("/admin/api/price-pdf", { method: "POST", body: new FormData(event.currentTarget) });
+      window.location.href = `/admin/products/price-pdf/review?id=${result.versionId}`;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "PDF 解析失败");
+      setUploading(false);
+    }
+  }
+  return <Shell><main className="workspace"><div className="workspace-heading"><div><h1>PDF 价格表导入</h1><p>解析成价格草稿后，必须逐行审核并发布。</p></div></div><ErrorLine value={error} /><Card className="panel"><CardContent><form className="upload-form" onSubmit={upload}><label>价格表 PDF<Input type="file" name="file" accept="application/pdf,.pdf" required /></label><Button type="submit" disabled={uploading}>{uploading ? <Loader2 className="spin" /> : <Upload />}解析为草稿</Button></form></CardContent></Card></main></Shell>;
+}
+
+function splitPriceText(value: string): string[] {
+  const normalized = value.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return ["-"];
+  const hardLines = normalized.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (hardLines.length > 1) return hardLines;
+  const parts = normalized.split(/\s+(?=[A-Z][A-Z0-9+()/-]*(?:\s+[A-Z0-9+()/-]+){0,3}\s+\d+(?:\.\d+)?\s*(?:mcg|mg|g|iu|ml)\b)/giu).map((line) => line.trim()).filter(Boolean);
+  return parts.length > 1 ? parts : [normalized];
+}
+
+function MultilineText({ value, className = "" }: { value: string; className?: string }): React.JSX.Element {
+  return <div className={`multiline-text ${className}`.trim()}>{splitPriceText(value).map((line, index) => <span key={`${line}-${index}`}>{line}</span>)}</div>;
+}
+
+function PricePdfReviewPage(): React.JSX.Element {
+  const versionId = new URLSearchParams(window.location.search).get("id") ?? "";
+  const [state, setState] = useState<PricePdfState | null>(null);
+  const [editing, setEditing] = useState<PricePdfRow | null>(null);
+  const [error, setError] = useState("");
+  const load = () => request<PricePdfState>(`/admin/api/price-pdf/${versionId}`).then(setState).catch((e: Error) => setError(e.message));
+  useEffect(() => { void load(); }, [versionId]);
+  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (!editing) return;
+    await request(`/admin/api/price-pdf/${versionId}/items/${editing.id}`, { method: "PATCH", ...json(Object.fromEntries(new FormData(event.currentTarget))) });
+    setEditing(null);
+    await load();
+  }
+  async function publish(): Promise<void> {
+    if (!confirm("确认发布该价格版本？已有 SKU 会被覆盖。")) return;
+    try {
+      await request(`/admin/api/price-pdf/${versionId}/publish`, { method: "POST" });
+      window.location.href = "/admin/products?notice=published";
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "发布失败");
+      await load();
+    }
+  }
+  async function reparse(): Promise<void> {
+    try {
+      const next = await request<{ versionId: number }>(`/admin/api/price-pdf/${versionId}/reparse`, { method: "POST" });
+      window.location.href = `/admin/products/price-pdf/review?id=${next.versionId}`;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重新解析失败");
+    }
+  }
+  async function cancelReview(): Promise<void> {
+    if (!confirm("取消审核会删除本次未发布的价格草稿和解析数据，确定继续吗？")) return;
+    try {
+      await request(`/admin/api/price-pdf/${versionId}/cancel`, { method: "POST" });
+      window.location.href = "/admin/import";
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "取消审核失败");
+      await load();
+    }
+  }
+  return (
+    <Shell>
+      <main className="workspace price-pdf-workspace">
+        <div className="workspace-heading">
+          <div><h1>审核 PDF 价格表</h1><p>{state ? `版本 ${state.version.id} / ${state.version.parserType} / ${state.version.status}` : "加载中"}</p></div>
+          <div className="heading-actions">
+            {state?.version.status !== "published" && <Button onClick={() => void publish()}><CheckCircle2 />人工确认并发布</Button>}
+            <Button variant="outline" onClick={() => void reparse()}><RefreshCcw />重新解析</Button>
+            {state?.version.status !== "published" && <Button variant="outline" onClick={() => void cancelReview()}>取消审核</Button>}
+          </div>
+        </div>
+        <ErrorLine value={error} />
+        {state?.issues.length ? <Alert className="mb-3 border-red-900 bg-red-950 text-red-100"><AlertDescription>{state.issues.map((issue) => `${issue.sku} ${issue.field}: ${issue.message}`).join("；")}</AlertDescription></Alert> : null}
+        {state && <Card className="panel price-pdf-panel"><CardContent className="table-wrap price-pdf-table-wrap"><table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>Price/USD</th><th>20+ / 50+</th><th>报告</th><th>页码</th><th /></tr></thead><tbody>{state.rows.map((row) => <tr key={row.id}><td><code>{row.sku}</code></td><td><MultilineText value={row.productName} className="price-product-lines" /></td><td><MultilineText value={row.specification} className="price-spec-lines" /></td><td>{money(row.priceUsdMinor)}</td><td>{money(row.price20)} / {money(row.price50)}</td><td>{row.report ? <a href={row.report} target="_blank" rel="noreferrer">报告</a> : "-"}</td><td>{row.sourcePage}</td><td className="row-actions">{state.version.status === "published" ? <StatusBadge>只读</StatusBadge> : <><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条记录？")) void request(`/admin/api/price-pdf/${versionId}/items/${row.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></>}</td></tr>)}</tbody></table></CardContent></Card>}
+        <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
+          <DialogContent className="price-pdf-dialog">
+            <DialogHeader className="price-pdf-dialog-header"><div><DialogTitle>{`编辑 ${editing?.sku ?? ""}`}</DialogTitle><DialogDescription>保存后会重新校验；修改产品名会同步同名产品行。</DialogDescription></div>{editing && <span className="price-pdf-source">PDF 第 {editing.sourcePage} 页</span>}</DialogHeader>
+            {editing && <form className="price-pdf-form" onSubmit={save}>
+              <section className="price-pdf-form-section"><h3>产品信息</h3><div className="price-pdf-form-grid"><label>SKU<Input name="sku" defaultValue={editing.sku} required /></label><label className="wide">产品名称<Textarea name="productName" defaultValue={editing.productName} required /></label><label className="wide">规格<Textarea name="specification" defaultValue={editing.specification} required /></label></div></section>
+              <section className="price-pdf-form-section"><h3>阶梯价格 (USD)</h3><div className="price-pdf-form-grid price-pdf-price-grid"><label>基础价格<Input name="priceUsd" type="number" step="0.01" defaultValue={(editing.priceUsdMinor / 100).toFixed(2)} required /></label><label>20+<Input name="price20" type="number" step="0.01" defaultValue={editing.price20 === null ? "" : (editing.price20 / 100).toFixed(2)} /></label><label>50+<Input name="price50" type="number" step="0.01" defaultValue={editing.price50 === null ? "" : (editing.price50 / 100).toFixed(2)} /></label></div></section>
+              <section className="price-pdf-form-section"><h3>关联资料</h3><div className="price-pdf-form-grid"><label className="wide">报告链接<Input name="report" defaultValue={editing.report ?? ""} /></label></div></section>
+              <DialogFooter className="price-pdf-dialog-footer"><DialogClose asChild><Button type="button" variant="outline">取消</Button></DialogClose><Button type="submit">保存更改</Button></DialogFooter>
+            </form>}
+          </DialogContent>
+        </Dialog>
+      </main>
+    </Shell>
+  );
+}
+
+function FaqsPage(): React.JSX.Element {
+  const [faqs, setFaqs] = useState<Faq[]>([]);
+  const [editing, setEditing] = useState<Faq | null>(null);
+  const [deleting, setDeleting] = useState<Faq | null>(null);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const pageSize = 20;
+  const load = (nextQuery = query, nextPage = page) => request<{ faqs: Faq[]; total: number }>(`/admin/api/faqs?q=${encodeURIComponent(nextQuery)}&page=${nextPage}`).then((data) => { setFaqs(data.faqs); setTotal(data.total); }).catch((e: Error) => setError(e.message));
+  useEffect(() => { void load(); }, [query, page]);
+  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    try {
+      const formElement = event.currentTarget;
+      const form = Object.fromEntries(new FormData(formElement));
+      if (!String(form.question ?? "").trim() || !String(form.answer ?? "").trim()) {
+        setError("问题和标准答案不能为空");
+        return;
+      }
+      await request("/admin/api/faqs", { method: "POST", ...json({ ...form, ...(editing?.id ? { id: editing.id } : {}) }) });
+      setEditing(null);
+      setQuery("");
+      setPage(1);
+      await load("", 1);
+      setNotice("常见问题已保存并加入客服检索。");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存问答失败");
+    }
+  }
+  return (
+    <Shell>
+      <main className="workspace faq-workspace">
+        <div className="workspace-heading faq-heading">
+          <div><h1>常见问题</h1><p>维护客服检索使用的标准问答，让每次回复都保持一致。</p></div>
+          <div className="faq-heading-actions">
+            <div className="search-field faq-page-search"><Search /><Input value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} placeholder="搜索问题、答案或分类" aria-label="搜索常见问题" /></div>
+            <Button onClick={() => setEditing({ id: 0, question: "", answer: "", status: "active", productCode: null })}><Plus />新增问答</Button>
+          </div>
+        </div>
+        <ErrorLine value={error} /><Notice value={notice} />
+        <Card className="panel faq-panel">
+          <CardHeader className="faq-toolbar-header">
+            <div className="faq-list-heading"><div><CardTitle>知识库问答</CardTitle><p>标准答案会被 AI 客服优先检索使用</p></div><UiBadge variant="secondary">{total} 条内容</UiBadge></div>
+          </CardHeader>
+          <CardContent className="table-wrap faq-table-wrap">
+            <Table>
+              <TableHeader><TableRow><TableHead>问题</TableHead><TableHead>分类</TableHead><TableHead>更新时间</TableHead><TableHead>状态</TableHead><TableHead className="faq-actions-head">操作</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {faqs.map((faq) => <TableRow key={faq.id}>
+                  <TableCell className="faq-question-cell"><strong>{faq.question}</strong><small>{faq.answer}</small></TableCell>
+                  <TableCell>{faq.productCode ? <UiBadge variant="secondary">{faq.productCode}</UiBadge> : <span className="muted-value">未分类</span>}</TableCell>
+                  <TableCell className="muted-value">{faq.updatedAt ? new Date(faq.updatedAt).toLocaleDateString("zh-CN") : "—"}</TableCell>
+                  <TableCell><StatusBadge tone={faq.status === "active" ? "good" : "muted"}>{faq.status === "active" ? "启用" : "停用"}</StatusBadge></TableCell>
+                  <TableCell><div className="row-actions"><Button variant="outline" onClick={() => setEditing(faq)}><Pencil />编辑</Button><Button variant="outline" onClick={() => void request(`/admin/api/faqs/${faq.id}/status`, { method: "PATCH", ...json({ status: faq.status === "active" ? "disabled" : "active" }) }).then(() => load())}>{faq.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" onClick={() => setDeleting(faq)}><Trash2 />删除</Button></div></TableCell>
+                </TableRow>)}
+              </TableBody>
+            </Table>
+            {faqs.length === 0 && <div className="faq-empty">没有找到匹配的常见问题</div>}
+            <Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} />
+          </CardContent>
+        </Card>
+        <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
+          <DialogContent><DialogHeader><DialogTitle>{editing?.id ? "编辑问答" : "新增问答"}</DialogTitle><DialogDescription>保存后会立即更新客服检索内容。</DialogDescription></DialogHeader>
+            {editing && <form className="admin-form" noValidate onSubmit={save}><label>问题<Input name="question" defaultValue={editing.question} required /></label><label>分类 / 产品编码<Input name="productCode" defaultValue={editing.productCode ?? ""} /></label><label className="wide">标准答案<Textarea name="answer" defaultValue={editing.answer} required /></label><DialogFooter className="wide"><DialogClose asChild><Button type="button" variant="outline">取消</Button></DialogClose><Button type="submit">保存问答</Button></DialogFooter></form>}
+          </DialogContent>
+        </Dialog>
+        <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
+          <AlertDialogContent className="delete-dialog"><AlertDialogHeader><AlertDialogTitle>确认删除这条问答？</AlertDialogTitle><AlertDialogDescription>将永久删除“{deleting?.question}”，此操作无法撤销。删除后 AI 将无法继续检索这条内容。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">取消</Button></AlertDialogCancel><Button type="button" className="delete-confirm" onClick={() => { if (deleting) void request(`/admin/api/faqs/${deleting.id}`, { method: "DELETE" }).then(() => { setDeleting(null); return load(); }); }}>确认删除</Button></AlertDialogFooter></AlertDialogContent>
+        </AlertDialog>
+      </main>
+    </Shell>
+  );
+}
+
+function EscalationsPage(): React.JSX.Element {
+  const [rows, setRows] = useState<Escalation[]>([]);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [error, setError] = useState("");
+  const load = () => request<{ escalations: Escalation[] }>("/admin/api/escalations").then((data) => setRows(data.escalations)).catch((e: Error) => setError(e.message));
+  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    document.querySelectorAll<HTMLElement>(".escalation-user strong, .escalation-user small").forEach((element) => {
+      element.title = element.textContent ?? "";
+    });
+  }, [rows, page, query]);
+  const filtered = rows.filter((row) => `${row.waId} ${row.reason} ${row.snapshot ?? ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const pageSize = 10;
+  const visibleRows = filtered.slice((page - 1) * pageSize, page * pageSize);
+  return <Shell><main className="workspace escalations-workspace"><div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={rows.some((row) => row.status === "pending") ? "warning" : "success"}>{rows.filter((row) => row.status === "pending").length} 个待接管</UiBadge></div><ErrorLine value={error} /><Card className="panel escalations-panel"><CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>优先处理等待时间最长的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" /></CardHeader><CardContent className="table-wrap escalations-table-wrap"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>会话状态</TableHead><TableHead>等待时间</TableHead><TableHead>客服状态</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>{visibleRows.map((row) => <TableRow key={row.id}><TableCell><div className="escalation-user"><div className="user-avatar">{row.waId.slice(-2)}</div><div><strong>{row.waId}</strong><small>{row.reason}</small></div></div></TableCell><TableCell><div className="escalation-reason">{row.snapshot ? <span className="truncate-tooltip">{row.snapshot}</span> : <span className="muted-value">等待会话摘要</span>}<StatusBadge tone={row.status === "pending" ? "warn" : "good"}>{row.status === "pending" ? "等待接管" : "已完成"}</StatusBadge></div></TableCell><TableCell className={row.status === "pending" ? "wait-time" : "muted-value"}>{row.status === "pending" ? formatWaitTime(row.createdAt) : "—"}<small>{new Date(row.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small></TableCell><TableCell><StatusBadge tone={row.status === "pending" ? "info" : "good"}>{row.status === "pending" ? "待分配客服" : "已处理"}</StatusBadge></TableCell><TableCell>{row.status === "pending" ? <Button onClick={() => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH" }).then(load)}>接管会话</Button> : <Button variant="ghost" disabled>已归档</Button>}</TableCell></TableRow>)}</TableBody></Table>{visibleRows.length === 0 && <div className="faq-empty">当前没有匹配的转接会话</div>}<Pagination page={page} total={filtered.length} pageSize={pageSize} onPageChange={setPage} /></CardContent></Card></main></Shell>;
+}
+
+function SettingsPage(): React.JSX.Element {
+  const [settings, setSettings] = useState<SettingsState | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  useEffect(() => { void request<SettingsState>("/admin/api/settings").then(setSettings).catch((e: Error) => setError(e.message)); }, []);
+  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const next = await request<SettingsState>("/admin/api/settings", { method: "PUT", ...json(Object.fromEntries(new FormData(event.currentTarget))) });
+    setSettings(next);
+    setNotice("设置已保存。");
+  }
+  async function reset(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const waId = String(new FormData(event.currentTarget).get("waId") ?? "");
+    const result = await request<{ deletedMessages: number }>(`/admin/api/conversations/${encodeURIComponent(waId)}/reset`, { method: "POST" });
+    setNotice(`已清空 ${result.deletedMessages} 条会话消息。`);
+  }
+  return <Shell><main className="workspace"><div className="workspace-heading"><div><h1>系统设置</h1><p>保存后立即更新客服调度和全局策略。</p></div></div><ErrorLine value={error} /><Notice value={notice} />{settings && <Card className="panel"><CardContent><form className="admin-form" onSubmit={save}><label>店铺名称<input name="shopName" defaultValue={settings.shopName} /></label><label>消息合并窗口(ms)<input name="debounceMs" type="number" min="0" defaultValue={settings.debounceMs} /></label><label>回复延迟下限(ms)<input name="delayMinMs" type="number" min="0" defaultValue={settings.delayMinMs} /></label><label>回复延迟上限(ms)<input name="delayMaxMs" type="number" min="0" defaultValue={settings.delayMaxMs} /></label><label className="wide">全局回复策略<textarea name="replyStrategy" defaultValue={settings.replyStrategy} /></label><label className="wide">多轮对话策略<textarea name="multiTurnStrategy" defaultValue={settings.multiTurnStrategy} /></label><div className="form-actions"><Button type="submit">保存设置</Button></div></form></CardContent></Card>}<Card className="panel editor-card"><CardHeader><CardTitle>重置 WhatsApp 测试会话</CardTitle></CardHeader><CardContent><form className="inline-form" onSubmit={reset}><input name="waId" placeholder="WhatsApp 手机号" required /><Button type="submit" variant="outline">清空上下文</Button></form></CardContent></Card></main></Shell>;
+}
+
+function LoginPage(): React.JSX.Element {
+  const hasError = new URLSearchParams(window.location.search).get("error") === "invalid";
+  return (
+    <main className="login-page">
+      <div className="login-glow login-glow-one" aria-hidden="true" />
+      <div className="login-glow login-glow-two" aria-hidden="true" />
+      <div className="login-grid-glow" aria-hidden="true" />
+      <section className="login-shell" aria-labelledby="login-title">
+        <header className="login-intro">
+          <div className="login-mark" aria-hidden="true"><Bot /></div>
+          <div className="login-copy">
+            <CardTitle id="login-title">AI Customer Console</CardTitle>
+            <p>Unified workspace for precise, reliable customer operations.</p>
+          </div>
+        </header>
+        <Card className="login-card">
+          <CardContent className="login-card-content">
+            <ErrorLine value={hasError ? "账号或密码不正确。" : ""} />
+            <form className="login-form" method="post" action="/admin/login">
+              <div className="login-field">
+                <Label htmlFor="login-username">Username</Label>
+                <Input id="login-username" name="username" autoComplete="username" placeholder="name@company.com" required autoFocus />
+              </div>
+              <div className="login-field">
+                <Label htmlFor="login-password">Password</Label>
+                <Input id="login-password" name="password" type="password" autoComplete="current-password" placeholder="Enter your password" required />
+              </div>
+              <Button type="submit" className="login-submit w-full">登录后台</Button>
+            </form>
+          </CardContent>
+        </Card>
+      </section>
+    </main>
+  );
+}
+
+function App(): React.JSX.Element {
+  const path = window.location.pathname;
+  const page = useMemo(() => {
+    if (path === "/admin/login") return <LoginPage />;
+    if (path === "/admin/products") return <ProductsPage />;
+    if (path === "/admin/import") return <ImportPage />;
+    if (path === "/admin/products/price-review" || path === "/admin/products/price-review/by-document") return <PriceReviewPage />;
+    if (path === "/admin/products/price-pdf") return <PricePdfImportPage />;
+    if (path === "/admin/products/price-pdf/review") return <PricePdfReviewPage />;
+    if (path === "/admin/faqs") return <FaqsPage />;
+    if (path === "/admin/escalations") return <EscalationsPage />;
+    if (path === "/admin/settings") return <SettingsPage />;
+    return <ChatPage />;
+  }, [path]);
+  return page;
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
