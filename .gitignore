@@ -6,7 +6,6 @@ venv/
 
 # Node
 node_modules/
-.venv/
 
 # 环境与密钥
 .env
@@ -18,8 +17,10 @@ node_modules/
 .firecrawl/
 .DS_Store
 
-# 运行时数据
+# 运行时数据与临时产物
 data/
 tmp/
+.tmp/
 *.log
 dist/
+coverage/

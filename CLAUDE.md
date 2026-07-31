@@ -19,7 +19,7 @@ npx tsx scripts/fake-webhook.ts                       # POST a signed webhook pa
 npm run deploy:local        # docker compose: postgres(pgvector) + assistant
 ```
 
-`scripts/deploy-local.sh` is the Docker entry point (`--reset`, `--force-seed`, `--logs`, `--status`, `--down`, `--edge`); the `deploy:local:*` npm scripts wrap its flags. Configuration has one source: the repo-root `.env`, read both by compose interpolation and by the container's `env_file`. (`npm run db:dump` is broken — it points at a `scripts/dump-seed.ts` that does not exist.)
+`scripts/deploy-local.sh` is the Docker entry point (`--reset`, `--force-seed`, `--logs`, `--status`, `--down`, `--edge`); the `deploy:local:*` npm scripts wrap its flags. Configuration has one source: the repo-root `.env`, read both by compose interpolation and by the container's `env_file`.
 
 **Tests need a live PostgreSQL.** `test/helpers/postgres.ts` reads `DATABASE_URL` and creates a private schema per test file, applying `db/migrations/*.sql` into it. Brain tests do not need a model credential — `test/helpers/fauxModel.ts` scripts deterministic turns on pi-ai's `fauxProvider`.
 
