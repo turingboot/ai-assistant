@@ -1,0 +1,169 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import {
+  importKnowledgeDocument,
+  retrieveKnowledge,
+  setKnowledgeDocumentStatus,
+} from "../../src/domain/postgres/knowledge.js";
+import { buildChunks } from "../../src/domain/knowledge.js";
+
+let db: Database;
+let dispose: () => Promise<void>;
+
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
+});
+afterEach(async () => { await dispose(); });
+
+describe("资料库检索", () => {
+  it("只检索已启用且属于指定范围的资料", async () => {
+    const returnPolicy = importKnowledgeDocument(db, {
+      scope: "faq",
+      title: "退换货政策",
+      content: "非定制产品签收后七天内可以申请退换货。",
+    });
+    importKnowledgeDocument(db, {
+      scope: "product",
+      title: "保温杯规格",
+      content: "杯身容量为 500ml。",
+    });
+
+    expect(retrieveKnowledge(db, ["退换货"], ["faq"]).hits).toHaveLength(1);
+    setKnowledgeDocumentStatus(db, returnPolicy, "disabled");
+    expect(retrieveKnowledge(db, ["退换货"], ["faq"]).hits).toEqual([]);
+  });
+
+  it("将长资料切分为多个证据块，且不负责生成价格规则", async () => {
+    importKnowledgeDocument(db, {
+      scope: "product",
+      title: "产品说明",
+      content: `${"产品材质为不锈钢。".repeat(100)}\n\n大单价格请人工确认。`,
+    });
+
+    const hits = retrieveKnowledge(db, ["大单价格"], ["product"]);
+    expect(hits.hits[0]?.content).toContain("大单价格");
+    expect(db.prepare("SELECT COUNT(*) AS count FROM price_rules").get()).toMatchObject({ count: 0 });
+  });
+
+  it("多个查询词融合后，每份资料最多返回一个最相关证据块", async () => {
+    importKnowledgeDocument(db, {
+      scope: "faq",
+      title: "退换货政策",
+      content: "退换货适用于非定制产品。\n\n退换货申请需要提供订单编号。\n\n退换货运费由客户承担。",
+    });
+    importKnowledgeDocument(db, {
+      scope: "faq",
+      title: "物流说明",
+      content: "运费会在下单前确认。",
+    });
+
+    const result = retrieveKnowledge(db, ["退货", "退换货运费"], ["faq"]);
+    expect(result.hits.map((hit) => hit.documentId)).toEqual([...new Set(result.hits.map((hit) => hit.documentId))]);
+    expect(result.hits[0]?.title).toBe("退换货政策");
+  });
+
+  it("从英文 COA 文档中召回中文的质检报告查询", async () => {
+    importKnowledgeDocument(db, {
+      scope: "product",
+      title: "RET-26032001 COA",
+      content: "Certificate of Analysis\nProduct Retatrutide\nPurity: 99.8%",
+    });
+
+    expect(retrieveKnowledge(db, ["质检报告"], ["product"])).toMatchObject({
+      status: "ok",
+      hits: [expect.objectContaining({ title: "RET-26032001 COA" })],
+    });
+  });
+  it("plain-text SKU/product rows are retained for product-specific retrieval", async () => {
+    const demoId = importKnowledgeDocument(db, {
+      scope: "general",
+      title: "演示资料",
+      content: "## AOD9604\n这只是旧的演示说明，不包含真实用途。",
+    });
+    const documentId = importKnowledgeDocument(db, {
+      scope: "general",
+      title: "已审核资料",
+      content: "10AD / AOD9604（10mg×10瓶）\n在非临床模型中，本品作为重组多肽干预工具。\n\n10AM / 5-amino-1mq（10mg×10瓶）\n在细胞筛选平台中，本品作为代谢适应性的小分子探针。",
+    });
+
+    expect(db.prepare("SELECT tag_value FROM knowledge_chunk_tags WHERE chunk_id IN (SELECT id FROM knowledge_chunks WHERE document_id = ?) AND tag_type = 'product'").all(documentId)).toEqual(
+      expect.arrayContaining([{ tag_value: "AOD9604" }, { tag_value: "5-AMINO-1MQ" }]),
+    );
+    setKnowledgeDocumentStatus(db, demoId, "disabled");
+
+    expect(retrieveKnowledge(db, ["AOD9604这个产品是用来干什么的"], ["general"])).toMatchObject({
+      status: "ok",
+      hits: [expect.objectContaining({ title: "已审核资料", content: expect.stringContaining("重组多肽干预工具") })],
+    });
+    expect(retrieveKnowledge(db, ["10AM / 5-amino-1mq这个是干什么的"], ["general"])).toMatchObject({
+      status: "ok",
+      hits: [expect.objectContaining({ title: "已审核资料", content: expect.stringContaining("小分子探针") })],
+    });
+  });
+
+  it("applies a single product identity to every chunk in a one-product report", async () => {
+    const documentId = importKnowledgeDocument(db, {
+      scope: "product",
+      title: "TRD-26040101 COA",
+      content: "Product Tirzepatide\n\nPurity (HPLC): 99.4%\n\nResidual solvent: N.D.",
+    });
+
+    const tagged = db.prepare(`SELECT COUNT(DISTINCT t.chunk_id) AS count
+      FROM knowledge_chunk_tags t
+      WHERE t.tag_type = 'product' AND t.tag_value = 'TIRZEPATIDE'
+        AND t.chunk_id IN (SELECT id FROM knowledge_chunks WHERE document_id = ?)`).get(documentId) as { count: number };
+    const chunks = db.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks WHERE document_id = ?").get(documentId) as { count: number };
+    expect(tagged.count).toBe(chunks.count);
+  });
+
+  it("creates COA test-result chunks with product and batch context without dropping source rows", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Appearance White or almost white loose powder White loose powder
+Purity(HPLC) NLT 98.0% 99.3%
+pH 6.5-8.5 7.2
+Water content(KF) NMT 8.0% 3.2%
+Residual solvent
+Acetonitrile NMT 410ppm N.D
+Storage Keep in tight container, protect from light.`;
+    const documentId = importKnowledgeDocument(db, { scope: "product", title: "RET-26032001 COA", content });
+    const chunks = db.prepare(`SELECT chunk_kind AS kind, content
+      FROM knowledge_chunks WHERE document_id = ? ORDER BY chunk_index`).all(documentId) as Array<{ kind: string; content: string }>;
+    const results = chunks.filter((chunk) => chunk.kind === "coa_test_result");
+
+    expect(results).toHaveLength(6);
+    for (const chunk of results) {
+      expect(chunk.content).toContain("Product: Retatrutide");
+      expect(chunk.content).toContain("Batch no.: RET-26032001");
+    }
+    expect(results.map((chunk) => chunk.content).join("\n")).toContain("Purity(HPLC) NLT 98.0% 99.3%");
+    expect(results.map((chunk) => chunk.content).join("\n")).toContain("Acetonitrile NMT 410ppm N.D");
+    const source = chunks.filter((chunk) => chunk.kind === "coa_source").map((chunk) => chunk.content).join("\n");
+    expect(source).toContain("Appearance White or almost white loose powder White loose powder");
+    expect(source).toContain("Storage Keep in tight container, protect from light.");
+  });
+
+  it("keeps scanned pages and unknown table rows in separate searchable chunks", () => {
+    const chunks = buildChunks("unknown scan.pdf", `-- 1 of 2 --
+Product: Example Peptide
+Test results
+Item  Specification  Result
+Purity  98.0-100.0%  99.2%
+Water  NMT 5.0%  2.1%
+
+-- 2 of 2 --
+Notes
+Store in a cool, dry place.`);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.some((chunk) => chunk.kind === "scanned_table" && chunk.pageNumber === 1)).toBe(true);
+    expect(chunks.some((chunk) => chunk.kind === "scanned_section" && chunk.pageNumber === 2)).toBe(true);
+    expect(chunks.filter((chunk) => chunk.pageNumber === 1).every((chunk) => Boolean(chunk.content))).toBe(true);
+    expect(chunks.filter((chunk) => chunk.pageNumber === 1).some((chunk) => chunk.content.includes("Purity"))).toBe(true);
+  });
+});

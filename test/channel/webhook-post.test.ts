@@ -17,6 +17,8 @@ const SECRET = "app-secret";
 function makeApp(overrides: { onMessage?: (m: unknown) => void; appSecret?: string } = {}) {
   const config = loadConfig({
     WHATSAPP_VERIFY_TOKEN: "vt",
+    // MODEL is required by loadConfig; the webhook layer never reads it.
+    MODEL: "openai-compat/test",
     ...(overrides.appSecret === undefined ? { WHATSAPP_APP_SECRET: SECRET } : {}),
     ...(overrides.appSecret ? { WHATSAPP_APP_SECRET: overrides.appSecret } : {}),
   });

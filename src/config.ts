@@ -1,14 +1,44 @@
+/**
+ * A self-declared OpenAI-compatible endpoint (vLLM, Ollama, one-api, an
+ * in-house gateway, or any vendor exposing /v1/chat/completions).
+ *
+ * This is the project's normal way to configure a model. pi's catalog only
+ * knows providers it ships; registering one here makes the endpoint a
+ * first-class provider inside pi's ModelRuntime, so it reaches the brain
+ * through pi's ordinary path — no second client, no branch in the turn loop.
+ */
+export interface OpenAiCompatProvider {
+  /** provider id used in MODEL, e.g. `openai-compat/qwen3-32b` */
+  providerId: string;
+  /** OpenAI-compatible base URL, e.g. https://host/v1 */
+  baseUrl: string;
+  apiKey: string | undefined;
+  contextWindow: number;
+  maxTokens: number;
+  /** Set for reasoning models so pi may map thinking levels. */
+  reasoning: boolean;
+  /** USD per 1M tokens; 0 when the operator has not declared a rate. */
+  costInput: number;
+  costOutput: number;
+}
+
 export interface AppConfig {
   port: number;
   logLevel: string;
-  /** 模型 provider,如 anthropic / deepseek / openai */
+  /** provider id,通常是自建端点的 openai-compat */
   modelProvider: string;
-  /** 模型 id,如 claude-opus-4-8 / deepseek-chat */
+  /** 模型 id,如 qwen3-32b */
   model: string;
-  dbPath: string;
+  databaseUrl: string | undefined;
   shopName: string;
   adminPassword: string | undefined;
-  anthropicApiKey: string | undefined;
+  openaiCompat: OpenAiCompatProvider | undefined;
+  embedding: {
+    apiUrl: string;
+    apiKey: string | undefined;
+    model: string;
+    dimension: number;
+  } | undefined;
   whatsapp: {
     verifyToken: string;
     accessToken: string | undefined;
@@ -21,13 +51,66 @@ type Env = Record<string, string | undefined>;
 
 /**
  * MODEL 支持两种写法:
- *   "deepseek/deepseek-chat"   → provider + id
- *   "claude-opus-4-8"          → 省略 provider 时默认 anthropic
+ *   "openai-compat/qwen3-32b"  → provider + 模型 id
+ *   "qwen3-32b"                → 省略 provider 时按自建 OpenAI 兼容端点解析
+ *
+ * 没有默认模型:自建端点上的模型 id 无从猜测,所以 MODEL 是必填项。
+ * 供 scripts/ 下的调试工具复用,确保它们与服务端认同一套写法。
  */
-function parseModel(raw: string): { modelProvider: string; model: string } {
+export function parseModel(raw: string): { modelProvider: string; model: string } {
   const slash = raw.indexOf("/");
-  if (slash <= 0) return { modelProvider: "anthropic", model: raw };
+  if (slash <= 0) return { modelProvider: DEFAULT_OPENAI_COMPAT_PROVIDER_ID, model: raw };
   return { modelProvider: raw.slice(0, slash), model: raw.slice(slash + 1) };
+}
+
+export const DEFAULT_OPENAI_COMPAT_PROVIDER_ID = "openai-compat";
+
+function positiveInteger(env: Env, key: string, fallback: number): number {
+  const raw = env[key];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`${key} 必须是正整数,当前值: ${raw}`);
+  }
+  return value;
+}
+
+function nonNegativeNumber(env: Env, key: string): number {
+  const raw = env[key];
+  if (raw === undefined || raw === "") return 0;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`${key} 必须是非负数字,当前值: ${raw}`);
+  }
+  return value;
+}
+
+/**
+ * Read the optional OpenAI-compatible provider. `OPENAI_COMPAT_BASE_URL` is the
+ * switch: absent means the feature is off entirely.
+ *
+ * Exported separately from loadConfig so scripts/ can register the same
+ * provider without also demanding WhatsApp credentials they do not use.
+ */
+export function loadOpenAiCompatProvider(env: Env): OpenAiCompatProvider | undefined {
+  const baseUrl = env.OPENAI_COMPAT_BASE_URL?.trim();
+  if (!baseUrl) return undefined;
+
+  const providerId = (env.OPENAI_COMPAT_PROVIDER_ID?.trim() || DEFAULT_OPENAI_COMPAT_PROVIDER_ID);
+  // The id becomes the left half of MODEL, so a slash would make MODEL ambiguous.
+  if (providerId.includes("/")) {
+    throw new Error(`OPENAI_COMPAT_PROVIDER_ID 不能包含 "/",当前值: ${providerId}`);
+  }
+  return {
+    providerId,
+    baseUrl,
+    apiKey: env.OPENAI_COMPAT_API_KEY,
+    contextWindow: positiveInteger(env, "OPENAI_COMPAT_CONTEXT_WINDOW", 128_000),
+    maxTokens: positiveInteger(env, "OPENAI_COMPAT_MAX_TOKENS", 8_192),
+    reasoning: env.OPENAI_COMPAT_REASONING === "true",
+    costInput: nonNegativeNumber(env, "OPENAI_COMPAT_COST_INPUT"),
+    costOutput: nonNegativeNumber(env, "OPENAI_COMPAT_COST_OUTPUT"),
+  };
 }
 
 function required(env: Env, key: string): string {
@@ -45,14 +128,30 @@ export function loadConfig(env: Env): AppConfig {
     throw new Error(`PORT 必须是 1–65535 的整数,当前值: ${portRaw}`);
   }
 
+  const embeddingUrl = env.EMBEDDING_API_URL;
+  const embeddingModel = env.EMBEDDING_MODEL;
+  const embeddingDimensionRaw = env.EMBEDDING_DIMENSION;
+  let embedding: AppConfig["embedding"];
+  if (embeddingUrl || embeddingModel || embeddingDimensionRaw) {
+    if (!embeddingUrl || !embeddingModel || !embeddingDimensionRaw) {
+      throw new Error("EMBEDDING_API_URL, EMBEDDING_MODEL and EMBEDDING_DIMENSION must be configured together");
+    }
+    const dimension = Number(embeddingDimensionRaw);
+    if (!Number.isInteger(dimension) || dimension <= 0 || dimension > 8192) {
+      throw new Error("EMBEDDING_DIMENSION must be an integer between 1 and 8192");
+    }
+    embedding = { apiUrl: embeddingUrl, apiKey: env.EMBEDDING_API_KEY, model: embeddingModel, dimension };
+  }
+
   return {
     port,
     logLevel: env.LOG_LEVEL ?? "info",
-    ...parseModel(env.MODEL ?? "anthropic/claude-opus-4-8"),
-    dbPath: env.DB_PATH ?? "data/app.sqlite",
+    ...parseModel(required(env, "MODEL")),
+    databaseUrl: env.DATABASE_URL,
     shopName: env.SHOP_NAME ?? "本店",
     adminPassword: env.ADMIN_PASSWORD,
-    anthropicApiKey: env.ANTHROPIC_API_KEY,
+    openaiCompat: loadOpenAiCompatProvider(env),
+    embedding,
     whatsapp: {
       verifyToken: required(env, "WHATSAPP_VERIFY_TOKEN"),
       accessToken: env.WHATSAPP_ACCESS_TOKEN,

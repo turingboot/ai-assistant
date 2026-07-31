@@ -9,10 +9,11 @@
  *   4. 重放与重建:重投 wamid 零处理;会话逐出后从库重建历史
  */
 import { createHmac } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertProduct } from "../../src/domain/products.js";
-import { getRecentMessages } from "../../src/domain/conversations.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { getRecentMessages } from "../../src/domain/postgres/conversations.js";
 import { createRuntime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
@@ -20,10 +21,11 @@ import { createFauxBrainModel } from "../helpers/fauxModel.js";
 const SECRET = "load-secret";
 const CUSTOMER_COUNT = 20;
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
@@ -34,6 +36,7 @@ beforeEach(() => {
     ],
   });
 });
+afterEach(async () => { await dispose(); });
 
 /** 每个客户一个独有事实 + 一个独有数量,便于检出串线 */
 interface Customer {
@@ -57,7 +60,7 @@ function makeCustomers(): Customer[] {
   });
 }
 
-function harness(customers: Customer[], opts: { maxConcurrentTurns?: number } = {}) {
+async function harness(customers: Customer[], opts: { maxConcurrentTurns?: number } = {}) {
   const sent: Array<{ waId: string; text: string }> = [];
   let inFlight = 0;
   let peak = 0;
@@ -69,7 +72,7 @@ function harness(customers: Customer[], opts: { maxConcurrentTurns?: number } = 
 
   const byId = new Map(customers.map((c) => [c.waId, c]));
 
-  const runtime = createRuntime({
+  const runtime = await createRuntime({
     config,
     db,
     shopName: "压测商城",
@@ -145,7 +148,7 @@ function harness(customers: Customer[], opts: { maxConcurrentTurns?: number } = 
 describe("CP-C:20 客户并发(AC9)", () => {
   it("每人恰好收到一条回复,且不含他人暗号(零串线)", async () => {
     const customers = makeCustomers();
-    const h = harness(customers);
+    const h = await harness(customers);
 
     await Promise.all(
       customers.map((c) => h.post(c.waId, `${c.secretFact}:我要 ${c.qty} 个`, `wamid.${c.waId}`)),
@@ -171,7 +174,7 @@ describe("CP-C:20 客户并发(AC9)", () => {
 
   it("每人的报价与自己请求的数量一致(并发下档位不串)", async () => {
     const customers = makeCustomers();
-    const h = harness(customers);
+    const h = await harness(customers);
 
     await Promise.all(
       customers.map((c) => h.post(c.waId, `我要 ${c.qty} 个`, `wamid.q.${c.waId}`)),
@@ -191,7 +194,7 @@ describe("CP-C:20 客户并发(AC9)", () => {
 
   it("会话历史按客户严格分区,互不可见", async () => {
     const customers = makeCustomers().slice(0, 5);
-    const h = harness(customers);
+    const h = await harness(customers);
 
     await Promise.all(customers.map((c) => h.post(c.waId, c.secretFact, `wamid.h.${c.waId}`)));
     await h.runtime.dispatcher.drain();
@@ -209,7 +212,7 @@ describe("CP-C:20 客户并发(AC9)", () => {
 describe("CP-C:全局限流不被突破", () => {
   it("20 客户涌入、上限 4 时,同时在跑的 turn 不超过 4", async () => {
     const customers = makeCustomers();
-    const h = harness(customers, { maxConcurrentTurns: 4 });
+    const h = await harness(customers, { maxConcurrentTurns: 4 });
 
     await Promise.all(customers.map((c) => h.post(c.waId, "询价", `wamid.l.${c.waId}`)));
     await h.runtime.dispatcher.drain();
@@ -224,7 +227,7 @@ describe("CP-C:全局限流不被突破", () => {
 describe("CP-C:Meta 重投与重启重建", () => {
   it("同一批 wamid 重投两次,客户仍只收到一次回复", async () => {
     const customers = makeCustomers().slice(0, 8);
-    const h = harness(customers);
+    const h = await harness(customers);
 
     const send = () =>
       Promise.all(customers.map((c) => h.post(c.waId, "询价", `wamid.replay.${c.waId}`)));
@@ -239,12 +242,12 @@ describe("CP-C:Meta 重投与重启重建", () => {
 
   it("重启(新建 runtime,内存去重表清空)后,库里的 wamid 记录仍在", async () => {
     const customers = makeCustomers().slice(0, 3);
-    const first = harness(customers);
+    const first = await harness(customers);
     await Promise.all(customers.map((c) => first.post(c.waId, "第一轮", `wamid.r.${c.waId}`)));
     await first.runtime.dispatcher.drain();
 
     // 模拟进程重启:同一个 db,全新的 runtime(内存 LRU 归零)
-    const second = harness(customers);
+    const second = await harness(customers);
     for (const customer of customers) {
       const rows = db
         .prepare("SELECT wamid FROM messages WHERE wa_id = ? AND wamid IS NOT NULL")
@@ -260,7 +263,7 @@ describe("CP-C:Meta 重投与重启重建", () => {
 
   it("会话历史可从库重建(LRU 逐出后不丢上下文)", async () => {
     const customers = makeCustomers().slice(0, 2);
-    const h = harness(customers);
+    const h = await harness(customers);
 
     await Promise.all(customers.map((c) => h.post(c.waId, c.secretFact, `wamid.b.${c.waId}`)));
     await h.runtime.dispatcher.drain();
@@ -277,7 +280,7 @@ describe("CP-C:Meta 重投与重启重建", () => {
 describe("CP-C:性能观测", () => {
   it("20 客户端到端总耗时记录(限流 5 时应远小于串行)", async () => {
     const customers = makeCustomers();
-    const h = harness(customers, { maxConcurrentTurns: 5 });
+    const h = await harness(customers, { maxConcurrentTurns: 5 });
 
     const started = Date.now();
     await Promise.all(customers.map((c) => h.post(c.waId, "询价", `wamid.p.${c.waId}`)));

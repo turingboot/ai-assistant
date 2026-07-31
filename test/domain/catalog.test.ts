@@ -4,8 +4,9 @@
  * FR4 的「即时生效」不是靠缓存失效机制,而是结构性的:工具每次调用都查库,
  * 进程里不存在产品/价格的缓存副本。这里断言这一点。
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
 import {
   getProductByCode,
   getPriceRules,
@@ -13,12 +14,13 @@ import {
   quoteForProduct,
   searchProductsByKeyword,
   upsertProduct,
-} from "../../src/domain/products.js";
+} from "../../src/domain/postgres/products.js";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
 });
 
 const sampleProduct = {
@@ -34,7 +36,7 @@ const sampleProduct = {
 };
 
 describe("upsertProduct — 幂等写入(FR5.4)", () => {
-  it("首次写入创建产品与价格规则", () => {
+  it("首次写入创建产品与价格规则", async () => {
     const result = upsertProduct(db, sampleProduct);
     expect(result.ok).toBe(true);
 
@@ -43,7 +45,7 @@ describe("upsertProduct — 幂等写入(FR5.4)", () => {
     expect(getPriceRules(db, product!.id)).toHaveLength(2);
   });
 
-  it("同一 code 重复写入是更新而非新增(幂等)", () => {
+  it("同一 code 重复写入是更新而非新增(幂等)", async () => {
     upsertProduct(db, sampleProduct);
     upsertProduct(db, sampleProduct);
     upsertProduct(db, sampleProduct);
@@ -52,7 +54,7 @@ describe("upsertProduct — 幂等写入(FR5.4)", () => {
     expect(getPriceRules(db, getProductByCode(db, "SKU-001")!.id)).toHaveLength(2);
   });
 
-  it("重复写入时字段被更新为新值", () => {
+  it("重复写入时字段被更新为新值", async () => {
     upsertProduct(db, sampleProduct);
     upsertProduct(db, { ...sampleProduct, name: "陶瓷马克杯(改版)" });
 
@@ -60,7 +62,7 @@ describe("upsertProduct — 幂等写入(FR5.4)", () => {
     expect(listProducts(db)).toHaveLength(1);
   });
 
-  it("价格规则按产品整组替换,不残留旧档位", () => {
+  it("价格规则按产品整组替换,不残留旧档位", async () => {
     upsertProduct(db, sampleProduct);
     upsertProduct(db, {
       ...sampleProduct,
@@ -72,7 +74,7 @@ describe("upsertProduct — 幂等写入(FR5.4)", () => {
     expect(rules[0]).toMatchObject({ unitPriceMinor: 800 });
   });
 
-  it("规则非法时整条产品写入被拒绝,且不留半截数据", () => {
+  it("规则非法时整条产品写入被拒绝,且不留半截数据", async () => {
     const result = upsertProduct(db, {
       ...sampleProduct,
       priceRules: [
@@ -87,29 +89,29 @@ describe("upsertProduct — 幂等写入(FR5.4)", () => {
     expect(getProductByCode(db, "SKU-001")).toBeUndefined();
   });
 
-  it("缺少必填字段被拒绝", () => {
+  it("缺少必填字段被拒绝", async () => {
     const result = upsertProduct(db, { ...sampleProduct, code: "", name: "" });
     expect(result.ok).toBe(false);
   });
 });
 
 describe("quoteForProduct — 报价查库路径(FR1 / FR4)", () => {
-  it("按产品编码与数量给出规则内报价", () => {
+  it("按产品编码与数量给出规则内报价", async () => {
     upsertProduct(db, sampleProduct);
     const r = quoteForProduct(db, "SKU-001", 150);
     expect(r).toMatchObject({ status: "ok", unitPriceMinor: 900, totalMinor: 135000 });
   });
 
-  it("产品不存在 → product_not_found,不猜价(AC3)", () => {
+  it("产品不存在 → product_not_found,不猜价(AC3)", async () => {
     expect(quoteForProduct(db, "SKU-NOPE", 10)).toMatchObject({ status: "product_not_found" });
   });
 
-  it("产品存在但无价格规则 → no_rule", () => {
+  it("产品存在但无价格规则 → no_rule", async () => {
     upsertProduct(db, { ...sampleProduct, priceRules: [] });
     expect(quoteForProduct(db, "SKU-001", 10)).toMatchObject({ status: "no_rule" });
   });
 
-  it("后台改价后,下一次报价立刻用新价(FR4 / AC8)", () => {
+  it("后台改价后,下一次报价立刻用新价(FR4 / AC8)", async () => {
     upsertProduct(db, sampleProduct);
     expect(quoteForProduct(db, "SKU-001", 150)).toMatchObject({ unitPriceMinor: 900 });
 
@@ -127,7 +129,7 @@ describe("quoteForProduct — 报价查库路径(FR1 / FR4)", () => {
 });
 
 describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     upsertProduct(db, sampleProduct);
     upsertProduct(db, {
       code: "SKU-002",
@@ -139,24 +141,29 @@ describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
     });
   });
 
-  it("按名称关键词命中", () => {
+  it("按名称关键词命中", async () => {
     const hits = searchProductsByKeyword(db, "马克杯");
     expect(hits.map((p) => p.code)).toEqual(["SKU-001"]);
   });
 
-  it("按描述关键词命中", () => {
+  it("removes Chinese conversational suffixes and category wrappers before searching", async () => {
+    expect(searchProductsByKeyword(db, "马克杯多少钱啊").map((p) => p.code)).toEqual(["SKU-001"]);
+    expect(searchProductsByKeyword(db, "你们有杯子类商品吗").map((p) => p.code)).toContain("SKU-001");
+  });
+
+  it("按描述关键词命中", async () => {
     expect(searchProductsByKeyword(db, "保温").map((p) => p.code)).toEqual(["SKU-002"]);
   });
 
-  it("按产品编码命中", () => {
+  it("按产品编码命中", async () => {
     expect(searchProductsByKeyword(db, "SKU-002").map((p) => p.code)).toEqual(["SKU-002"]);
   });
 
-  it("无命中时返回空数组,不抛错", () => {
+  it("无命中时返回空数组,不抛错", async () => {
     expect(searchProductsByKeyword(db, "完全不相干的东西")).toEqual([]);
   });
 
-  it("检索结果条数受限,避免塞爆模型上下文", () => {
+  it("检索结果条数受限,避免塞爆模型上下文", async () => {
     for (let i = 0; i < 50; i++) {
       upsertProduct(db, {
         code: `BULK-${i}`,
@@ -169,4 +176,29 @@ describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
     }
     expect(searchProductsByKeyword(db, "杯").length).toBeLessThanOrEqual(10);
   });
+
+  it("自然语言检索会匹配排序靠后的产品", async () => {
+    for (let i = 0; i < 12; i += 1) {
+      upsertProduct(db, { code: `AAA-${i}`, name: `Other ${i}`, priceRules: [] });
+    }
+    upsertProduct(db, { code: "VIP5", name: "VIP", priceRules: [] });
+
+    expect(searchProductsByKeyword(db, "VIP这个多少钱").map((product) => product.code)).toEqual(["VIP5"]);
+  });
+
+  it("matches a full product name in an English price question", async () => {
+    upsertProduct(db, { code: "RC10", name: "Retatrutide 5mg+Cagrilintide 5mg", priceRules: [] });
+    upsertProduct(db, { code: "RT5", name: "Retatrutide", priceRules: [] });
+    upsertProduct(db, { code: "CGL5", name: "Cagrilintide", priceRules: [] });
+
+    expect(searchProductsByKeyword(db, "What is the price of Retatrutide 5mg+Cagrilintide 5mg?").map((product) => product.code))
+      .toEqual(["RC10"]);
+  });
+
+  it("matches a description embedded in a natural-language question", async () => {
+    await upsertProduct(db, { code: "AP10", name: "Adipotide", description: "healing medicine", priceRules: [] });
+    expect((await searchProductsByKeyword(db, "What about that healing medicine?")).map((p) => p.code)).toEqual(["AP10"]);
+  });
+
 });
+afterEach(async () => { await dispose(); });

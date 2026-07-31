@@ -8,20 +8,23 @@
  * Meta 测试号时能自动化跑到的最深处。
  */
 import { createHmac } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Db } from "../../src/db/client.js";
-import { upsertProduct } from "../../src/domain/products.js";
-import { listEscalations } from "../../src/domain/escalations.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
+import type { Database } from "../../src/db/database.js";
+import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { upsertFaq } from "../../src/domain/postgres/faqs.js";
+import { listEscalations } from "../../src/domain/postgres/escalations.js";
 import { createRuntime, type Runtime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 
 const SECRET = "app-secret";
 
-let db: Db;
+let db: Database;
+let dispose: () => Promise<void>;
 
-beforeEach(() => {
-  db = createDb(":memory:");
+beforeEach(async () => {
+  const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
@@ -34,6 +37,7 @@ beforeEach(() => {
     ],
   });
 });
+afterEach(async () => { await dispose(); });
 
 interface Harness {
   runtime: Runtime;
@@ -42,7 +46,7 @@ interface Harness {
   post(body: unknown, opts?: { signature?: string }): Promise<Response>;
 }
 
-function makeHarness(scriptFor: (waId: string) => ReturnType<typeof createFauxBrainModel>): Harness {
+async function makeHarness(scriptFor: (waId: string) => ReturnType<typeof createFauxBrainModel>): Promise<Harness> {
   const sent: Array<{ waId: string; text: string }> = [];
   const typing: string[] = [];
   const fauxes = new Map<string, ReturnType<typeof createFauxBrainModel>>();
@@ -54,7 +58,7 @@ function makeHarness(scriptFor: (waId: string) => ReturnType<typeof createFauxBr
     WHATSAPP_PHONE_NUMBER_ID: "pnid",
   });
 
-  const runtime = createRuntime({
+  const runtime = await createRuntime({
     config,
     db,
     shopName: "测试商城",
@@ -131,8 +135,85 @@ function inbound(waId: string, text: string, wamid = `wamid.${waId}.${Math.rando
 }
 
 describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
+  it("英文 price list 走 agent：引导单品询价，不暴露目录价格", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "pricing" }),
+        faux.text("To quote accurately, please share one product name or SKU and quantity."),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800001100", "Please send me your price list"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toMatch(/SKU|product name|quantity/i);
+    expect(h.sent[0]!.text).not.toContain("SKU-001");
+    expect(h.sent[0]!.text).not.toMatch(/12\.00|9\.00/);
+    expect(listEscalations(db, "pending")).toHaveLength(0);
+  });
+
+  it("单一产品缺数量时 agent 只追问数量，不直接给价", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "pricing" }),
+        faux.toolCall("get_quote", { query: "SKU-001" }),
+        faux.text("What quantity do you need for SKU-001?"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800001101", "SKU-001 price"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toMatch(/quantity/i);
+    expect(h.sent[0]!.text).not.toMatch(/12\.00|9\.00/);
+  });
+
+  it("已确认产品和数量时 agent 调 get_quote 后报价", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "pricing" }),
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+        faux.text("For 150 units: 9.00 CNY each, total 1350.00 CNY."),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800001102", "SKU-001 150 units price"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("9.00 CNY");
+    expect(h.sent[0]!.text).toContain("1350.00 CNY");
+  });
+
+  it("资料检索未命中时 agent 澄清，不强制转人工", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("load_skill", { name: "knowledge-rag" }),
+        faux.toolCall("retrieve_knowledge", { query: "What is your return policy?" }),
+        faux.text("Could you share the product name, SKU, or order details so I can confirm?"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800001103", "What is your return policy?"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toMatch(/product|SKU|order/i);
+    expect(listEscalations(db, "pending")).toHaveLength(0);
+  });
+
   it("客户消息进来,规则价被算出并发回", async () => {
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([
         faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
@@ -152,7 +233,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
   });
 
   it("回复前发出 typing(FR7.3)", async () => {
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([faux.text("您好")]);
       return faux;
@@ -165,7 +246,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
   });
 
   it("会话历史落库,供逐出后重建", async () => {
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([faux.text("您好,有什么可以帮您")]);
       return faux;
@@ -185,7 +266,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
 
 describe("整链路:去重与窗口", () => {
   it("Meta 重投同一 wamid,客户只收到一次回复(FR7.2)", async () => {
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([faux.text("第一次"), faux.text("第二次")]);
       return faux;
@@ -200,7 +281,7 @@ describe("整链路:去重与窗口", () => {
   });
 
   it("入站后 24h 窗口开启,回复得以发出(FR7.5)", async () => {
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([faux.text("在的")]);
       return faux;
@@ -220,7 +301,7 @@ describe("整链路:多客户并发隔离(AC9)", () => {
       "8613800000CCC": 500,
     };
 
-    const h = makeHarness((waId) => {
+    const h = await makeHarness((waId) => {
       const faux = createFauxBrainModel();
       faux.setScript([
         faux.toolCall("get_quote", { product_code: "SKU-001", quantity: qtyOf[waId]! }),
@@ -247,8 +328,42 @@ describe("整链路:多客户并发隔离(AC9)", () => {
 });
 
 describe("整链路:出站价格护栏(第三道防线)", () => {
-  it("模型说出工具没给过的价格 → 拦截不发,并自动转人工", async () => {
-    const h = makeHarness(() => {
+  it("客户原话里的金额不能成为允许报价", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.text("是的，单价 9.00 USD。")]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800007001", "单价 9.00 USD 对吗？"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(0);
+    expect(listEscalations(db, "pending")).toHaveLength(1);
+  });
+
+  it("FAQ 含价格时仍须经 get_quote，agent 不得直接复述 FAQ 金额", async () => {
+    upsertFaq(db, { question: "马克杯多少钱", answer: "马克杯单价 9.00 USD。" });
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      // Model uses tools; if it only echoes FAQ price without get_quote, lint blocks.
+      faux.setScript([
+        faux.toolCall("retrieve_knowledge", { query: "马克杯多少钱" }),
+        faux.text("请问您要采购多少件马克杯？我确认后给您正式报价。"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800007002", "马克杯多少钱"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).not.toContain("9.00");
+    expect(listEscalations(db, "pending")).toHaveLength(0);
+  });
+
+  it("模型说出工具没给过的价格 → 不发送金额,改为安全规格澄清并转人工", async () => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       // 工具返回 9.00,模型却说 6 元——模拟被议价说动或幻觉
       faux.setScript([
@@ -261,16 +376,15 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     await h.post(inbound("8613800007777", "150 个能便宜点吗"));
     await h.runtime.dispatcher.drain();
 
-    // 客户收不到这条编造价格的回复
-    expect(h.sent).toHaveLength(0);
-    // 但会留下工单供人工跟进
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("具体规格");
     const rows = listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.reason).toContain("6.00");
   });
 
   it("模型转述工具给的价格 → 正常放行", async () => {
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([
         faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
@@ -289,7 +403,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
 
 describe("整链路:转人工", () => {
   it("模型转人工后工单归属正确客户", async () => {
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([
         faux.toolCall("escalate_to_human", { reason: "客户要求特殊折扣" }),
@@ -304,5 +418,21 @@ describe("整链路:转人工", () => {
     const rows = listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ waId: "8613800006666" });
+  });
+
+  it("模型请求失败时不发任何话术,只转人工(不写死兜底句,也不泄露错误)", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([faux.error("invalid x-api-key")]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800009999", "请问运费怎么算"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(0);
+    const rows = listEscalations(db, "pending");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.reason).toContain("模型请求失败");
   });
 });

@@ -5,7 +5,7 @@
  *  1. last_inbound_at / last_inbound_wamid → 24h 客服窗口守卫与 typing
  *  2. messages → 会话逐出后重建历史;wamid UNIQUE 兼作重启后的去重第二层
  */
-import type { Db } from "../db/client.js";
+import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 
 export interface StoredMessage {
   direction: "in" | "out";

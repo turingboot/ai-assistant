@@ -52,18 +52,16 @@ export function computeQuote(rules: readonly PriceRule[], qty: number): QuoteRes
     return { status: "invalid_qty", qty };
   }
 
-  // 起订量取所有规则中的最小值:任一档位允许即可下单
-  const moqs = rules.map((r) => r.moq).filter((m): m is number => m !== null);
-  const effectiveMoq = moqs.length > 0 ? Math.min(...moqs) : null;
-  if (effectiveMoq !== null && qty < effectiveMoq) {
-    return { status: "below_moq", qty, moq: effectiveMoq };
-  }
-
   const hit = rules.find(
     (rule) => qty >= rule.minQty && (rule.maxQty === null || qty <= rule.maxQty),
   );
   if (!hit) {
     return { status: "no_rule", qty };
+  }
+  // MOQ belongs to the matched tier. A later bulk-price tier must never
+  // suppress an earlier tier that explicitly allows smaller quantities.
+  if (hit.moq !== null && qty < hit.moq) {
+    return { status: "below_moq", qty, moq: hit.moq };
   }
 
   return {

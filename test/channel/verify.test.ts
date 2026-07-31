@@ -3,7 +3,8 @@ import { createApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
 
 function makeApp() {
-  const config = loadConfig({ WHATSAPP_VERIFY_TOKEN: "correct-token" });
+  // MODEL is required by loadConfig; the webhook layer never reads it.
+  const config = loadConfig({ WHATSAPP_VERIFY_TOKEN: "correct-token", MODEL: "openai-compat/test" });
   return createApp(config);
 }
 

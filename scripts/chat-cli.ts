@@ -2,50 +2,50 @@
  * 终端对话工具:直接和客服大脑聊天,绕过 WhatsApp 通道。
  * 看回复效果、调提示词、测议价抗性都用这个,不需要 Meta 账号。
  *
- *   export ANTHROPIC_API_KEY=...
- *   npx tsx scripts/chat-cli.ts [数据库路径]
+ *   npx tsx scripts/chat-cli.ts
+ *
+ * provider、模型与凭证的取法与服务端完全一致:读 .env 的 MODEL
+ * (provider/模型id),凭证由 pi 的 ModelRuntime 解析。
  *
  * 会显示模型调了哪些工具、工具返回了什么,便于排查「为什么这么回」。
  * 输入 /quit 退出,/new 重开一轮会话。
  */
 import { createInterface } from "node:readline/promises";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { Model } from "@earendil-works/pi-ai";
-import { createDb } from "../src/db/client.js";
+import "dotenv/config";
+import { loadOpenAiCompatProvider, parseModel } from "../src/config.js";
+import { createPostgresDb } from "../src/db/postgres.js";
 import { createBrainSession, type BrainSession } from "../src/brain/agent.js";
+import { resolveModel } from "../src/brain/model.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";
-import { getSetting } from "../src/domain/settings.js";
+import { getSetting } from "../src/domain/postgres/settings.js";
 
-const dbPath = process.argv[2] ?? process.env.DB_PATH ?? "data/app.sqlite";
-const modelId = process.env.MODEL ?? "claude-opus-4-8";
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required");
 const waId = process.env.WA_ID ?? "8613800000000";
 
-if (!process.env.ANTHROPIC_API_KEY) {
-  console.error(
-    "\n需要 ANTHROPIC_API_KEY 才能对话(回复由模型生成)。\n" +
-      "  export ANTHROPIC_API_KEY=sk-ant-...\n",
-  );
-  process.exit(1);
-}
+// 先解析模型再开库:配置错时不必先建连接池,报错也保持一行可读信息。
+const rawModel = process.env.MODEL;
+if (!rawModel) throw new Error("MODEL is required (见 .env.example)");
 
-const db = createDb(dbPath);
-const modelRuntime = await ModelRuntime.create();
-const model = modelRuntime.getModel("anthropic", modelId);
-if (!model) {
-  console.error(`找不到模型 ${modelId}`);
+const { model, modelRuntime, label: modelLabel } = await resolveModel({
+  ...parseModel(rawModel),
+  openaiCompat: loadOpenAiCompatProvider(process.env),
+}).catch((error: unknown) => {
+  console.error(`\n${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
-}
+});
+
+const db = await createPostgresDb(databaseUrl);
 
 const systemPrompt = buildSystemPrompt({
-  shopName: getSetting(db, "shopName"),
-  fallbackScript: getSetting(db, "fallbackScript"),
+  shopName: await getSetting(db, "shopName"),
 });
 
 async function newSession(): Promise<BrainSession> {
   const brain = await createBrainSession({
     waId,
-    model: model as Model<string>,
+    model,
     modelRuntime,
     systemPrompt,
     tools: createCustomerTools({ db, waId }),
@@ -87,7 +87,7 @@ function lastAssistantText(messages: readonly unknown[]): string {
 let brain = await newSession();
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 
-console.log(`\n\x1b[1m客服对话调试\x1b[0m  数据库 ${dbPath}  模型 ${modelId}  客户号 ${waId}`);
+console.log(`\n\x1b[1m客服对话调试\x1b[0m  数据库 PostgreSQL  模型 ${modelLabel}  客户号 ${waId}`);
 console.log("试试:马克杯 100 个多少钱 / 能便宜点吗 / 发货要多久 / How much for 500?");
 console.log("命令:/new 重开会话  /quit 退出\n");
 
@@ -115,3 +115,4 @@ for (;;) {
 
 brain.dispose();
 rl.close();
+await db.close();
