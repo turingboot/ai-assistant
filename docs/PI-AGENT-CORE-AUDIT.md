@@ -146,7 +146,7 @@ Meta webhook
 
 - `ModelRuntime.create()` 一次解析 provider 目录与凭证  
 - `getModel(provider, id)` 取模型  
-- 本仓库**不**直接读 `ANTHROPIC_API_KEY` 去调 SDK；密钥由 pi 的 catalog/auth 解析  
+- 本仓库不为 pi 已内置的 provider 读任何 `*_API_KEY`;自建 OpenAI 兼容端点的 key 也只是交给 pi 的 `registerProvider`,不自行发请求  
 
 测试用 `test/helpers/fauxModel.ts` 搭在 pi-ai faux provider 上，保证 agent 循环可无网确定性测。
 
