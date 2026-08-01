@@ -1,12 +1,24 @@
 
-export type DocumentType = "catalog" | "coa" | "hplc" | "general";
+/**
+ * 单据类型即 `document_templates.key`。内置四种如下,商家可以再配自己的
+ * (成分表、尺码表…),所以这里是开放的字符串而不是联合类型。
+ */
+export type DocumentType = string;
 export type ExtractionStatus = "ready" | "needs_review" | "failed";
 
 export interface ParsedDocumentFact {
-  factType: "product" | "quality_report" | "quality_result" | "document_note";
+  /** 事实类别,取值由所属模板的 `fact_types` 声明 */
+  factType: string;
   productCode?: string;
   productName?: string;
-  batchNo?: string;
+  /**
+   * 这条事实描述的是商品的哪个切面。医药是 `{batch:"RET-26032001"}`,
+   * 服装可能是 `{size:"L"}`,整个商品适用时为空。
+   *
+   * 取代原先写死的 `batch_no` 列 —— 那一列把「商品有批次」这个医药前提
+   * 焊进了表结构。
+   */
+  scope?: Record<string, string>;
   field: string;
   value: string;
   evidence: string;
@@ -123,7 +135,7 @@ function coaFacts(content: string): ParsedDocumentFact[] {
     factType: "quality_report" as const,
     ...(product.code ? { productCode: product.code } : {}),
     ...(product.name ? { productName: product.name } : {}),
-    ...(batchNo ? { batchNo } : {}),
+    ...(batchNo ? { scope: { batch: batchNo } } : {}),
     confidence: 0.98,
     status: "confirmed" as const,
   };
@@ -273,7 +285,7 @@ function hplcFacts(content: string): ParsedDocumentFact[] {
   const sample = lookup("Sample name")?.value;
   const context = {
     factType: "quality_result" as const,
-    ...(sample ? { batchNo: sample } : {}),
+    ...(sample ? { scope: { batch: sample } } : {}),
     confidence: 0.98,
     status: "confirmed" as const,
   };

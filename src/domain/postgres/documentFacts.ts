@@ -7,10 +7,10 @@ export type { DocumentAnalysis, StoredDocumentAnalysis } from "../documentFacts.
 interface FactRow {
   id: string;
   document_id: string;
-  fact_type: DocumentFact["factType"];
+  fact_type: string;
   product_code: string | null;
   product_name: string | null;
-  batch_no: string | null;
+  scope: Record<string, string> | null;
   field: string;
   value: string;
   evidence: string;
@@ -21,43 +21,56 @@ interface FactRow {
   updated_at: string;
 }
 
+const FACT_COLUMNS = "id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at";
+
 function toFact(row: FactRow): DocumentFact {
+  const scope = row.scope ?? {};
   return { id: Number(row.id), documentId: Number(row.document_id), factType: row.fact_type,
     ...(row.product_code === null ? {} : { productCode: row.product_code }),
     ...(row.product_name === null ? {} : { productName: row.product_name }),
-    ...(row.batch_no === null ? {} : { batchNo: row.batch_no }), field: row.field, value: row.value, evidence: row.evidence,
+    ...(Object.keys(scope).length === 0 ? {} : { scope }), field: row.field, value: row.value, evidence: row.evidence,
     pageNumber: row.page_number, confidence: row.confidence, status: row.status, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at) };
 }
 
+/**
+ * HPLC 图谱自己不写产品身份,只写样品名(= 批号)。靠这个批号回连到已确认的
+ * COA,把身份补上,否则图谱里的数值就没有归属、也就无法被引用。
+ *
+ * 「批号」这个维度不再是列,而是 scope 里的一个键(见 007 迁移),所以这里
+ * 按 `scope @> {"batch": …}` 查。
+ */
 async function linkHplcFactsToCoa(client: SqlClient, facts: readonly ParsedDocumentFact[]): Promise<ParsedDocumentFact[]> {
-  const batchNo = facts.find((fact) => fact.field === "sample_name")?.batchNo;
+  const batchNo = facts.find((fact) => fact.field === "sample_name")?.scope?.batch;
   if (!batchNo) return [...facts];
-  const identity = (await client.query<{ product_code: string | null; product_name: string | null; batch_no: string | null }>(
-    `SELECT product_code, product_name, batch_no FROM knowledge_document_facts
-     WHERE fact_type = 'quality_report' AND status = 'confirmed' AND batch_no ILIKE $1
+  const identity = (await client.query<{ product_code: string | null; product_name: string | null; scope: Record<string, string> | null }>(
+    `SELECT product_code, product_name, scope FROM knowledge_document_facts
+     WHERE fact_type = 'quality_report' AND status = 'confirmed' AND scope->>'batch' ILIKE $1
        AND (product_code IS NOT NULL OR product_name IS NOT NULL) ORDER BY id LIMIT 1`,
     [batchNo],
   )).rows[0];
   if (!identity) return [...facts];
+  const identityBatch = identity.scope?.batch;
   return facts.map((fact) => ({
     ...fact,
     ...(identity.product_code ? { productCode: identity.product_code } : {}),
     ...(identity.product_name ? { productName: identity.product_name } : {}),
-    ...(identity.batch_no ? { batchNo: identity.batch_no } : {}),
+    ...(identityBatch ? { scope: { ...fact.scope, batch: identityBatch } } : {}),
   }));
 }
 
-export async function listDocumentFacts(db: SqlClient, input: { product?: string; batchNo?: string; factType?: DocumentFact["factType"] }): Promise<DocumentFact[]> {
+export async function listDocumentFacts(
+  db: SqlClient,
+  input: { product?: string; scope?: Record<string, string>; factType?: string },
+): Promise<DocumentFact[]> {
   const product = input.product?.trim() || null;
-  const batchNo = input.batchNo?.trim() || null;
-  const rows = (await db.query<FactRow>(`SELECT f.id, f.document_id, f.fact_type, f.product_code, f.product_name, f.batch_no,
-    f.field, f.value, f.evidence, f.page_number, f.confidence, f.status, f.created_at, f.updated_at
+  const scope = input.scope && Object.keys(input.scope).length > 0 ? JSON.stringify(input.scope) : null;
+  const rows = (await db.query<FactRow>(`SELECT ${FACT_COLUMNS.split(", ").map((c) => `f.${c}`).join(", ")}
     FROM knowledge_document_facts f JOIN knowledge_documents d ON d.id = f.document_id
     WHERE f.status = 'confirmed' AND d.status = 'active'
       AND ($1::text IS NULL OR f.product_code ILIKE $1 OR f.product_name ILIKE $1)
-      AND ($2::text IS NULL OR f.batch_no ILIKE $2)
+      AND ($2::jsonb IS NULL OR f.scope @> $2::jsonb)
       AND ($3::text IS NULL OR f.fact_type = $3)
-    ORDER BY f.confidence DESC, f.id`, [product, batchNo, input.factType ?? null])).rows;
+    ORDER BY f.confidence DESC, f.id`, [product, scope, input.factType ?? null])).rows;
   return rows.map(toFact);
 }
 
@@ -107,9 +120,9 @@ export async function saveDocumentAnalysis(
     for (const fact of facts) {
       await client.query(
         `INSERT INTO knowledge_document_facts
-         (document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at)
+         (document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [documentId, fact.factType, fact.productCode ?? null, fact.productName ?? null, fact.batchNo ?? null,
+        [documentId, fact.factType, fact.productCode ?? null, fact.productName ?? null, JSON.stringify(fact.scope ?? {}),
           fact.field, fact.value, fact.evidence, fact.pageNumber ?? null, fact.confidence, fact.status, now, now],
       );
     }
@@ -157,9 +170,7 @@ export async function confirmDocumentFacts(db: SqlClient, documentId: number): P
 
 export async function listDocumentFactsForReview(db: SqlClient, documentId: number): Promise<DocumentFact[]> {
   const rows = (await db.query<FactRow>(
-    `SELECT id, document_id, fact_type, product_code, product_name, batch_no,
-     field, value, evidence, page_number, confidence, status, created_at, updated_at
-     FROM knowledge_document_facts WHERE document_id = $1 ORDER BY id`,
+    `SELECT ${FACT_COLUMNS} FROM knowledge_document_facts WHERE document_id = $1 ORDER BY id`,
     [documentId],
   )).rows;
   return rows.map(toFact);
