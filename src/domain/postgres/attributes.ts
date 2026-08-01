@@ -2,7 +2,7 @@ import type { SqlClient } from "../../db/database.js";
 import type { AttributeDef, AttributeRole } from "../attributes.js";
 
 export type { AttributeDef, AttributeRole, AttributeToken } from "../attributes.js";
-export { attributeTokens, tokensSatisfied } from "../attributes.js";
+export { attributeTokens, productTokens, tokensSatisfied } from "../attributes.js";
 
 interface AttributeDefRow {
   key: string;

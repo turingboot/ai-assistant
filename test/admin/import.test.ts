@@ -11,6 +11,7 @@ import * as XLSX from "xlsx";
 import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
 import type { Database, SqlClient } from "../../src/db/database.js";
 import { listProducts, getPriceRules, getProductByCode } from "../../src/domain/postgres/products.js";
+import { upsertAttributeDef } from "../../src/domain/postgres/attributes.js";
 import { importProductRows, parseWorkbook } from "../../src/admin/import.js";
 
 let db: Database;
@@ -35,8 +36,8 @@ const header = [
   "起订量",
 ];
 
-function toXlsx(rows: unknown[][]): Buffer {
-  const sheet = XLSX.utils.aoa_to_sheet([header, ...rows]);
+function toXlsx(rows: unknown[][], columns: string[] = header): Buffer {
+  const sheet = XLSX.utils.aoa_to_sheet([columns, ...rows]);
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, "products");
   return XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
@@ -224,3 +225,39 @@ async function getPriceRows(db: SqlClient, productId: number) {
     unitPriceMinor: r.unitPriceMinor,
   }));
 }
+
+/**
+ * 商家在 attribute_defs 里配了维度之后,表里同名的列应当自动进 attrs ——
+ * 换品类时不需要再改一次导入代码,这是「只改配置」的一部分。
+ */
+describe("按已配置维度映射属性列", () => {
+  it("表头命中维度显示名时写入 attrs,未配置的列照旧忽略", async () => {
+    await upsertAttributeDef(db, {
+      key: "size", label: "尺码", valueKind: "enum",
+      enumValues: ["S", "M", "L"], roles: ["spec"], priority: 10,
+    });
+
+    const columns = ["产品编码", "产品名称", "尺码", "数量下限", "单价", "币种", "无关列"];
+    const rows = [
+      ["TS-L", "纯棉T恤", "L", 1, 39.0, "CNY", "随便填"],
+      ["TS-S", "纯棉T恤", "S", 1, 39.0, "CNY", "随便填"],
+    ];
+
+    const report = await importProductRows(db, parseWorkbook(toXlsx(rows, columns), "t.xlsx"), "t.xlsx");
+    expect(report.failedRows).toBe(0);
+
+    expect((await getProductByCode(db, "TS-L"))!.attrs).toEqual({ size: "L" });
+    expect((await getProductByCode(db, "TS-S"))!.attrs).toEqual({ size: "S" });
+  });
+
+  it("没有配置任何维度时 attrs 为空,不把无关列当属性收进去", async () => {
+    const columns = ["产品编码", "产品名称", "颜色", "数量下限", "单价", "币种"];
+    const report = await importProductRows(
+      db,
+      parseWorkbook(toXlsx([["C-1", "帆布包", "黑", 1, 19.0, "CNY"]], columns), "c.xlsx"),
+      "c.xlsx",
+    );
+    expect(report.failedRows).toBe(0);
+    expect((await getProductByCode(db, "C-1"))!.attrs).toEqual({});
+  });
+});

@@ -25,12 +25,15 @@ beforeEach(async () => {
 });
 afterEach(async () => { await dispose(); });
 
-async function seed(products: Array<{ code: string; name: string; spec?: string | null }>): Promise<void> {
+async function seed(
+  products: Array<{ code: string; name: string; spec?: string | null; attrs?: Record<string, string> }>,
+): Promise<void> {
   for (const product of products) {
     await upsertProduct(db, {
       code: product.code,
       name: product.name,
       spec: product.spec ?? null,
+      ...(product.attrs ? { attrs: product.attrs } : {}),
       priceRules: [],
     });
   }
@@ -156,6 +159,54 @@ describe("换品类:服装的尺码与颜色", () => {
     expect(await resolveProduct(db, "帆布包 S")).toMatchObject({
       status: "unique",
       product: { code: "BAG-S" },
+    });
+  });
+});
+
+/**
+ * `attrs` 是结构化那一份,`spec` 是展示串。存量商品只有 spec,新商品应该用 attrs,
+ * 两者必须能共存 —— 否则加这一列就等于要求全量数据迁移。
+ */
+describe("结构化 attrs 与展示串 spec 的关系", () => {
+  beforeEach(async () => {
+    await deleteAttributeDef(db, "dose");
+    await upsertAttributeDef(db, {
+      key: "size", label: "尺码", valueKind: "enum",
+      enumValues: ["S", "M", "L"], roles: ["spec"], priority: 10,
+    });
+  });
+
+  it("attrs 里的取值参与消歧,展示串可以完全不含它", async () => {
+    await seed([
+      { code: "TS-S", name: "T恤", spec: "纯棉圆领", attrs: { size: "S" } },
+      { code: "TS-L", name: "T恤", spec: "纯棉圆领", attrs: { size: "L" } },
+    ]);
+    expect(await resolveProduct(db, "T恤 L")).toMatchObject({
+      status: "unique",
+      product: { code: "TS-L" },
+    });
+  });
+
+  it("存量商品只有 spec 时照常工作(不需要数据迁移)", async () => {
+    await seed([
+      { code: "TS-S", name: "T恤", spec: "S 码" },
+      { code: "TS-L", name: "T恤", spec: "L 码" },
+    ]);
+    expect(await resolveProduct(db, "T恤 L")).toMatchObject({
+      status: "unique",
+      product: { code: "TS-L" },
+    });
+  });
+
+  it("同一维度两边都有时以 attrs 为准", async () => {
+    // 展示串没跟着改过,attrs 才是后台明确录入的那一份
+    await seed([
+      { code: "TS-A", name: "T恤", spec: "S 码(旧版描述)", attrs: { size: "L" } },
+      { code: "TS-B", name: "T恤", spec: "S 码", attrs: { size: "S" } },
+    ]);
+    expect(await resolveProduct(db, "T恤 L")).toMatchObject({
+      status: "unique",
+      product: { code: "TS-A" },
     });
   });
 });
