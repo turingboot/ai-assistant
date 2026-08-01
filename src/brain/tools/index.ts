@@ -244,11 +244,11 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       }
 
       if (params.kind === "quality_report") {
-        const scope = { product: params.product, ...(params.batch_no ? { batchNo: params.batch_no } : {}) };
+        const scope = { product: params.product, ...(params.batch_no ? { scope: { batch: params.batch_no } } : {}) };
         const reportFacts = await listDocumentFacts(db, { ...scope, factType: "quality_report" });
         const qualityResults = await listDocumentFacts(db, { ...scope, factType: "quality_result" });
         const batches = [...new Set([...reportFacts, ...qualityResults]
-          .map((fact) => fact.batchNo)
+          .map((fact) => fact.scope?.batch)
           .filter((batch): batch is string => Boolean(batch)))];
         if (!params.batch_no && batches.length > 1) {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: this product has reports for several batches. Ask the customer for the batch number; never mix data across batches.]`);
@@ -268,7 +268,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (!facts.length) {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no confirmed field found for this product/batch. Do not substitute another product’s data; confirm the product or batch with the customer, and escalate if needed.]`);
         }
-        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.batchNo ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
+        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.scope?.batch ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
       }
 
       // report_link

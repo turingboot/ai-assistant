@@ -23,7 +23,7 @@ Purity: 99.8%`;
     await saveDocumentAnalysis(db, documentId, "RET.pdf", analysis);
 
     expect(analysis).toMatchObject({ documentType: "coa", extractionStatus: "ready" });
-    expect(await listDocumentFacts(db, { product: "Retatrutide", batchNo: "RET-26032001", factType: "quality_report" }))
+    expect(await listDocumentFacts(db, { product: "Retatrutide", scope: { batch: "RET-26032001" }, factType: "quality_report" }))
       .toEqual(expect.arrayContaining([
         expect.objectContaining({ field: "cas_number", value: "2381089-83-2" }),
         expect.objectContaining({ field: "batch_number", value: "RET-26032001" }),
@@ -54,7 +54,7 @@ Mass spectrum 4731.4±1.0 4732.2`;
     const documentId = await importKnowledgeDocument(db, { scope: "product", title: "RET COA", content });
     await saveDocumentAnalysis(db, documentId, "RET.pdf", analyzeDocument("RET COA", content));
 
-    const results = await listDocumentFacts(db, { product: "Retatrutide", batchNo: "RET-26032001", factType: "quality_result" });
+    const results = await listDocumentFacts(db, { product: "Retatrutide", scope: { batch: "RET-26032001" }, factType: "quality_result" });
     expect(results).toEqual(expect.arrayContaining([
       expect.objectContaining({ field: "ph", value: expect.stringContaining("Specification: 6.5-8.5\nResult: 7.2\nConclusion: Conforms") }),
       expect.objectContaining({ field: "sodium_ion", value: expect.stringContaining("Specification: 1.0～2.0%\nResult: 1.6%\nConclusion: Conforms") }),
@@ -81,7 +81,7 @@ Conforms`;
     const documentId = await importKnowledgeDocument(db, { scope: "product", title: "RET COA", content });
     await saveDocumentAnalysis(db, documentId, "RET.pdf", analyzeDocument("RET COA", content));
 
-    const results = await listDocumentFacts(db, { product: "Retatrutide", batchNo: "RET-26032001", factType: "quality_result" });
+    const results = await listDocumentFacts(db, { product: "Retatrutide", scope: { batch: "RET-26032001" }, factType: "quality_result" });
     expect(results).toEqual(expect.arrayContaining([
       expect.objectContaining({ field: "amino_acid_content_tyr", value: expect.stringContaining("Item: Tyr\nSpecification: 2.7-3.3\nResult: 3.0") }),
       expect.objectContaining({ field: "amino_acid_content_aib", value: expect.stringContaining("Item: Aib\nSpecification: 1.8-2.2\nResult: 2.0") }),
@@ -105,7 +105,7 @@ Sum`);
   it("extracts flattened HPLC header fields", () => {
     const analysis = analyzeDocument("RET HPLC", "Single Injection Report Agilent Technologies\nSample name: RET-26032001 Operator: xumengchen Instrument: SB-066 Injection date: 2026-03-25\nInj. volume: 10.000 Location: P2-D3 Acq. method: RET-20260224.amx Processing method: *Sample.pmx\nRT [min] Name Width [min] Area Height Area%\n33.933 1.16 11562.2936 680.59 99.27\nSum");
     expect(analysis.facts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ field: "sample_name", value: "RET-26032001", batchNo: "RET-26032001" }),
+      expect.objectContaining({ field: "sample_name", value: "RET-26032001", scope: { batch: "RET-26032001" } }),
       expect.objectContaining({ field: "instrument", value: "SB-066" }),
       expect.objectContaining({ field: "acquisition_method", value: "RET-20260224.amx" }),
       expect.objectContaining({ field: "processing_method", value: "*Sample.pmx" }),
@@ -116,4 +116,59 @@ Sum`);
 afterEach(async () => {
   await dispose?.();
   dispose = undefined;
+});
+
+/**
+ * `scope` 取代了写死的 `batch_no` 列。这组用例证明它对非医药维度同样成立 ——
+ * 这是「换品类只改配置」的一部分:一份尺码表描述的是某个尺码,不是某个批次。
+ */
+describe("事实作用域不再绑定批号", () => {
+  it("按任意维度存取事实,并且不同作用域互不串", async () => {
+    const fixture = await createPostgresTestDatabase();
+    const db = fixture.db;
+    dispose = fixture.dispose;
+
+    const documentId = await importKnowledgeDocument(db, {
+      scope: "product", title: "纯棉T恤 尺码表", content: "尺码表",
+    });
+    await saveDocumentAnalysis(db, documentId, "size-chart.pdf", {
+      documentType: "size_chart",
+      extractionStatus: "ready",
+      summary: "尺码表",
+      facts: [
+        { factType: "spec_sheet", productName: "纯棉T恤", scope: { size: "L" },
+          field: "chest", value: "104cm", evidence: "L 胸围 104cm", confidence: 1, status: "confirmed" },
+        { factType: "spec_sheet", productName: "纯棉T恤", scope: { size: "M" },
+          field: "chest", value: "100cm", evidence: "M 胸围 100cm", confidence: 1, status: "confirmed" },
+      ],
+    });
+
+    const large = await listDocumentFacts(db, { product: "纯棉T恤", scope: { size: "L" } });
+    expect(large).toHaveLength(1);
+    expect(large[0]).toMatchObject({ field: "chest", value: "104cm" });
+
+    // 不带作用域时两个尺码都在,证明筛选确实是靠 scope 而不是碰巧只存了一条
+    expect(await listDocumentFacts(db, { product: "纯棉T恤" })).toHaveLength(2);
+  });
+
+  it("未经人工确认的事实不会被返回(泛化后这道闸门必须仍然成立)", async () => {
+    const fixture = await createPostgresTestDatabase();
+    const db = fixture.db;
+    dispose = fixture.dispose;
+
+    const documentId = await importKnowledgeDocument(db, {
+      scope: "product", title: "成分表", content: "成分",
+    });
+    await saveDocumentAnalysis(db, documentId, "ingredients.pdf", {
+      documentType: "ingredient",
+      extractionStatus: "needs_review",
+      summary: "成分表",
+      facts: [
+        { factType: "ingredient", productName: "洗发水", field: "surfactant",
+          value: "月桂醇聚醚硫酸酯钠", evidence: "成分:月桂醇聚醚硫酸酯钠", confidence: 0.6, status: "needs_review" },
+      ],
+    });
+
+    expect(await listDocumentFacts(db, { product: "洗发水" })).toEqual([]);
+  });
 });
