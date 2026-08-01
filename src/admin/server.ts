@@ -13,6 +13,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Database, SqlClient } from "../db/database.js";
 import { formatMinor, type PriceRule } from "../domain/quote.js";
 import { listAttributeDefs } from "../domain/postgres/attributes.js";
+import { retrievalStats } from "../domain/retrievalMetrics.js";
 import {
   countProducts,
   getPriceRules,
@@ -310,6 +311,9 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     await markEscalationHandled(db, id);
     return c.json({ id, status: "handled" });
   });
+
+  // 检索可观测性:进程内滚动窗口,重启即清零 —— 要历史请接日志
+  app.get("/admin/api/metrics/retrieval", (c) => c.json(retrievalStats()));
 
   app.get("/admin/api/settings", async (c) => c.json(await getAllSettings(db)));
   app.put("/admin/api/settings", async (c) => {
