@@ -23,7 +23,7 @@ let dispose: () => Promise<void>;
 
 beforeEach(async () => {
   const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
-  upsertProduct(db, {
+  await upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
     priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 900, currency: "CNY", moq: 1 }],
@@ -105,13 +105,13 @@ describe("调试对话页", () => {
   });
 
   it("keeps a displayed product list as quote context for Chinese and English ordinal choices", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "BTK20",
       name: "BPC 157 5mg+TB500 10mg+KPV 5mg",
       spec: "20mg*10vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 8800, currency: "USD", moq: 1 }],
     });
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "GLOW50",
       name: "BPC 157 5mg+GHK-CU 35mg+TB500 10mg",
       spec: "50mg*10vials",
@@ -139,13 +139,13 @@ describe("调试对话页", () => {
   });
 
   it("lists ambiguous price options then quotes selected SKU via get_quote", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "BPC-5",
       name: "BPC-157",
       spec: "5mg x 10 vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 5500, currency: "USD", moq: 1 }],
     });
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "BPC-10",
       name: "BPC-157",
       spec: "10mg x 10 vials",
@@ -170,7 +170,7 @@ describe("调试对话页", () => {
   });
 
   it("agent multi-turn quote follow-up uses get_quote for quantity", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "GHK-100",
       name: "GHK-CU",
       spec: "100mg x 10 vials",
@@ -194,13 +194,13 @@ describe("调试对话页", () => {
   });
 
   it("agent selects a SKU then quotes tier price for 100 units", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "RT10",
       name: "Retatrutide",
       spec: "10mg x 10 vials",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 10000, currency: "USD", moq: 1 }],
     });
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "RT20",
       name: "Retatrutide",
       spec: "20mg x 10 vials",
@@ -230,14 +230,14 @@ describe("调试对话页", () => {
   });
 
   it("检测报告链接经 lookup tool 返回，不编造检测结论", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "RET-01",
       name: "Retatrutide",
       spec: "5mg x 10 vials",
       testReportUrl: "https://example.com/ret-01-report.pdf",
       priceRules: [],
     });
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "RET-02",
       name: "Retatrutide",
       spec: "10mg x 10 vials",
@@ -271,15 +271,15 @@ Batch No.: RET-26032001
 
 ITEMS SPECIFICATIONS RESULTS
 Purity(HPLC) NLT 98.0% 99.3%`;
-    const coaId = importKnowledgeDocument(db, { scope: "general", title: "RET COA", content: coa });
-    saveDocumentAnalysis(db, coaId, "RET COA.pdf", analyzeDocument("RET COA", coa));
+    const coaId = await importKnowledgeDocument(db, { scope: "general", title: "RET COA", content: coa });
+    await saveDocumentAnalysis(db, coaId, "RET COA.pdf", analyzeDocument("RET COA", coa));
     const hplc = `Single Injection Report
 Sample name:
 RET-26032001
 Processing method:
 *Sample.pmx`;
-    const hplcId = importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
-    saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
+    const hplcId = await importKnowledgeDocument(db, { scope: "general", title: "RET HPLC", content: hplc });
+    await saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplc));
     const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "quality-coa" }),
       f.text("请提供产品名称或批号。"),
@@ -354,7 +354,7 @@ Processing method:
   });
 
   it("FAQ 经 retrieve_knowledge 后由 agent 转述", async () => {
-    upsertFaq(db, { question: "支持无理由退货吗", answer: "不支持" });
+    await upsertFaq(db, { question: "支持无理由退货吗", answer: "不支持" });
     const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "knowledge-rag" }),
       f.toolCall("retrieve_knowledge", { query: "支持无理由退货吗" }),
@@ -369,7 +369,7 @@ Processing method:
   });
 
   it("agent 通过 retrieve_knowledge 取知识库资料作答", async () => {
-    importKnowledgeDocument(db, {
+    await importKnowledgeDocument(db, {
       scope: "general",
       title: "售后包装说明",
       content: "外箱如有破损，请在签收后 24 小时内拍照并联系客服处理。",
@@ -401,7 +401,7 @@ Processing method:
   });
 
   it("报告链接 tool 不能当作纯度数值；agent 应说明仅有链接或兜底", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "RET-5",
       name: "Retatrutide",
       testReportUrl: "https://example.com/retatrutide-coa.pdf",
@@ -443,7 +443,7 @@ Processing method:
   });
 
   it("价格追问会沿用上一轮识别到的产品", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "MUG-350",
       name: "陶瓷马克杯",
       priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 1200, currency: "CNY", moq: 1 }],
@@ -475,7 +475,7 @@ Processing method:
   });
 
   it("FAQ 修改后，同一调试会话下一条消息经 retrieve_knowledge 取新答案", async () => {
-    const faqId = upsertFaq(db, { question: "支持退换货吗", answer: "支持，签收后 7 天内可申请。" });
+    const faqId = await upsertFaq(db, { question: "支持退换货吗", answer: "支持，签收后 7 天内可申请。" });
     const app = await makeApp((f) => f.setScript([
       f.text("你好，有什么可以帮您？"),
       f.toolCall("retrieve_knowledge", { query: "支持退换货吗" }),
@@ -487,7 +487,7 @@ Processing method:
     await ask(app, "你好");
     await ask(app, "支持退换货吗");
 
-    upsertFaq(db, { id: faqId, question: "支持退换货吗", answer: "暂不支持退换货。" });
+    await upsertFaq(db, { id: faqId, question: "支持退换货吗", answer: "暂不支持退换货。" });
     await ask(app, "支持退换货吗");
 
     const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();

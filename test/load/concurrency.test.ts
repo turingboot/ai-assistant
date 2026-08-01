@@ -26,7 +26,7 @@ let dispose: () => Promise<void>;
 
 beforeEach(async () => {
   const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
-  upsertProduct(db, {
+  await upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
     priceRules: [
@@ -68,6 +68,9 @@ async function harness(customers: Customer[], opts: { maxConcurrentTurns?: numbe
   const config = loadConfig({
     WHATSAPP_VERIFY_TOKEN: "vt",
     WHATSAPP_APP_SECRET: SECRET,
+    // MODEL 是必填且无默认。这里只是让 loadConfig 通过:模型由下面的 modelFor
+    // 注入 faux,永远不会去解析这个名字,更不会碰凭证。
+    MODEL: "faux/faux-model",
   });
 
   const byId = new Map(customers.map((c) => [c.waId, c]));
@@ -183,7 +186,7 @@ describe("CP-C:20 客户并发(AC9)", () => {
 
     // 工具输出进了各自的会话历史;检查落库的入站消息数量与客户一一对应
     for (const customer of customers) {
-      const history = getRecentMessages(db, customer.waId, 10);
+      const history = await getRecentMessages(db, customer.waId, 10);
       expect(history.some((m) => m.text.includes(String(customer.qty)))).toBe(true);
       for (const other of customers) {
         if (other.waId === customer.waId) continue;
@@ -200,9 +203,10 @@ describe("CP-C:20 客户并发(AC9)", () => {
     await h.runtime.dispatcher.drain();
 
     for (const customer of customers) {
-      const rows = db
-        .prepare("SELECT wa_id FROM messages WHERE wa_id = ?")
-        .all(customer.waId) as Array<{ wa_id: string }>;
+      const rows = (await db.query(
+        "SELECT wa_id FROM messages WHERE wa_id = $1",
+        [customer.waId],
+      )).rows as Array<{ wa_id: string }>;
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.every((r) => r.wa_id === customer.waId)).toBe(true);
     }
@@ -249,9 +253,10 @@ describe("CP-C:Meta 重投与重启重建", () => {
     // 模拟进程重启:同一个 db,全新的 runtime(内存 LRU 归零)
     const second = await harness(customers);
     for (const customer of customers) {
-      const rows = db
-        .prepare("SELECT wamid FROM messages WHERE wa_id = ? AND wamid IS NOT NULL")
-        .all(customer.waId) as Array<{ wamid: string }>;
+      const rows = (await db.query(
+        "SELECT wamid FROM messages WHERE wa_id = $1 AND wamid IS NOT NULL",
+        [customer.waId],
+      )).rows as Array<{ wamid: string }>;
       expect(rows.map((r) => r.wamid)).toContain(`wamid.r.${customer.waId}`);
     }
 
@@ -269,7 +274,7 @@ describe("CP-C:Meta 重投与重启重建", () => {
     await h.runtime.dispatcher.drain();
 
     for (const customer of customers) {
-      const history = getRecentMessages(db, customer.waId, 30);
+      const history = await getRecentMessages(db, customer.waId, 30);
       expect(history.length).toBeGreaterThanOrEqual(2); // 入站 + 出站
       expect(history[0]!.direction).toBe("in");
       expect(history.some((m) => m.direction === "out")).toBe(true);

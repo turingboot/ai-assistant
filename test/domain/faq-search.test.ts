@@ -44,7 +44,7 @@ const FAQ_CORPUS: Array<[string, string]> = [
 beforeEach(async () => {
   const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   for (const [question, answer] of FAQ_CORPUS) {
-    upsertFaq(db, { question, answer });
+    await upsertFaq(db, { question, answer });
   }
 });
 afterEach(async () => { await dispose(); });
@@ -106,7 +106,7 @@ describe("searchFaqsScored — 检索层裸性能(不含模型归一化)", () =>
     const misses: string[] = [];
 
     for (const [asked, expected] of colloquial) {
-      const results = searchFaqsScored(db, [asked]);
+      const results = await searchFaqsScored(db, [asked]);
       if (results[0]?.question === expected) {
         hits++;
       } else {
@@ -121,7 +121,7 @@ describe("searchFaqsScored — 检索层裸性能(不含模型归一化)", () =>
 
   it("裸检索的失败模式是纯词汇替换(字符匹配无法跨越的语义鸿沟)", async () => {
     // 「邮费」与「运费」同义但零字符重合,这类只能靠模型归一化或真向量解决
-    expect(searchFaqsScored(db, ["邮费多少"])[0]?.question).not.toBe("运费怎么算");
+    expect((await searchFaqsScored(db, ["邮费多少"]))[0]?.question).not.toBe("运费怎么算");
   });
 });
 
@@ -156,7 +156,7 @@ describe("searchFaqsScored — 生产路径:模型归一化后(AC6)", () => {
     const misses: string[] = [];
 
     for (const [asked, normalized, expected] of withNormalization) {
-      const results = searchFaqsScored(db, [asked, normalized]);
+      const results = await searchFaqsScored(db, [asked, normalized]);
       if (results[0]?.question === expected) {
         hits++;
       } else {
@@ -187,7 +187,7 @@ describe("searchFaqsScored — 跨语言(FR6.3 / AC5)", () => {
   it("模型提供中文归一化查询词时,外语问题也能命中", async () => {
     let hits = 0;
     for (const [foreign, normalized, expected] of crossLingual) {
-      const results = searchFaqsScored(db, [foreign, normalized]);
+      const results = await searchFaqsScored(db, [foreign, normalized]);
       if (results[0]?.question === expected) hits++;
     }
     expect(hits / crossLingual.length).toBeGreaterThanOrEqual(0.9);
@@ -197,7 +197,7 @@ describe("searchFaqsScored — 跨语言(FR6.3 / AC5)", () => {
     // 记录现状而非要求:说明为什么工具要求模型提供中文查询词
     let hits = 0;
     for (const [foreign, , expected] of crossLingual) {
-      if (searchFaqsScored(db, [foreign])[0]?.question === expected) hits++;
+      if ((await searchFaqsScored(db, [foreign]))[0]?.question === expected) hits++;
     }
     expect(hits).toBeLessThan(crossLingual.length);
   });
@@ -205,28 +205,28 @@ describe("searchFaqsScored — 跨语言(FR6.3 / AC5)", () => {
 
 describe("searchFaqsScored — 未命中判定(FR3.2)", () => {
   it("完全无关的问题返回空,交由兜底话术处理", async () => {
-    expect(searchFaqsScored(db, ["你们公司股价多少"])).toEqual([]);
-    expect(searchFaqsScored(db, ["今天天气怎么样"])).toEqual([]);
+    expect(await searchFaqsScored(db, ["你们公司股价多少"])).toEqual([]);
+    expect(await searchFaqsScored(db, ["今天天气怎么样"])).toEqual([]);
   });
 
   it("空查询返回空", async () => {
-    expect(searchFaqsScored(db, [])).toEqual([]);
-    expect(searchFaqsScored(db, ["", "  "])).toEqual([]);
+    expect(await searchFaqsScored(db, [])).toEqual([]);
+    expect(await searchFaqsScored(db, ["", "  "])).toEqual([]);
   });
 
   it("阈值可调:调高后弱匹配被过滤", async () => {
-    const loose = searchFaqsScored(db, ["发货"], { threshold: 0.1 });
-    const strict = searchFaqsScored(db, ["发货"], { threshold: 0.95 });
+    const loose = await searchFaqsScored(db, ["发货"], { threshold: 0.1 });
+    const strict = await searchFaqsScored(db, ["发货"], { threshold: 0.95 });
     expect(loose.length).toBeGreaterThan(0);
     expect(strict).toEqual([]);
   });
 
   it("结果条数有上限,避免塞爆模型上下文", async () => {
-    expect(searchFaqsScored(db, ["吗"], { threshold: 0 }).length).toBeLessThanOrEqual(3);
+    expect((await searchFaqsScored(db, ["吗"], { threshold: 0 })).length).toBeLessThanOrEqual(3);
   });
 
   it("结果按相似度降序", async () => {
-    const results = searchFaqsScored(db, ["发货时间"], { threshold: 0 });
+    const results = await searchFaqsScored(db, ["发货时间"], { threshold: 0 });
     for (let i = 1; i < results.length; i++) {
       expect(results[i - 1]!.score).toBeGreaterThanOrEqual(results[i]!.score);
     }
@@ -235,33 +235,35 @@ describe("searchFaqsScored — 未命中判定(FR3.2)", () => {
 
 describe("searchFaqsScored — 即时生效(FR4)", () => {
   it("新增 FAQ 后立刻可被检索到,无需重启或重建索引", async () => {
-    expect(searchFaqsScored(db, ["会员积分怎么用"])).toEqual([]);
-    upsertFaq(db, { question: "会员积分怎么用", answer: "积分可在下单时抵扣,100 积分抵 1 元。" });
-    expect(searchFaqsScored(db, ["会员积分怎么用"])[0]?.answer).toContain("100 积分");
+    expect(await searchFaqsScored(db, ["会员积分怎么用"])).toEqual([]);
+    await upsertFaq(db, { question: "会员积分怎么用", answer: "积分可在下单时抵扣,100 积分抵 1 元。" });
+    expect((await searchFaqsScored(db, ["会员积分怎么用"]))[0]?.answer).toContain("100 积分");
   });
 
   it("历史重复问题只返回最近更新的答案", async () => {
     const newest = Date.now() + 1_000;
-    db.prepare(
-      "INSERT INTO faqs (question, answer, created_at, updated_at) VALUES (?, ?, ?, ?)",
-    ).run("支持退换货吗", "旧答案", newest - 1, newest - 1);
-    db.prepare(
-      "INSERT INTO faqs (question, answer, created_at, updated_at) VALUES (?, ?, ?, ?)",
-    ).run("支持退换货吗", "最新答案", newest, newest);
+    await db.query(
+      "INSERT INTO faqs (question, answer, created_at, updated_at) VALUES ($1, $2, $3, $4)",
+      ["支持退换货吗", "旧答案", newest - 1, newest - 1],
+    );
+    await db.query(
+      "INSERT INTO faqs (question, answer, created_at, updated_at) VALUES ($1, $2, $3, $4)",
+      ["支持退换货吗", "最新答案", newest, newest],
+    );
 
-    const matches = searchFaqsScored(db, ["支持退换货吗"]);
+    const matches = await searchFaqsScored(db, ["支持退换货吗"]);
     expect(matches.filter((faq) => faq.question === "支持退换货吗")).toEqual([
       expect.objectContaining({ answer: "最新答案" }),
     ]);
   });
 
   it("新增同名 FAQ 时更新现有记录而不是制造重复项", async () => {
-    const firstId = upsertFaq(db, { question: "售后政策", answer: "旧答案" });
-    const secondId = upsertFaq(db, { question: "售 后 政 策？", answer: "新答案" });
+    const firstId = await upsertFaq(db, { question: "售后政策", answer: "旧答案" });
+    const secondId = await upsertFaq(db, { question: "售 后 政 策？", answer: "新答案" });
 
     expect(secondId).toBe(firstId);
     expect(
-      db.prepare("SELECT question, answer FROM faqs WHERE id = ?").get(firstId),
+      (await db.query("SELECT question, answer FROM faqs WHERE id = $1", [firstId])).rows[0],
     ).toEqual({ question: "售 后 政 策？", answer: "新答案" });
   });
 });

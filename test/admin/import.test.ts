@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
 import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
-import type { Database } from "../../src/db/database.js";
+import type { Database, SqlClient } from "../../src/db/database.js";
 import { listProducts, getPriceRules, getProductByCode } from "../../src/domain/postgres/products.js";
 import { importProductRows, parseWorkbook } from "../../src/admin/import.js";
 
@@ -79,10 +79,10 @@ describe("importProductRows — 正常导入", () => {
 
     expect(report.okRows).toBe(3);
     expect(report.failedRows).toBe(0);
-    expect(listProducts(db)).toHaveLength(2);
+    expect(await listProducts(db)).toHaveLength(2);
 
-    const mug = getProductByCode(db, "SKU-001")!;
-    expect(getPriceRows(db, mug.id)).toEqual([
+    const mug = (await getProductByCode(db, "SKU-001"))!;
+    expect(await getPriceRows(db, mug.id)).toEqual([
       { minQty: 1, maxQty: 99, unitPriceMinor: 1200 },
       { minQty: 100, maxQty: null, unitPriceMinor: 900 },
     ]);
@@ -95,13 +95,13 @@ describe("importProductRows — 正常导入", () => {
       "p.xlsx",
     );
     expect(report.okRows).toBe(1);
-    const rules = getPriceRules(db, getProductByCode(db, "SKU-P")!.id);
+    const rules = await getPriceRules(db, (await getProductByCode(db, "SKU-P"))!.id);
     expect(rules[0]!.unitPriceMinor).toBe(7);
   });
 
   it("数量上限留空表示不封顶", async () => {
     await importProductRows(db, parseWorkbook(toXlsx(validRows), "p.xlsx"), "p.xlsx");
-    const rules = getPriceRules(db, getProductByCode(db, "SKU-002")!.id);
+    const rules = await getPriceRules(db, (await getProductByCode(db, "SKU-002"))!.id);
     expect(rules[0]!.maxQty).toBeNull();
   });
 });
@@ -136,15 +136,15 @@ describe("importProductRows — 逐行报错(FR5.3 / AC10)", () => {
     ];
     const report = await importProductRows(db, parseWorkbook(toXlsx(rows), "p.xlsx"), "p.xlsx");
 
-    expect(getProductByCode(db, "SKU-OK")).toBeDefined();
-    expect(getProductByCode(db, "SKU-BAD")).toBeUndefined();
+    expect(await getProductByCode(db, "SKU-OK")).toBeDefined();
+    expect(await getProductByCode(db, "SKU-BAD")).toBeUndefined();
     expect(report.errors.some((e) => /重叠/.test(e.message))).toBe(true);
   });
 
   it("失败的行不写入任何数据(不留半截)", async () => {
     const rows = [["SKU-X", "", "", "", "", 1, "", 10, "CNY", ""]];
     await importProductRows(db, parseWorkbook(toXlsx(rows), "p.xlsx"), "p.xlsx");
-    expect(listProducts(db)).toEqual([]);
+    expect(await listProducts(db)).toEqual([]);
   });
 
   it("100 行导入(AC10 规模):95 成功 5 失败,行号准确", async () => {
@@ -171,7 +171,7 @@ describe("importProductRows — 逐行报错(FR5.3 / AC10)", () => {
     expect(report.failedRows).toBe(5);
     // 第 i 个数据行对应表格第 i+1 行
     expect(report.errors.map((e) => e.rowNumber)).toEqual([11, 31, 51, 71, 91]);
-    expect(listProducts(db)).toHaveLength(95);
+    expect(await listProducts(db)).toHaveLength(95);
   });
 });
 
@@ -182,8 +182,8 @@ describe("importProductRows — 幂等(FR5.4 / AC10)", () => {
     const second = await importProductRows(db, parseWorkbook(toXlsx(validRows), "p.xlsx"), "p.xlsx");
 
     expect(second.okRows).toBe(first.okRows);
-    expect(listProducts(db)).toHaveLength(2);
-    expect(getPriceRules(db, getProductByCode(db, "SKU-001")!.id)).toHaveLength(2);
+    expect(await listProducts(db)).toHaveLength(2);
+    expect(await getPriceRules(db, (await getProductByCode(db, "SKU-001"))!.id)).toHaveLength(2);
   });
 
   it("改动某格后重新导入是就地更新,不新增记录", async () => {
@@ -194,9 +194,9 @@ describe("importProductRows — 幂等(FR5.4 / AC10)", () => {
     edited[0]![7] = 11.5;
     await importProductRows(db, parseWorkbook(toXlsx(edited), "p.xlsx"), "p.xlsx");
 
-    expect(listProducts(db)).toHaveLength(2);
-    expect(getProductByCode(db, "SKU-001")!.name).toBe("陶瓷马克杯(改版)");
-    expect(getPriceRules(db, getProductByCode(db, "SKU-001")!.id)[0]!.unitPriceMinor).toBe(1150);
+    expect(await listProducts(db)).toHaveLength(2);
+    expect((await getProductByCode(db, "SKU-001"))!.name).toBe("陶瓷马克杯(改版)");
+    expect((await getPriceRules(db, (await getProductByCode(db, "SKU-001"))!.id))[0]!.unitPriceMinor).toBe(1150);
   });
 
   it("重新导入时删掉的档位不残留", async () => {
@@ -204,21 +204,21 @@ describe("importProductRows — 幂等(FR5.4 / AC10)", () => {
     const fewer = [validRows[0]!, validRows[2]!];
     await importProductRows(db, parseWorkbook(toXlsx(fewer), "p.xlsx"), "p.xlsx");
 
-    expect(getPriceRules(db, getProductByCode(db, "SKU-001")!.id)).toHaveLength(1);
+    expect(await getPriceRules(db, (await getProductByCode(db, "SKU-001"))!.id)).toHaveLength(1);
   });
 });
 
 describe("importProductRows — 报告落库", () => {
   it("每次导入写一条 import_logs 记录", async () => {
     await importProductRows(db, parseWorkbook(toXlsx(validRows), "p.xlsx"), "p.xlsx");
-    const logs = db.prepare("SELECT filename, total_rows, ok_rows, failed_rows FROM import_logs").all();
+    const logs = (await db.query("SELECT filename, total_rows, ok_rows, failed_rows FROM import_logs")).rows;
     expect(logs).toHaveLength(1);
     expect(logs[0]).toMatchObject({ filename: "p.xlsx", total_rows: 3, ok_rows: 3, failed_rows: 0 });
   });
 });
 
-function getPriceRows(db: Db, productId: number) {
-  return getPriceRules(db, productId).map((r) => ({
+async function getPriceRows(db: SqlClient, productId: number) {
+  return (await getPriceRules(db, productId)).map((r) => ({
     minQty: r.minQty,
     maxQty: r.maxQty,
     unitPriceMinor: r.unitPriceMinor,

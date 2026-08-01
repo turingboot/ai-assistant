@@ -7,7 +7,6 @@ import { upsertProduct } from "../../src/domain/postgres/products.js";
 let db: Database;
 let dispose: () => Promise<void>;
 let appDb: Database;
-let dispose: () => Promise<void>;
 
 beforeEach(async () => {
   const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
@@ -24,8 +23,8 @@ async function reportLookup(product: string): Promise<string> {
 
 describe("quality report link coverage", () => {
   it("lists matching product codes when no confirmed report is associated", async () => {
-    upsertProduct(db, { code: "AOD-10", name: "AOD9604", spec: "10mg", priceRules: [] });
-    upsertProduct(db, { code: "AOD-5", name: "AOD9604", spec: "5mg", priceRules: [] });
+    await upsertProduct(db, { code: "AOD-10", name: "AOD9604", spec: "10mg", priceRules: [] });
+    await upsertProduct(db, { code: "AOD-5", name: "AOD9604", spec: "5mg", priceRules: [] });
 
     const output = await reportLookup("AOD9604");
 
@@ -35,20 +34,21 @@ describe("quality report link coverage", () => {
   });
 
   it("finds a confirmed report linked to a sibling product code", async () => {
-    upsertProduct(db, { code: "AOD-10", name: "AOD9604", spec: "10mg", priceRules: [] });
+    await upsertProduct(db, { code: "AOD-10", name: "AOD9604", spec: "10mg", priceRules: [] });
     const now = Date.now();
-    const documentId = Number(db.prepare(`INSERT INTO knowledge_documents
+    // better-sqlite3 的 lastInsertRowid 在 PG 上没有对应物,改用 RETURNING
+    const documentId = Number((await db.query(`INSERT INTO knowledge_documents
       (scope, title, content, status, created_at, updated_at)
-      VALUES ('product', 'AOD-10 report', 'report', 'active', ?, ?)`).run(now, now).lastInsertRowid);
-    db.prepare(`INSERT INTO knowledge_document_links
+      VALUES ('product', 'AOD-10 report', 'report', 'active', $1, $2) RETURNING id`, [now, now])).rows[0]!.id);
+    await db.query(`INSERT INTO knowledge_document_links
       (document_id, page_number, label, url, product_code, product_name, specification, status, created_at, updated_at)
-      VALUES (?, 1, 'COA', 'https://example.com/aod-10.pdf', 'AOD-10', 'AOD9604', '10mg', 'confirmed', ?, ?)`).run(documentId, now, now);
+      VALUES ($1, 1, 'COA', 'https://example.com/aod-10.pdf', 'AOD-10', 'AOD9604', '10mg', 'confirmed', $2, $3)`, [documentId, now, now]);
 
     expect(await reportLookup("AOD9604")).toContain("https://example.com/aod-10.pdf");
   });
 
   it("uses the published product report link when no document-link record exists", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "AOD-10",
       name: "AOD9604",
       spec: "10mg",
