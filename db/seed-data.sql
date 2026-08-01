@@ -26053,57 +26053,57 @@ INSERT INTO public.knowledge_document_analysis (document_id, document_type, extr
 -- Data for Name: knowledge_document_facts; Type: TABLE DATA; Schema: public; Owner: ai_assistant
 --
 
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17227, 5, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'product_name', 'Tirzepatide', 'Product Tirzepatide', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17228, 5, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'cas_number', '2023788-19-2', 'CAS No.： 2023788-19-2', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17229, 5, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'batch_number', 'TRD-26040101', 'Batch No. TRD-26040101', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17230, 5, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'manufacturing_date', 'Apr.01th, 2026', 'Mfg. Date Apr.01th, 2026', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17231, 5, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'retest_date', 'Mar.31th, 2028', 'Retest Date Mar.31th, 2028', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17232, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'appearance', 'Specification: White or almost white loose powder White loose
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17227, 5, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'product_name', 'Tirzepatide', 'Product Tirzepatide', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17228, 5, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'cas_number', '2023788-19-2', 'CAS No.： 2023788-19-2', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17229, 5, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'batch_number', 'TRD-26040101', 'Batch No. TRD-26040101', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17230, 5, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'manufacturing_date', 'Apr.01th, 2026', 'Mfg. Date Apr.01th, 2026', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17231, 5, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'retest_date', 'Mar.31th, 2028', 'Retest Date Mar.31th, 2028', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17232, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'appearance', 'Specification: White or almost white loose powder White loose
 Result: powder
 Conclusion: Conforms', 'Appearance White or almost white loose powder White loose powder', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17233, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'solubility', 'Specification: Freely soluble in water
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17233, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'solubility', 'Specification: Freely soluble in water
 Result: Conforms
 Conclusion: Conforms', 'Solubility Freely soluble in water Conforms', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17234, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'solution_clarity_and_color', 'Specification: Clear and colorless
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17234, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'solution_clarity_and_color', 'Specification: Clear and colorless
 Result: Conforms
 Conclusion: Conforms', 'Solution clarity and color Clear and colorless Conforms', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17235, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'identification', 'Specification: by
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17235, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'identification', 'Specification: by
 Result: HPLC
 Conclusion: Conforms', 'Identification by HPLC', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17236, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'mass_spectrum', 'Specification: 4813.5±1.0
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17236, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'mass_spectrum', 'Specification: 4813.5±1.0
 Result: 4813.9
 Conclusion: Conforms', 'Mass spectrum 4813.5±1.0 4813.9', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17237, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'ph', 'Specification: 6.5-8.5
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17237, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'ph', 'Specification: 6.5-8.5
 Result: 6.6
 Conclusion: Conforms', 'pH 6.5-8.5 6.6', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17238, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'water_content_kf', 'Specification: NMT 8.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17238, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'water_content_kf', 'Specification: NMT 8.0%
 Result: 3.3%
 Conclusion: Conforms', 'Water content(KF) NMT 8.0% 3.3%', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17239, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'acid_group_ions', 'Specification: Trifluoroacetate ion NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17239, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'acid_group_ions', 'Specification: Trifluoroacetate ion NMT
 Result: 0.5%
 Conclusion: Conforms', 'Acid group ions Trifluoroacetate ion NMT 0.5%', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17240, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'acetate_ion', 'Specification: NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17240, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'acetate_ion', 'Specification: NMT
 Result: 0.5%
 Conclusion: Conforms', 'Acetate ion NMT 0.5%', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17241, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'related_substances_hplc', 'Specification: Any individual impurity: NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17241, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'related_substances_hplc', 'Specification: Any individual impurity: NMT
 Result: 0.5%
 Conclusion: Conforms', 'Related substances(HPLC) Any individual impurity: NMT 0.5%', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17242, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'purity_hplc', 'Specification: NLT 98.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17242, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'purity_hplc', 'Specification: NLT 98.0%
 Result: 99.4%
 Conclusion: Conforms', 'Purity(HPLC) NLT 98.0% 99.4%', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17243, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'sodium_ion', 'Specification: 1.0～2.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17243, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'sodium_ion', 'Specification: 1.0～2.0%
 Result: 1.2%
 Conclusion: Conforms', 'Sodium ion 1.0～2.0% 1.2%', NULL, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17244, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'peptide_content', 'Specification: NLT 90.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17244, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'peptide_content', 'Specification: NLT 90.0%
 Result: 95.1%
 Conclusion: Conforms', 'Peptide content NLT 90.0% 95.1%', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17245, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'bacterial_endotoxins', 'Specification: NMT 10EU/mg
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17245, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'bacterial_endotoxins', 'Specification: NMT 10EU/mg
 Result: ＜3EU/mg
 Conclusion: Conforms', 'Bacterial endotoxins NMT 10EU/mg ＜3EU/mg', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17246, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'storage', 'Specification: Keep in tight container, protect from light, store at a temperature of
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17246, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'storage', 'Specification: Keep in tight container, protect from light, store at a temperature of
 Result: -20±5°C.
 Conclusion: Conforms', 'Storage Keep in tight container, protect from light, store at a temperature of -20±5°C.', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17247, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_tyr', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17247, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_tyr', 'Section: Amino acid content
 Item: Tyr
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26138,7 +26138,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17248, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_glu', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17248, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_glu', 'Section: Amino acid content
 Item: Glu
 Specification: 3.6〜4.4
 Result: 4.0
@@ -26173,7 +26173,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17249, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_gly', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17249, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_gly', 'Section: Amino acid content
 Item: Gly
 Specification: 3.6〜4.4
 Result: 4.1
@@ -26208,7 +26208,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17250, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_thr', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17250, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_thr', 'Section: Amino acid content
 Item: Thr
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26243,7 +26243,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17251, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_phe', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17251, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_phe', 'Section: Amino acid content
 Item: Phe
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26278,7 +26278,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17252, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_ser', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17252, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_ser', 'Section: Amino acid content
 Item: Ser
 Specification: 4.5~5.5
 Result: 4.9
@@ -26313,7 +26313,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17253, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_asp', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17253, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_asp', 'Section: Amino acid content
 Item: Asp
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26348,7 +26348,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17254, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_ile', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17254, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_ile', 'Section: Amino acid content
 Item: Ile
 Specification: 2.7〜3.3
 Result: 3.0
@@ -26383,7 +26383,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17255, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_leu', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17255, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_leu', 'Section: Amino acid content
 Item: Leu
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26418,7 +26418,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17256, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_lys', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17256, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_lys', 'Section: Amino acid content
 Item: Lys
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26453,7 +26453,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17257, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_ala', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17257, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_ala', 'Section: Amino acid content
 Item: Ala
 Specification: 3.6〜4.4
 Result: 4.0
@@ -26488,7 +26488,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17258, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_val', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17258, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_val', 'Section: Amino acid content
 Item: Val
 Specification: 0.9〜1.1
 Result: 1.0
@@ -26523,7 +26523,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17259, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_pro', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17259, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_pro', 'Section: Amino acid content
 Item: Pro
 Specification: 3.6〜4.4
 Result: 4.0
@@ -26558,7 +26558,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17260, 5, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_aib', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17260, 5, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_aib', 'Section: Amino acid content
 Item: Aib
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26593,58 +26593,58 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432522, 1785378432522) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17261, 20, 'quality_report', 'RET', 'Retatrutide', 'RET-26032001', 'product_name', 'Retatrutide', 'Product Retatrutide', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17262, 20, 'quality_report', 'RET', 'Retatrutide', 'RET-26032001', 'cas_number', '2381089-83-2', 'CAS No.： 2381089-83-2', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17263, 20, 'quality_report', 'RET', 'Retatrutide', 'RET-26032001', 'product_code', 'RET', 'Product No.： RET', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17264, 20, 'quality_report', 'RET', 'Retatrutide', 'RET-26032001', 'batch_number', 'RET-26032001', 'Batch No. RET-26032001', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17265, 20, 'quality_report', 'RET', 'Retatrutide', 'RET-26032001', 'manufacturing_date', 'Mar.20th, 2026', 'Mfg. Date Mar.20th, 2026', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17266, 20, 'quality_report', 'RET', 'Retatrutide', 'RET-26032001', 'retest_date', 'Mar.19th, 2028', 'Retest Date Mar.19th, 2028', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17267, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'appearance', 'Specification: White or almost white loose powder White loose
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17261, 20, 'quality_report', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'product_name', 'Retatrutide', 'Product Retatrutide', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17262, 20, 'quality_report', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'cas_number', '2381089-83-2', 'CAS No.： 2381089-83-2', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17263, 20, 'quality_report', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'product_code', 'RET', 'Product No.： RET', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17264, 20, 'quality_report', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'batch_number', 'RET-26032001', 'Batch No. RET-26032001', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17265, 20, 'quality_report', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'manufacturing_date', 'Mar.20th, 2026', 'Mfg. Date Mar.20th, 2026', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17266, 20, 'quality_report', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'retest_date', 'Mar.19th, 2028', 'Retest Date Mar.19th, 2028', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17267, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'appearance', 'Specification: White or almost white loose powder White loose
 Result: powder
 Conclusion: Conforms', 'Appearance White or almost white loose powder White loose powder', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17268, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'solubility', 'Specification: Soluble in water
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17268, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'solubility', 'Specification: Soluble in water
 Result: Conforms
 Conclusion: Conforms', 'Solubility Soluble in water Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17269, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'solution_clarity_and_color', 'Specification: Clear and colorless liquid(C=30mg/ml)
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17269, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'solution_clarity_and_color', 'Specification: Clear and colorless liquid(C=30mg/ml)
 Result: Conforms
 Conclusion: Conforms', 'Solution clarity and color Clear and colorless liquid(C=30mg/ml) Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17270, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'purity_hplc', 'Specification: NLT 98.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17270, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'purity_hplc', 'Specification: NLT 98.0%
 Result: 99.3%
 Conclusion: Conforms', 'Purity(HPLC) NLT 98.0% 99.3%', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17271, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'ph', 'Specification: 6.5～8.5
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17271, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'ph', 'Specification: 6.5～8.5
 Result: 7.2
 Conclusion: Conforms', 'pH 6.5～8.5 7.2', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17272, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'acid_group_ions', 'Specification: Trifluoroacetate ion NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17272, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'acid_group_ions', 'Specification: Trifluoroacetate ion NMT
 Result: 0.5%
 Conclusion: Conforms', 'Acid group ions Trifluoroacetate ion NMT 0.5%', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17273, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'acetate_ion', 'Specification: NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17273, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'acetate_ion', 'Specification: NMT
 Result: 0.5%
 Conclusion: Conforms', 'Acetate ion NMT 0.5%', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17274, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'water_content_kf', 'Specification: NMT 8.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17274, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'water_content_kf', 'Specification: NMT 8.0%
 Result: 3.2%
 Conclusion: Conforms', 'Water content(KF) NMT 8.0% 3.2%', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17275, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'sodium_ion', 'Specification: 1.0～2.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17275, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'sodium_ion', 'Specification: 1.0～2.0%
 Result: 1.5%
 Conclusion: Conforms', 'Sodium ion 1.0～2.0% 1.5%', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17276, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'peptide_content', 'Specification: NLT 90.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17276, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'peptide_content', 'Specification: NLT 90.0%
 Result: 94.6%
 Conclusion: Conforms', 'Peptide content NLT 90.0% 94.6%', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17277, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'oligomer', 'Specification: NMT 0.5%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17277, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'oligomer', 'Specification: NMT 0.5%
 Result: N.D
 Conclusion: Conforms', 'Oligomer NMT 0.5% N.D', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17278, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'bacterial_endotoxins', 'Specification: NMT 5EU/mg
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17278, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'bacterial_endotoxins', 'Specification: NMT 5EU/mg
 Result: <3EU/mg
 Conclusion: Conforms', 'Bacterial endotoxins NMT 5EU/mg <3EU/mg', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17279, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'total_aerobic_bacteria', 'Specification: ≤100cfu/g
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17279, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'total_aerobic_bacteria', 'Specification: ≤100cfu/g
 Result: Conforms
 Conclusion: Conforms', 'Total aerobic bacteria ≤100cfu/g Conforms', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17280, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'mould_yeast', 'Specification: ≤10cfu/g
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17280, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'mould_yeast', 'Specification: ≤10cfu/g
 Result: Conforms
 Conclusion: Conforms', 'Mould & Yeast ≤10cfu/g Conforms', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17281, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'storage', 'Specification: Keep in tight container, protect from light, store at a temperature of
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17281, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'storage', 'Specification: Keep in tight container, protect from light, store at a temperature of
 Result: -20±5°C.
 Conclusion: Conforms', 'Storage Keep in tight container, protect from light, store at a temperature of -20±5°C.', 1, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17282, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_tyr', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17282, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_tyr', 'Section: Amino acid content
 Item: Tyr
 Specification: 2.7〜3.3
 Result: 3.0
@@ -26679,7 +26679,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17283, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_aib', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17283, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_aib', 'Section: Amino acid content
 Item: Aib
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26714,7 +26714,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17284, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_glu', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17284, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_glu', 'Section: Amino acid content
 Item: Glu
 Specification: 4.5~5.5
 Result: 5.0
@@ -26749,7 +26749,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17285, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_gly', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17285, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_gly', 'Section: Amino acid content
 Item: Gly
 Specification: 3.6〜4.4
 Result: 4.1
@@ -26784,7 +26784,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17286, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_thr', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17286, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_thr', 'Section: Amino acid content
 Item: Thr
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26819,7 +26819,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17287, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_phe', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17287, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_phe', 'Section: Amino acid content
 Item: Phe
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26854,7 +26854,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17288, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_ser', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17288, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_ser', 'Section: Amino acid content
 Item: Ser
 Specification: 4.5~5.5
 Result: 4.9
@@ -26889,7 +26889,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17289, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_asp', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17289, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_asp', 'Section: Amino acid content
 Item: Asp
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26924,7 +26924,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17290, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_ile', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17290, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_ile', 'Section: Amino acid content
 Item: Ile
 Specification: 1.8〜2.2
 Result: 2.0
@@ -26959,7 +26959,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17291, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_meleu', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17291, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_meleu', 'Section: Amino acid content
 Item: αMeLeu
 Specification: 0.9〜1.1
 Result: 1.0
@@ -26994,7 +26994,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17292, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_leu', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17292, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_leu', 'Section: Amino acid content
 Item: Leu
 Specification: 2.7〜3.3
 Result: 3.0
@@ -27029,7 +27029,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17293, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_lys', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17293, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_lys', 'Section: Amino acid content
 Item: Lys
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27064,7 +27064,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17294, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_ala', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17294, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_ala', 'Section: Amino acid content
 Item: Ala
 Specification: 2.7〜3.3
 Result: 3.0
@@ -27099,7 +27099,7 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17295, 20, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'amino_acid_content_pro', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17295, 20, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'amino_acid_content_pro', 'Section: Amino acid content
 Item: Pro
 Specification: 3.6〜4.4
 Result: 4.0
@@ -27134,57 +27134,57 @@ AEEA: Should be detected
 3.0
 4.0
 Conforms', NULL, 0.98, 'confirmed', 1785378432570, 1785378432570) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17296, 21, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'product_name', 'Tirzepatide', 'Product Tirzepatide', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17297, 21, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'cas_number', '2023788-19-2', 'CAS No.： 2023788-19-2', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17298, 21, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'batch_number', 'TRD-26040101', 'Batch No. TRD-26040101', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17299, 21, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'manufacturing_date', 'Apr.01th, 2026', 'Mfg. Date Apr.01th, 2026', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17300, 21, 'quality_report', NULL, 'Tirzepatide', 'TRD-26040101', 'retest_date', 'Mar.31th, 2028', 'Retest Date Mar.31th, 2028', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17301, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'appearance', 'Specification: White or almost white loose powder White loose
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17296, 21, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'product_name', 'Tirzepatide', 'Product Tirzepatide', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17297, 21, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'cas_number', '2023788-19-2', 'CAS No.： 2023788-19-2', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17298, 21, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'batch_number', 'TRD-26040101', 'Batch No. TRD-26040101', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17299, 21, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'manufacturing_date', 'Apr.01th, 2026', 'Mfg. Date Apr.01th, 2026', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17300, 21, 'quality_report', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'retest_date', 'Mar.31th, 2028', 'Retest Date Mar.31th, 2028', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17301, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'appearance', 'Specification: White or almost white loose powder White loose
 Result: powder
 Conclusion: Conforms', 'Appearance White or almost white loose powder White loose powder', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17302, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'solubility', 'Specification: Freely soluble in water
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17302, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'solubility', 'Specification: Freely soluble in water
 Result: Conforms
 Conclusion: Conforms', 'Solubility Freely soluble in water Conforms', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17303, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'solution_clarity_and_color', 'Specification: Clear and colorless
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17303, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'solution_clarity_and_color', 'Specification: Clear and colorless
 Result: Conforms
 Conclusion: Conforms', 'Solution clarity and color Clear and colorless Conforms', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17304, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'identification', 'Specification: by
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17304, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'identification', 'Specification: by
 Result: HPLC
 Conclusion: Conforms', 'Identification by HPLC', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17305, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'mass_spectrum', 'Specification: 4813.5±1.0
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17305, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'mass_spectrum', 'Specification: 4813.5±1.0
 Result: 4813.9
 Conclusion: Conforms', 'Mass spectrum 4813.5±1.0 4813.9', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17306, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'ph', 'Specification: 6.5-8.5
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17306, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'ph', 'Specification: 6.5-8.5
 Result: 6.6
 Conclusion: Conforms', 'pH 6.5-8.5 6.6', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17307, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'water_content_kf', 'Specification: NMT 8.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17307, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'water_content_kf', 'Specification: NMT 8.0%
 Result: 3.3%
 Conclusion: Conforms', 'Water content(KF) NMT 8.0% 3.3%', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17308, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'acid_group_ions', 'Specification: Trifluoroacetate ion NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17308, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'acid_group_ions', 'Specification: Trifluoroacetate ion NMT
 Result: 0.5%
 Conclusion: Conforms', 'Acid group ions Trifluoroacetate ion NMT 0.5%', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17309, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'acetate_ion', 'Specification: NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17309, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'acetate_ion', 'Specification: NMT
 Result: 0.5%
 Conclusion: Conforms', 'Acetate ion NMT 0.5%', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17310, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'related_substances_hplc', 'Specification: Any individual impurity: NMT
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17310, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'related_substances_hplc', 'Specification: Any individual impurity: NMT
 Result: 0.5%
 Conclusion: Conforms', 'Related substances(HPLC) Any individual impurity: NMT 0.5%', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17311, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'purity_hplc', 'Specification: NLT 98.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17311, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'purity_hplc', 'Specification: NLT 98.0%
 Result: 99.4%
 Conclusion: Conforms', 'Purity(HPLC) NLT 98.0% 99.4%', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17312, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'sodium_ion', 'Specification: 1.0～2.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17312, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'sodium_ion', 'Specification: 1.0～2.0%
 Result: 1.2%
 Conclusion: Conforms', 'Sodium ion 1.0～2.0% 1.2%', NULL, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17313, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'peptide_content', 'Specification: NLT 90.0%
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17313, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'peptide_content', 'Specification: NLT 90.0%
 Result: 95.1%
 Conclusion: Conforms', 'Peptide content NLT 90.0% 95.1%', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17314, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'bacterial_endotoxins', 'Specification: NMT 10EU/mg
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17314, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'bacterial_endotoxins', 'Specification: NMT 10EU/mg
 Result: ＜3EU/mg
 Conclusion: Conforms', 'Bacterial endotoxins NMT 10EU/mg ＜3EU/mg', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17315, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'storage', 'Specification: Keep in tight container, protect from light, store at a temperature of
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17315, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'storage', 'Specification: Keep in tight container, protect from light, store at a temperature of
 Result: -20±5°C.
 Conclusion: Conforms', 'Storage Keep in tight container, protect from light, store at a temperature of -20±5°C.', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17316, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_tyr', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17316, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_tyr', 'Section: Amino acid content
 Item: Tyr
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27219,7 +27219,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17317, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_glu', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17317, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_glu', 'Section: Amino acid content
 Item: Glu
 Specification: 3.6〜4.4
 Result: 4.0
@@ -27254,7 +27254,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17318, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_gly', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17318, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_gly', 'Section: Amino acid content
 Item: Gly
 Specification: 3.6〜4.4
 Result: 4.1
@@ -27289,7 +27289,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17319, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_thr', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17319, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_thr', 'Section: Amino acid content
 Item: Thr
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27324,7 +27324,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17320, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_phe', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17320, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_phe', 'Section: Amino acid content
 Item: Phe
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27359,7 +27359,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17321, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_ser', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17321, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_ser', 'Section: Amino acid content
 Item: Ser
 Specification: 4.5~5.5
 Result: 4.9
@@ -27394,7 +27394,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17322, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_asp', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17322, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_asp', 'Section: Amino acid content
 Item: Asp
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27429,7 +27429,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17323, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_ile', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17323, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_ile', 'Section: Amino acid content
 Item: Ile
 Specification: 2.7〜3.3
 Result: 3.0
@@ -27464,7 +27464,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17324, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_leu', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17324, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_leu', 'Section: Amino acid content
 Item: Leu
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27499,7 +27499,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17325, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_lys', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17325, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_lys', 'Section: Amino acid content
 Item: Lys
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27534,7 +27534,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17326, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_ala', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17326, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_ala', 'Section: Amino acid content
 Item: Ala
 Specification: 3.6〜4.4
 Result: 4.0
@@ -27569,7 +27569,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17327, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_val', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17327, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_val', 'Section: Amino acid content
 Item: Val
 Specification: 0.9〜1.1
 Result: 1.0
@@ -27604,7 +27604,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17328, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_pro', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17328, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_pro', 'Section: Amino acid content
 Item: Pro
 Specification: 3.6〜4.4
 Result: 4.0
@@ -27639,7 +27639,7 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17329, 21, 'quality_result', NULL, 'Tirzepatide', 'TRD-26040101', 'amino_acid_content_aib', 'Section: Amino acid content
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17329, 21, 'quality_result', NULL, 'Tirzepatide', '{"batch":"TRD-26040101"}'::jsonb, 'amino_acid_content_aib', 'Section: Amino acid content
 Item: Aib
 Specification: 1.8〜2.2
 Result: 2.0
@@ -27674,94 +27674,94 @@ AEEA: Should be detected
 4.0
 2.0
 Conforms', 1, 0.98, 'confirmed', 1785378432618, 1785378432618) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17330, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'sample_name', 'RET-26032001', 'Sample name: RET-26032001', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17331, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'data_file', '03 RET-26032001.dx', 'Data file: 03 RET-26032001.dx', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17332, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'sequence_name', '20260325', 'Sequence Name: 20260325', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17333, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'instrument', 'SB-066', 'Instrument: SB-066', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17334, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'injection_volume', '10.000', 'Inj. volume: 10.000', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17335, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'acquisition_method', 'RET-20260224.amx', 'Acq. method: RET-20260224.amx', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17336, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'processing_method', '*Sample.pmx', 'Processing method: *Sample.pmx', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17337, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'injection_date', '2026-03-2511:58:09+08:00', 'Injection date: 2026-03-2511:58:09+08:00', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17338, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'location', 'P2-D3', 'Location: P2-D3', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17339, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'signal', 'VWD1A,Wavelength=214nm', 'Signal: VWD1A,Wavelength=214nm', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17340, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_1', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17330, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'sample_name', 'RET-26032001', 'Sample name: RET-26032001', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17331, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'data_file', '03 RET-26032001.dx', 'Data file: 03 RET-26032001.dx', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17332, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'sequence_name', '20260325', 'Sequence Name: 20260325', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17333, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'instrument', 'SB-066', 'Instrument: SB-066', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17334, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'injection_volume', '10.000', 'Inj. volume: 10.000', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17335, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'acquisition_method', 'RET-20260224.amx', 'Acq. method: RET-20260224.amx', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17336, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'processing_method', '*Sample.pmx', 'Processing method: *Sample.pmx', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17337, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'injection_date', '2026-03-2511:58:09+08:00', 'Injection date: 2026-03-2511:58:09+08:00', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17338, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'location', 'P2-D3', 'Location: P2-D3', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17339, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'signal', 'VWD1A,Wavelength=214nm', 'Signal: VWD1A,Wavelength=214nm', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17340, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_1', 'Section: HPLC peak table
 Item: Peak 1
 Retention time: 13.508 min
 Width: 0.08 min
 Area: 3.1137
 Height: 0.58
 Area percent: 0.03%', '13.508 0.08 3.1137 0.58 0.03', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17341, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_2', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17341, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_2', 'Section: HPLC peak table
 Item: Peak 2
 Retention time: 13.749 min
 Width: 0.07 min
 Area: 3.2286
 Height: 0.67
 Area percent: 0.03%', '13.749 0.07 3.2286 0.67 0.03', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17342, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_3', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17342, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_3', 'Section: HPLC peak table
 Item: Peak 3
 Retention time: 13.833 min
 Width: 0.07 min
 Area: 3.1683
 Height: 0.66
 Area percent: 0.03%', '13.833 0.07 3.1683 0.66 0.03', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17343, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_4', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17343, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_4', 'Section: HPLC peak table
 Item: Peak 4
 Retention time: 32.492 min
 Width: 0.74 min
 Area: 7.8613
 Height: 0.47
 Area percent: 0.07%', '32.492 0.74 7.8613 0.47 0.07', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17344, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_5', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17344, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_5', 'Section: HPLC peak table
 Item: Peak 5
 Retention time: 32.926 min
 Width: 0.42 min
 Area: 10.1727
 Height: 0.53
 Area percent: 0.09%', '32.926 0.42 10.1727 0.53 0.09', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17345, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_6', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17345, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_6', 'Section: HPLC peak table
 Item: Peak 6
 Retention time: 33.412 min
 Width: 0.47 min
 Area: 14.1031
 Height: 0.62
 Area percent: 0.12%', '33.412 0.47 14.1031 0.62 0.12', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17346, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_7', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17346, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_7', 'Section: HPLC peak table
 Item: Peak 7
 Retention time: 33.933 min
 Width: 1.16 min
 Area: 11562.2936
 Height: 680.59
 Area percent: 99.27%', '33.933 1.16 11562.2936 680.59 99.27', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17347, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_8', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17347, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_8', 'Section: HPLC peak table
 Item: Peak 8
 Retention time: 34.862 min
 Width: 0.60 min
 Area: 14.6603
 Height: 0.53
 Area percent: 0.13%', '34.862 0.60 14.6603 0.53 0.13', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17348, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_9', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17348, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_9', 'Section: HPLC peak table
 Item: Peak 9
 Retention time: 35.544 min
 Width: 0.78 min
 Area: 11.1725
 Height: 0.58
 Area percent: 0.10%', '35.544 0.78 11.1725 0.58 0.10', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17349, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_10', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17349, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_10', 'Section: HPLC peak table
 Item: Peak 10
 Retention time: 37.613 min
 Width: 0.46 min
 Area: 4.2734
 Height: 0.32
 Area percent: 0.04%', '37.613 0.46 4.2734 0.32 0.04', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17350, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_11', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17350, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_11', 'Section: HPLC peak table
 Item: Peak 11
 Retention time: 41.531 min
 Width: 0.55 min
 Area: 5.8534
 Height: 0.30
 Area percent: 0.05%', '41.531 0.55 5.8534 0.30 0.05', 1, 0.98, 'confirmed', 1785378432668, 1785378432668) ON CONFLICT DO NOTHING;
-INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, batch_no, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17351, 22, 'quality_result', 'RET', 'Retatrutide', 'RET-26032001', 'hplc_peak_12', 'Section: HPLC peak table
+INSERT INTO public.knowledge_document_facts (id, document_id, fact_type, product_code, product_name, scope, field, value, evidence, page_number, confidence, status, created_at, updated_at) VALUES (17351, 22, 'quality_result', 'RET', 'Retatrutide', '{"batch":"RET-26032001"}'::jsonb, 'hplc_peak_12', 'Section: HPLC peak table
 Item: Peak 12
 Retention time: 44.795 min
 Width: 0.66 min
@@ -31196,9 +31196,6 @@ INSERT INTO public.product_vectors (product_id, embedding) VALUES (796, '[-0.000
 -- Data for Name: schema_migrations; Type: TABLE DATA; Schema: public; Owner: ai_assistant
 --
 
-INSERT INTO public.schema_migrations (filename, applied_at) VALUES ('001_postgres.sql', '2026-07-29 06:39:11.514277+00') ON CONFLICT DO NOTHING;
-INSERT INTO public.schema_migrations (filename, applied_at) VALUES ('002_postgres_indexes.sql', '2026-07-29 07:56:17.359769+00') ON CONFLICT DO NOTHING;
-INSERT INTO public.schema_migrations (filename, applied_at) VALUES ('003_product_vectors.sql', '2026-07-29 13:19:17.331446+00') ON CONFLICT DO NOTHING;
 
 
 --
