@@ -1,5 +1,7 @@
 import type { PostgresDatabase, SqlClient } from "../../db/postgres.js";
 import { listAttributeDefs } from "./attributes.js";
+import { recordRetrieval } from "../retrievalMetrics.js";
+import { createLogger } from "../../log.js";
 import { buildChunks, expandKnowledgeSearchTerms, extractDocumentTags, extractTags, mergeTags, type IndexQueueEntry, type KnowledgeDocument, type KnowledgeHit, type KnowledgeScope, type KnowledgeSearchResult } from "../knowledge.js";
 import { normalizeText } from "../faqSearch.js";
 
@@ -87,8 +89,12 @@ export async function clearIndexQueueEntry(db: SqlClient, documentId: number): P
   await db.query("DELETE FROM knowledge_index_queue WHERE document_id = $1", [documentId]);
 }
 
+const retrievalLog = createLogger(process.env.LOG_LEVEL ?? "info");
+
 export async function retrieveKnowledge(db: SqlClient, searchTerms: readonly string[], scopes: readonly KnowledgeScope[], index?: AsyncSemanticIndex, queryEmbedding?: readonly number[] | readonly (readonly number[])[]): Promise<KnowledgeSearchResult> {
   if (!searchTerms.length || !scopes.length) return { status: "empty", hits: [] };
+  const startedAt = Date.now();
+  let semanticCandidates = 0;
   // Expand before tokenizing: a Chinese "质检报告" has to reach an English COA
   // document. Dropping this in the PostgreSQL port made cross-lingual quality
   // queries silently return nothing.
@@ -101,17 +107,30 @@ export async function retrieveKnowledge(db: SqlClient, searchTerms: readonly str
   if (index && queryEmbedding) {
     const embeddings = Array.isArray(queryEmbedding[0]) ? queryEmbedding as readonly (readonly number[])[] : [queryEmbedding as readonly number[]];
     for (const emb of embeddings) {
-      for (const hit of await index.search(emb, scopes, 60)) ids.set(hit.chunkId, (ids.get(hit.chunkId) ?? 0) + 1 / (1 + hit.distance));
+      const semanticHits = await index.search(emb, scopes, 60);
+      semanticCandidates += semanticHits.length;
+      for (const hit of semanticHits) ids.set(hit.chunkId, (ids.get(hit.chunkId) ?? 0) + 1 / (1 + hit.distance));
     }
   }
-  if (!ids.size) return { status: "empty", hits: [] };
+  const usedSemantic = Boolean(index && queryEmbedding);
+  const observe = (result: KnowledgeSearchResult): KnowledgeSearchResult => {
+    const sample = {
+      status: result.status, durationMs: Date.now() - startedAt, termCount: tokens.length,
+      lexicalCandidates: lexical.length, semanticCandidates, hits: result.hits.length, usedSemantic,
+    };
+    recordRetrieval(sample);
+    // 结构化日志是跨重启的那一份:进程内窗口只够看当下
+    retrievalLog.debug({ ...sample, scopes }, "knowledge retrieval");
+    return result;
+  };
+  if (!ids.size) return observe({ status: "empty", hits: [] });
   const rows = (await db.query<{ chunk_id: string; document_id: string; title: string; content: string }>(`SELECT c.id AS chunk_id, d.id AS document_id, d.title, c.content FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id WHERE c.id = ANY($1::bigint[])`, [[...ids.keys()]])).rows;
   const hits: KnowledgeHit[] = []; const documents = new Set<number>();
   for (const row of rows.sort((a, b) => (ids.get(Number(b.chunk_id)) ?? 0) - (ids.get(Number(a.chunk_id)) ?? 0))) {
     const documentId = Number(row.document_id); if (documents.has(documentId)) continue; documents.add(documentId);
     hits.push({ documentId, chunkId: Number(row.chunk_id), title: row.title, content: row.content, score: ids.get(Number(row.chunk_id)) ?? 0 }); if (hits.length === 3) break;
   }
-  return { status: hits.length ? "ok" : "empty", hits };
+  return observe({ status: hits.length ? "ok" : "empty", hits });
 }
 
 export async function backfillKnowledgeDocumentTags(db: PostgresDatabase): Promise<number> {
