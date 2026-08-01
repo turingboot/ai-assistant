@@ -34,10 +34,22 @@ function sanitizePgDumpForNodeClient(sql: string): string {
     .join("\n");
 }
 
+/** Tables seeded by migrations (005/007/…), not by db/seed-data.sql. */
+const MIGRATION_CONFIG_TABLES = new Set([
+  "schema_migrations",
+  "attribute_defs",
+  "document_templates",
+]);
+
 async function clearPublicBusinessData(
   db: Awaited<ReturnType<typeof createPostgresDb>>,
 ): Promise<void> {
   // Keep schema_migrations so DDL is not re-applied from scratch.
+  // Keep attribute_defs / document_templates — they are inserted by migrations
+  // with ON CONFLICT DO NOTHING; truncating them leaves the app without dose
+  // patterns or COA templates until someone re-runs migration SQL by hand.
+  // (DO blocks cannot take bind params, so the keep-list is inlined as literals.)
+  const keepList = [...MIGRATION_CONFIG_TABLES].map((name) => `'${name.replace(/'/g, "''")}'`).join(", ");
   await db.query(`
     DO $$
     DECLARE
@@ -47,13 +59,13 @@ async function clearPublicBusinessData(
         SELECT tablename
         FROM pg_tables
         WHERE schemaname = 'public'
-          AND tablename <> 'schema_migrations'
+          AND tablename NOT IN (${keepList})
       ) LOOP
         EXECUTE format('TRUNCATE TABLE public.%I RESTART IDENTITY CASCADE', r.tablename);
       END LOOP;
     END $$;
   `);
-  console.log("Cleared public business tables (FORCE_SEED=1).");
+  console.log("Cleared public business tables (FORCE_SEED=1); kept migration config tables.");
 }
 
 if (!process.env.DATABASE_URL) {
@@ -84,6 +96,25 @@ try {
 
   const rawSql = await readFile(seedPath, "utf8");
   const sql = sanitizePgDumpForNodeClient(rawSql);
+
+  // Fail fast when seed dump lags behind schema (007 dropped batch_no for scope jsonb).
+  // Otherwise the container restart-loops with assistant status=unhealthy.
+  const factCols = (
+    await db.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'knowledge_document_facts'`,
+    )
+  ).rows.map((row) => row.column_name);
+  const seedWantsBatchNo = /\bINSERT INTO public\.knowledge_document_facts\b[\s\S]{0,200}\bbatch_no\b/u.test(sql);
+  if (seedWantsBatchNo && !factCols.includes("batch_no")) {
+    throw new Error(
+      "db/seed-data.sql still inserts knowledge_document_facts.batch_no, but migration 007 replaced that column with scope jsonb. Re-export seed against the current schema (batch → scope.batch).",
+    );
+  }
+  if (!seedWantsBatchNo && factCols.includes("scope") && !/\bINSERT INTO public\.knowledge_document_facts\b[\s\S]{0,200}\bscope\b/u.test(sql)) {
+    console.warn("Warning: knowledge_document_facts has scope, but seed inserts do not mention it; rows will get scope={}");
+  }
+
   console.log(`Importing ${seedPath} (${(rawSql.length / 1024 / 1024).toFixed(1)} MiB)...`);
   const started = Date.now();
   await db.query(sql);
