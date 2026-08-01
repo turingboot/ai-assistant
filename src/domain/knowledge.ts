@@ -58,7 +58,18 @@ interface KnowledgeChunk {
   pageNumber?: number;
 }
 
-type KnowledgeTagType = "sku" | "model" | "report" | "batch" | "product" | "cas";
+/**
+ * 标签类型取值由 `attribute_defs` 中 roles 含 'tag' 的维度决定,所以是开放的
+ * 字符串。内置抽取器仍产出 sku/model/report/batch/product/cas —— 对不卖医药的
+ * 商家它们只是不命中,不需要为此改代码。
+ */
+type KnowledgeTagType = string;
+
+/** 商家自配的标签维度:key 是标签类型,pattern 是抽取正则 */
+export interface TagDimension {
+  key: string;
+  pattern: string | null;
+}
 
 export interface KnowledgeTag {
   type: KnowledgeTagType;
@@ -101,7 +112,7 @@ function isLikelyTableRow(line: string): boolean {
  * flattening the whole document into one searchable block. COA still takes
  * the specialized path above.
  */
-function buildScannedChunks(title: string, content: string): KnowledgeChunk[] {
+function buildScannedChunks(title: string, content: string, extraDimensions: TagDimension[] = []): KnowledgeChunk[] {
   const rawLines = content.replace(/\r\n/g, "\n").split("\n");
   const pages: Array<{ pageNumber: number; lines: string[] }> = [];
   let current: { pageNumber: number; lines: string[] } | undefined;
@@ -119,7 +130,7 @@ function buildScannedChunks(title: string, content: string): KnowledgeChunk[] {
   if (current?.lines.length) pages.push(current);
   if (!pages.length) return [];
 
-  const documentTags = extractDocumentTags(title, content);
+  const documentTags = extractDocumentTags(title, content, extraDimensions);
   const productTags = documentTags.filter((tag) => tag.type === "product");
   const hasSingleProduct = productTags.length === 1;
   const chunks: KnowledgeChunk[] = [];
@@ -182,13 +193,36 @@ export function extractTags(content: string): KnowledgeChunk["tags"] {
   return [...tags.values()];
 }
 
-export function extractDocumentTags(title: string, content: string): KnowledgeTag[] {
+/**
+ * @param extraDimensions 商家自配的标签维度(roles 含 'tag' 且有 pattern)。
+ *   内置抽取器覆盖不到的品类词汇 —— 服装的季节、五金的材质 —— 从这里进来,
+ *   是**追加**而不是替换,所以医药商家的行为完全不变。
+ */
+export function extractDocumentTags(
+  title: string,
+  content: string,
+  extraDimensions: readonly TagDimension[] = [],
+): KnowledgeTag[] {
   const tags = new Map<string, KnowledgeTag>();
   const add = (type: KnowledgeTagType, value: string | undefined) => {
     const normalized = value?.trim().toUpperCase();
     if (normalized) tags.set(`${type}:${normalized}`, { type, value: normalized });
   };
   const source = `${title}\n${content}`;
+
+  for (const dimension of extraDimensions) {
+    if (!dimension.pattern) continue;
+    let matcher: RegExp;
+    try {
+      // 配置来自后台,坏正则只跳过该维度 —— 导入不该因为一条配置整批失败
+      matcher = new RegExp(dimension.pattern, "giu");
+    } catch {
+      continue;
+    }
+    // 有捕获组取第一组,否则取整个匹配
+    for (const match of source.matchAll(matcher)) add(dimension.key, match[1] ?? match[0]);
+  }
+
   for (const match of source.matchAll(/\b[A-Z]{2,10}-\d{6,}(?:-\d{1,4})?\b/gu)) add("report", match[0]);
   for (const match of source.matchAll(/(?:Batch|Lot)\s*(?:No\.?|Number)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/giu)) add("batch", match[1]);
   for (const match of source.matchAll(/Product\s*(?:No\.?|Number)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})/giu)) add("product", match[1]);
@@ -359,7 +393,7 @@ function splitCoaSourceBlocks(lines: readonly { text: string; pageNumber?: numbe
  * but retain the complete table as overlapping source blocks so a format
  * change can never silently discard a test row from retrieval.
  */
-function buildCoaChunks(title: string, content: string): KnowledgeChunk[] {
+function buildCoaChunks(title: string, content: string, extraDimensions: TagDimension[] = []): KnowledgeChunk[] {
   const identity = coaIdentity(title, content);
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const markerIndex = lines.findIndex((line) => /(?:\[?ITEMS\]?|ITEMS\s+SPECIFICATIONS\s+RESULTS)/iu.test(line));
@@ -373,7 +407,7 @@ function buildCoaChunks(title: string, content: string): KnowledgeChunk[] {
     .map((line) => line.trim()).filter(Boolean);
   const tableLines = lines.slice(firstBodyLine)
     .map((line) => line.trim()).filter(Boolean);
-  const documentTags = extractDocumentTags(title, content);
+  const documentTags = extractDocumentTags(title, content, extraDimensions);
   const tags = mergeTags(documentTags, identity.productCode ? [{ type: "product", value: identity.productCode.toUpperCase() }] : []);
   const chunks: KnowledgeChunk[] = [];
   const header = [coaPrefix(identity), ...headerLines].filter(Boolean).join("\n").trim();
@@ -421,9 +455,13 @@ function buildCoaChunks(title: string, content: string): KnowledgeChunk[] {
   return chunks;
 }
 
-export function buildChunks(title: string, content: string): KnowledgeChunk[] {
-  if (/certificate\s+of\s+analysis|\bcoa\b/iu.test(`${title}\n${content}`)) return buildCoaChunks(title, content);
-  if (/--\s*\d+\s+(?:of|\/)\s*\d+\s*--/iu.test(content)) return buildScannedChunks(title, content);
+export function buildChunks(
+  title: string,
+  content: string,
+  extraDimensions: TagDimension[] = [],
+): KnowledgeChunk[] {
+  if (/certificate\s+of\s+analysis|\bcoa\b/iu.test(`${title}\n${content}`)) return buildCoaChunks(title, content, extraDimensions);
+  if (/--\s*\d+\s+(?:of|\/)\s*\d+\s*--/iu.test(content)) return buildScannedChunks(title, content, extraDimensions);
   const rawLines = content.replace(/\r\n/g, "\n").split("\n");
   const lines: string[] = [];
   for (let i = 0; i < rawLines.length; i++) {
@@ -469,7 +507,7 @@ export function buildChunks(title: string, content: string): KnowledgeChunk[] {
   }
   flush();
   const parts = chunks.length > 0 ? chunks : [content.trim()];
-  const documentTags = extractDocumentTags(title, content);
+  const documentTags = extractDocumentTags(title, content, extraDimensions);
   const productTags = documentTags.filter((tag) => tag.type === "product");
   const hasSingleProduct = productTags.length === 1;
   return parts.map((part) => {

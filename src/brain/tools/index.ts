@@ -36,6 +36,11 @@ export interface CustomerToolContext {
   db: Database | SqlClient;
   /** 服务端注入,模型不可见、不可改 */
   waId: string;
+  /**
+   * `lookup_verified_fact` 的 kind 枚举,来自已配置单据模板的 fact_types。
+   * 由调用方查库后传入,好让工具构造保持同步。缺省是内置三种。
+   */
+  factKinds?: readonly string[];
   semanticSearch?: {
     index: AsyncSemanticIndex;
     provider: EmbeddingProvider;
@@ -119,6 +124,7 @@ function factValueText(fact: { factType: string; value: string }): string {
 
 export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const { db, waId, semanticSearch } = ctx;
+  const factKinds = ctx.factKinds?.length ? [...new Set([...ctx.factKinds, "report_link"])] : ["product", "quality_report", "report_link"];
 
   const loadSkill: BrainTool = {
     name: "load_skill",
@@ -214,13 +220,13 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     name: "lookup_verified_fact",
     label: "Look up verified fact",
     description:
-      "Return verified facts only. kind=product (confirmed product fields), quality_report (COA/batch fields; optional batch_no/field), report_link (external report URLs only, not numeric quality evidence).",
+      `Return verified facts only. Available kinds: ${factKinds.join(", ")}. `
+      + "product = confirmed product fields; report_link = external report URLs only, never numeric evidence; "
+      + "any other kind returns the confirmed facts a seller's document template produces (optional batch_no/field).",
     parameters: Type.Object({
-      kind: Type.Union([
-        Type.Literal("product"),
-        Type.Literal("quality_report"),
-        Type.Literal("report_link"),
-      ]),
+      // 枚举由已配置的单据模板生成,而不是写死 —— 卖服装的商家配了「成分表」,
+      // 模型就能查 kind=ingredient。做法与 load_skill 的参数枚举一致。
+      kind: Type.String({ enum: [...factKinds], description: "Fact kind to look up" }),
       product: Type.String({ description: "Product code or full product name" }),
       batch_no: Type.Optional(Type.String({ description: "Batch number; required for quality_report when the product has batches" })),
       field: Type.Optional(Type.String({ description: "Optional field name as printed on the report, e.g. specification, purity_hplc, cas_number" })),
@@ -228,7 +234,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     execute: async (
       _id: string,
       params: {
-        kind: "product" | "quality_report" | "report_link";
+        kind: string;
         product: string;
         batch_no?: string;
         field?: string;
@@ -269,6 +275,23 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no confirmed field found for this product/batch. Do not substitute another product’s data; confirm the product or batch with the customer, and escalate if needed.]`);
         }
         return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.scope?.batch ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
+      }
+
+      // 商家自配模板产出的事实类别走通用路径:同样只返回已确认的事实,
+      // 只是没有 quality_report 那套批次消歧 —— 那是医药单据特有的。
+      if (params.kind !== "report_link") {
+        const facts = (await listDocumentFacts(db, { product: params.product, factType: params.kind }))
+          .filter((fact) => !params.field || fact.field === normalizedQualityField(params.field));
+        if (!facts.length) {
+          return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL no confirmed "${params.kind}" fact for this product. Do not substitute another product's data or another kind of document; confirm with the customer, and escalate if needed.]`);
+        }
+        return text(facts.map((fact) => [
+          `Product: ${fact.productName ?? fact.productCode ?? params.product}`,
+          ...Object.entries(fact.scope ?? {}).map(([dimension, value]) => `${dimension}: ${value}`),
+          `${fact.field}: ${factValueText(fact)}`,
+          `Evidence: ${fact.evidence}`,
+          `Source document: ${fact.documentId}`,
+        ].join("\n")).join("\n\n"));
       }
 
       // report_link
