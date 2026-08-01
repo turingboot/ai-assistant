@@ -19,6 +19,7 @@ export interface Product {
   testReportUrl: string | null;
   /** 结构化属性,键取自 attribute_defs 中 roles 含 'spec' 的维度 */
   attrs: Record<string, string>;
+  updatedAt: number;
 }
 
 export interface ProductInput {
