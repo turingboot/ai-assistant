@@ -1,12 +1,10 @@
 /**
- * 产品与价格规则仓储(SPEC FR5 / FR1 / FR4)。
+ * 产品与价格规则的共享类型(SPEC FR5 / FR1 / FR4)。查询都在 `postgres/products.ts`。
  *
- * FR4「后台改完即时生效」在这里是结构性的:每次查询都读库,进程内不缓存
+ * FR4「后台改完即时生效」在那里是结构性的:每次查询都读库,进程内不缓存
  * 产品或价格。没有缓存,就没有失效问题。
  */
-import { computeQuote, validatePriceRules, type PriceRule, type QuoteResult } from "./quote.js";
-
-const SEARCH_RESULT_LIMIT = 10;
+import type { PriceRule, QuoteResult } from "./quote.js";
 
 export interface Product {
   id: number;
@@ -55,48 +53,4 @@ export type UpsertResult = { ok: true; productId: number } | { ok: false; errors
 
 /** 报价结果多一种「产品不存在」——同样不允许猜价 */
 export type ProductQuoteResult = QuoteResult | { status: "product_not_found"; code: string };
-
-interface PriceRuleRow {
-  min_qty: number;
-  max_qty: number | null;
-  unit_price_minor: number;
-  currency: string;
-  moq: number | null;
-}
-
-interface PriceRuleVersionRow extends PriceRuleRow {
-  id: number;
-  status: PriceRuleVersion["status"];
-  source: PriceRuleVersion["source"];
-  source_document: string | null;
-  reason: string | null;
-  effective_at: number;
-  superseded_at: number | null;
-  created_at: number;
-}
-
-function tierKey(rule: PriceRule): string {
-  return [rule.minQty, rule.maxQty ?? "", rule.currency, rule.moq ?? ""].join("|");
-}
-
-function toPriceRule(row: PriceRuleRow): PriceRule {
-  return {
-    minQty: row.min_qty,
-    maxQty: row.max_qty,
-    unitPriceMinor: row.unit_price_minor,
-    currency: row.currency,
-    moq: row.moq,
-  };
-}
-
-function samePrice(left: PriceRule, right: PriceRule): boolean {
-  return tierKey(left) === tierKey(right) && left.unitPriceMinor === right.unitPriceMinor;
-}
-
-function overlapsTier(left: PriceRule, right: PriceRule): boolean {
-  const leftMax = left.maxQty ?? Number.POSITIVE_INFINITY;
-  const rightMax = right.maxQty ?? Number.POSITIVE_INFINITY;
-  return left.minQty <= rightMax && right.minQty <= leftMax;
-}
-
 

@@ -409,8 +409,6 @@ function createDebugChat(deps: {
   };
 }
 
-const QUOTE_TOOLS = new Set(["get_quote"]);
-
 function toolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
   const outputs: string[] = [];
   for (const raw of messages.slice(fromIndex)) {

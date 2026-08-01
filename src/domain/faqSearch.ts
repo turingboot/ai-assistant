@@ -22,13 +22,11 @@
  *
  * 后续若命中率不达标,升级路径:接 Voyage/OpenAI 嵌入 API 叠加向量召回,
  * 本文件的对外接口不用改。
+ *
+ * 本文件只留与库无关的纯函数(归一化、分词、无语料相似度);IDF 加权与打分
+ * 在 `postgres/faqSearch.ts`,因为它要先把 FAQ 全量取出来才能建语料。
  */
 import type { Faq } from "./faqs.js";
-
-const DEFAULT_THRESHOLD = 0.18;
-const RESULT_LIMIT = 3;
-/** 答案文本的匹配权重低于问题:问题才是检索目标 */
-const ANSWER_WEIGHT = 0.4;
 
 export interface ScoredFaq extends Faq {
   score: number;
@@ -53,67 +51,6 @@ export function tokenizeForSearch(text: string): string[] {
     tokens.push(normalized.slice(i, i + 2));
   }
   return tokens;
-}
-
-function termFrequency(tokens: readonly string[]): Map<string, number> {
-  const tf = new Map<string, number>();
-  for (const token of tokens) {
-    tf.set(token, (tf.get(token) ?? 0) + 1);
-  }
-  return tf;
-}
-
-/** IDF:在多少条 FAQ 里出现过。出现得越少,区分度越高。 */
-function buildIdf(documents: readonly string[][]): Map<string, number> {
-  const docFreq = new Map<string, number>();
-  for (const tokens of documents) {
-    for (const token of new Set(tokens)) {
-      docFreq.set(token, (docFreq.get(token) ?? 0) + 1);
-    }
-  }
-
-  const total = documents.length;
-  const idf = new Map<string, number>();
-  for (const [token, freq] of docFreq) {
-    // 平滑的 IDF,恒为正,避免出现在所有文档里的词得到 0 权重后完全失声
-    idf.set(token, Math.log((total + 1) / (freq + 0.5)));
-  }
-  return idf;
-}
-
-function weightedVector(
-  tokens: readonly string[],
-  idf: Map<string, number>,
-  fallbackIdf: number,
-): Map<string, number> {
-  const vector = new Map<string, number>();
-  for (const [token, count] of termFrequency(tokens)) {
-    // 次数取对数抑制重复字的影响
-    vector.set(token, (1 + Math.log(count)) * (idf.get(token) ?? fallbackIdf));
-  }
-  return vector;
-}
-
-/**
- * IDF 加权余弦相似度。
- *
- * 曾试过「覆盖度」(查询 IDF 信息量被文档覆盖的比例),在本语料上实测更差
- * (83.3% vs 88.9%):它会惩罚查询里那些本就不该出现在标准问法里的口语词。
- */
-function cosine(a: Map<string, number>, b: Map<string, number>): number {
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (const [, weight] of a) normA += weight * weight;
-  for (const [, weight] of b) normB += weight * weight;
-  if (normA === 0 || normB === 0) return 0;
-
-  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
-  for (const [token, weight] of small) {
-    const other = large.get(token);
-    if (other !== undefined) dot += weight * other;
-  }
-  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
 /** 无语料上下文时的两段文本相似度(Dice 系数,调试与单测用) */

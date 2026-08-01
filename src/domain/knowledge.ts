@@ -1,14 +1,6 @@
-import { normalizeText, tokenizeForSearch } from "./faqSearch.js";
-import type { EmbeddingProvider } from "./embeddings.js";
-import type { SemanticIndex } from "./semanticIndex.js";
+import { normalizeText } from "./faqSearch.js";
 
 export type KnowledgeScope = "product" | "faq" | "general";
-
-const COARSE_LIMIT = 60;
-const RESULT_LIMIT = 3;
-const MIN_CONFIDENCE = 0.12;
-const RRF_K = 60;
-const SEMANTIC_SCORE_WEIGHT = 0.14;
 
 const KNOWLEDGE_SEARCH_ALIASES: ReadonlyArray<{
   pattern: RegExp;
@@ -41,13 +33,6 @@ export interface KnowledgeSearchResult {
   status: "ok" | "low_confidence" | "conflict" | "empty";
   hits: KnowledgeHit[];
   reason?: string;
-}
-
-interface ChunkRow {
-  chunkId: number;
-  documentId: number;
-  title: string;
-  content: string;
 }
 
 interface KnowledgeChunk {
@@ -516,28 +501,6 @@ export function buildChunks(
   });
 }
 
-function cosine(a: Map<string, number>, b: Map<string, number>): number {
-  let dot = 0;
-  let left = 0;
-  let right = 0;
-  for (const value of a.values()) left += value * value;
-  for (const value of b.values()) right += value * value;
-  if (!left || !right) return 0;
-  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
-  for (const [term, value] of small) dot += value * (large.get(term) ?? 0);
-  return dot / Math.sqrt(left * right);
-}
-
-function vector(text: string, idf: Map<string, number>, fallback: number): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const token of tokenizeForSearch(text)) counts.set(token, (counts.get(token) ?? 0) + 1);
-  return new Map([...counts].map(([term, count]) => [term, (1 + Math.log(count)) * (idf.get(term) ?? fallback)]));
-}
-
-function rankRrf(target: Map<number, number>, ids: number[]): void {
-  ids.forEach((id, index) => target.set(id, (target.get(id) ?? 0) + 1 / (RRF_K + index + 1)));
-}
-
 export function expandKnowledgeSearchTerms(searchTerms: readonly string[]): string[] {
   const terms = searchTerms.map((term) => term.trim()).filter(Boolean);
   const expanded = new Set(terms);
@@ -550,24 +513,6 @@ export function expandKnowledgeSearchTerms(searchTerms: readonly string[]): stri
   }
   return [...expanded];
 }
-
-function normalizeQueryEmbeddings(
-  queryEmbeddings: readonly number[] | readonly (readonly number[])[] | undefined,
-): readonly (readonly number[])[] {
-  if (!queryEmbeddings?.length) return [];
-  return typeof queryEmbeddings[0] === "number"
-    ? [queryEmbeddings as readonly number[]]
-    : queryEmbeddings as readonly (readonly number[])[];
-}
-
-function semanticSimilarity(distance: number): number {
-  // sqlite-vec returns a non-negative distance. This bounded transform keeps
-  // the score comparable with lexical cosine similarity across vector metrics.
-  return 1 / (1 + Math.max(0, distance));
-}
-
-const RETRY_BASE_MS = 30_000;
-const RETRY_CAP_MS = 4 * 3_600_000;
 
 export interface IndexQueueEntry {
   documentId: number;

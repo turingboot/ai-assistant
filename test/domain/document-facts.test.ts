@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
-import type { Database } from "../../src/db/database.js";
 import { analyzeDocument, listDocumentFacts, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
 import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
 

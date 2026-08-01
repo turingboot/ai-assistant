@@ -23,7 +23,7 @@ npm run deploy:local        # docker compose: postgres(pgvector) + assistant
 
 **Tests need a live PostgreSQL.** `test/helpers/postgres.ts` reads `DATABASE_URL` and creates a private schema per test file, applying `db/migrations/*.sql` into it. Brain tests do not need a model credential — `test/helpers/fauxModel.ts` scripts deterministic turns on pi-ai's `fauxProvider`.
 
-**The suite is not green, and that predates any change you make.** ~147 tests across 14 files fail, and `npm run typecheck` reports ~181 errors of which only one (`src/domain/documentFacts.ts:289`) is in `src/`. Nearly all of it is one unfinished piece of the PostgreSQL migration: tests still call the now-`async` repositories synchronously, so they assert against a `Promise` (`expected Promise{…} to have property 'length'`). Get a baseline before and after your edit rather than reading a red suite as your regression — and note the suite hits a real database, so the failing-file count drifts run to run. These files are currently green and cover the brain, dispatch, and channel layers: `test/brain/{agent,skills,history,context-window}`, `test/dispatch/*`, `test/channel/sender`, `test/config`.
+**The suite is nearly green, and the two failures predate any change you make.** 436 pass, 2 fail — both in `test/brain/tools.test.ts`, on the amino-acid `spec … observed …` formatting. `npm run typecheck` reports 7 errors, all `scripts/chat-eval.ts` reading `batchNo` off `DocumentFact` (the column became scope-dimensional in `f81384d`). Nothing in `src/` fails to type-check. Still get a baseline before and after your edit — the suite hits a real database, so timing-sensitive files can drift run to run.
 
 `MODEL` is **required** and written `provider/model-id`, split on the first slash only; a bare `qwen3-32b` is read as belonging to the configured OpenAI-compatible endpoint. There is deliberately no default — the model id on a self-hosted endpoint cannot be guessed. Model tier matters and is not enforced in code: a small/flash-tier model measurably stops following language switches after Chinese history where a larger one does not. See `docs/SKILLS-TOOLS-ROUTING.md` and the Model providers section below.
 
@@ -88,7 +88,7 @@ Schema lives in numbered files under `db/migrations/`, applied exactly once by `
 
 Vector search sits behind `AsyncSemanticIndex` (`src/domain/postgres/semanticIndex.ts`, implemented by `PgVectorSemanticIndex`); retrieval code never writes vector SQL directly. Knowledge documents, FAQs, **and products** are all indexed. `search_products` is keyword-first and only falls back to vectors when keyword matching returns nothing — an exact description match must never be displaced by a nearest neighbour.
 
-**Every repository function returns a `Promise`** — ~76 of them across `src/domain/postgres/`, all but one written with `async`. The migration from `better-sqlite3`'s synchronous API converted every one, and a missing `await` still type-checks in many positions while silently comparing against a `Promise` — that is exactly what the failing tests above are.
+**Every repository function returns a `Promise`** — ~76 of them across `src/domain/postgres/`, all but one written with `async`. The migration from `better-sqlite3`'s synchronous API converted every one, and a missing `await` still type-checks in many positions while silently comparing against a `Promise`. That was the bulk of the post-migration test breakage; it is repaired, but the shape is still the first thing to check when a repository call behaves strangely.
 
 ### `src/domain/` vs `src/domain/postgres/`
 
@@ -97,9 +97,9 @@ These are not old and new copies of the same thing — the split is by kind, and
 - **`src/domain/postgres/*.ts` owns all SQL.** Every query in the running system is here.
 - **`src/domain/*.ts` (same names, one level up) owns shared types and pure, DB-free logic**, and the `postgres/` modules import it constantly: `computeQuote` / `validatePriceRules` from `quote.ts`, `normalizeText` / `tokenizeForSearch` from `faqSearch.ts`, `buildChunks` / `extractTags` from `knowledge.ts`, `SETTING_DEFAULTS` from `settings.ts`, plus most exported types, several re-exported verbatim.
 
-What *is* dead in the upper layer is only its SQL. Every file there except `quote.ts`, `embeddings.ts`, and `semanticIndex.ts` still declares pre-migration functions taking `LegacySynchronousDatabase` — an `= any` alias in `src/db/database.ts` — that call `better-sqlite3`'s `db.prepare(...)`. They are unreachable, and because the alias is `any` the compiler checks nothing about them.
+The upper layer no longer carries any SQL. It used to hold pre-migration twins that took a `LegacySynchronousDatabase` and called `better-sqlite3`'s `db.prepare(...)`; both those functions and the alias are gone, along with the private helpers they were the only callers of (the lexical TF-IDF scorers, the pre-pgvector similarity math, the row types). If you are looking for one, read `git log` — do not reintroduce it upstairs.
 
-So: adding or changing a query → `src/domain/postgres/`. Changing a type, a validation rule, or a pure helper → the upper file, which is still canonical for both. **Never call a `Db`-taking function from PG code** — it will throw `db.prepare is not a function`. One place already does, and is broken: `src/domain/postgres/priceReview.ts:148` casts a `SqlClient` with `as unknown as Parameters<...>` to call the legacy `publishReviewedPriceRules`, while the correct async one sits unused at `src/domain/postgres/products.ts:239`. It is the only place in `src/` where a database handle is cast across backends — treat that shape as a marker of the bug, not a pattern to copy.
+So: adding or changing a query → `src/domain/postgres/`. Changing a type, a validation rule, or a pure helper → the upper file, which is still canonical for both.
 
 ## Current decisions
 

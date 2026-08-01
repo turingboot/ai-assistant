@@ -43,6 +43,12 @@ function weightedVector(tokens: readonly string[], idf: Map<string, number>, fal
   return vector;
 }
 
+/**
+ * IDF 加权余弦相似度。
+ *
+ * 曾试过「覆盖度」(查询 IDF 信息量被文档覆盖的比例),在本语料上实测更差
+ * (83.3% vs 88.9%):它会惩罚查询里那些本就不该出现在标准问法里的口语词。
+ */
 function cosine(a: Map<string, number>, b: Map<string, number>): number {
   let dot = 0, normA = 0, normB = 0;
   for (const [, weight] of a) normA += weight * weight;

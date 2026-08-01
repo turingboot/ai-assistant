@@ -11,7 +11,6 @@ import { upsertProduct } from "../../src/domain/postgres/products.js";
 import { upsertFaq } from "../../src/domain/postgres/faqs.js";
 import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
 import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
-import { setSetting } from "../../src/domain/postgres/settings.js";
 import { createRuntime } from "../../src/runtime.js";
 import { loadConfig } from "../../src/config.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";

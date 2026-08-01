@@ -12,7 +12,6 @@ import {
   type PriceItemInput,
   type PublishedPriceItem,
   type PriceDiff,
-  type PriceDiffKind,
   type PriceValidationIssue,
 } from "../priceVersions.js";
 

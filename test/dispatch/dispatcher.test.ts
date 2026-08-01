@@ -8,7 +8,7 @@
  *
  * 大脑用假实现注入,断言的是调度行为而非模型质量。
  */
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createDispatcher, type DispatcherBrain } from "../../src/dispatch/dispatcher.js";
 
 const NO_DELAY = { delayMinMs: 0, delayMaxMs: 0, delayPerCharMs: 0, delayCapMs: 0 };

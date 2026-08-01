@@ -96,12 +96,6 @@ const COMMON_COA_TEST_LABELS = [
   "Storage",
 ] as const;
 
-function coaTestFieldKey(body: string): string {
-  const normalized = body.toLocaleLowerCase();
-  const label = COMMON_COA_TEST_LABELS.find((candidate) => normalized.startsWith(candidate.toLocaleLowerCase()));
-  return qualityFieldKey(label ?? body.split("\n", 1)[0] ?? "");
-}
-
 function capturedFact(
   text: string,
   pattern: RegExp,
