@@ -290,13 +290,13 @@ function ProductRow({ product, onEdit, onDelete }: { product: Product; onEdit: (
   const attrs = Object.entries(product.attrs ?? {});
   return (
     <TableRow>
-      <TableCell>
+      <TableCell className="col-product">
         <div className="product-name-cell">
           <MultilineText value={product.name} className="product-name-lines" />
           <code>{product.code}</code>
         </div>
       </TableCell>
-      <TableCell>
+      <TableCell className="col-spec">
         <div className="product-attr-cell">
           {product.spec ? <span className="product-spec">{product.spec}</span> : <span className="muted-value">未填规格</span>}
           {attrs.length > 0 && (
@@ -306,12 +306,12 @@ function ProductRow({ product, onEdit, onDelete }: { product: Product; onEdit: (
           )}
         </div>
       </TableCell>
-      <TableCell>
+      <TableCell className="col-desc">
         {product.description
           ? <span className="product-description" title={product.description}>{product.description}</span>
           : <span className="muted-value">—</span>}
       </TableCell>
-      <TableCell>
+      <TableCell className="col-price">
         <div className="product-price-cell">
           {product.priceRules.map((rule) => (
             <span key={`${rule.minQty}-${rule.maxQty}`}>
@@ -322,16 +322,16 @@ function ProductRow({ product, onEdit, onDelete }: { product: Product; onEdit: (
           {!configured && <span className="muted-value">未配置</span>}
         </div>
       </TableCell>
-      <TableCell>
+      <TableCell className="col-links">
         <div className="product-links-cell">
           {product.imageUrl && <a href={product.imageUrl} target="_blank" rel="noreferrer">图片</a>}
           {product.testReportUrl && <a href={product.testReportUrl} target="_blank" rel="noreferrer">单据</a>}
           {!product.imageUrl && !product.testReportUrl && <span className="muted-value">—</span>}
         </div>
       </TableCell>
-      <TableCell><StatusBadge tone={configured ? "good" : "warn"}>{configured ? "已配置" : "待配置"}</StatusBadge></TableCell>
-      <TableCell className="muted-value">{whenText(product.updatedAt)}</TableCell>
-      <TableCell>
+      <TableCell className="col-status"><StatusBadge tone={configured ? "good" : "warn"}>{configured ? "已配置" : "待配置"}</StatusBadge></TableCell>
+      <TableCell className="col-updated muted-value">{whenText(product.updatedAt)}</TableCell>
+      <TableCell className="col-actions">
         <div className="row-actions">
           <Button variant="outline" onClick={onEdit}><Pencil />编辑</Button>
           <Button variant="ghost" onClick={onDelete}><Trash2 />删除</Button>
@@ -353,26 +353,6 @@ function ProductsPage(): React.JSX.Element {
   const showLegacyEditor = false as boolean;
   const load = () => request<{ products: Product[]; total: number; pageSize?: number }>(`/admin/api/products?q=${encodeURIComponent(query)}&page=${page}`).then((data) => { setProducts(data.products); setTotal(data.total); setPageSize(data.pageSize ?? PAGE_SIZE); }).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); }, [query, page]);
-  useEffect(() => {
-    const reportHeader = document.querySelector(".products-table-wrap th:nth-child(4)");
-    if (reportHeader) reportHeader.textContent = "测试报告";
-    document.querySelectorAll<HTMLTableRowElement>(".products-table-wrap tbody tr").forEach((row, index) => {
-      const cell = row.cells.item(3);
-      const reportUrl = products[index]?.testReportUrl;
-      if (!cell) return;
-      cell.replaceChildren();
-      if (!reportUrl) {
-        cell.textContent = "未上传";
-        return;
-      }
-      const link = document.createElement("a");
-      link.href = reportUrl;
-      link.target = "_blank";
-      link.rel = "noreferrer";
-      link.textContent = "查看报告";
-      cell.append(link);
-    });
-  }, [products]);
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setError("");
@@ -393,7 +373,7 @@ function ProductsPage(): React.JSX.Element {
         <ErrorLine value={error} />
         <Card className="panel products-panel table-panel">
           <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" /></CardHeader>
-          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead>产品</TableHead><TableHead>规格 / 属性</TableHead><TableHead>描述</TableHead><TableHead className="product-price-head">价格档位</TableHead><TableHead>资源</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className="products-actions-head">操作</TableHead></TableRow></TableHeader><TableBody>
+          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead className="col-product">产品</TableHead><TableHead className="col-spec">规格 / 属性</TableHead><TableHead className="col-desc">描述</TableHead><TableHead className="col-price">价格档位</TableHead><TableHead className="col-links">资源</TableHead><TableHead className="col-status">状态</TableHead><TableHead className="col-updated">更新时间</TableHead><TableHead className="col-actions">操作</TableHead></TableRow></TableHeader><TableBody>
             {products.map((product) => <ProductRow key={product.id} product={product} onEdit={() => setEditing(product)} onDelete={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }} />)}
           </TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}</CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} /></Card>
         {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}>

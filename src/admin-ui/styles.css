@@ -29,6 +29,14 @@
   --sidebar-active: #2b3040;
   --surface-raised: #292c35;
   --surface-subtle: #1d1f26;
+  --grad-a: #1a1b20;
+  --grad-b: #15161a;
+  --grad-c: #12141a;
+  --nav-active-text: #f6f7ff;
+  --badge-text: #d6d7dd;
+  --badge-good: #a8dfbd;
+  --badge-warn: #f2d394;
+  --badge-bad: #f6b0b4;
   --overlay-rgb: 255, 255, 255;
   --text-strong: #eef0f4;
   --text-soft: #d8dae1;
@@ -70,13 +78,13 @@
 }
 
 * { box-sizing: border-box; }
-html { color-scheme: dark; background: var(--background); }
+html { color-scheme: dark light; background: var(--background); }
 body {
   margin: 0;
   background:
     radial-gradient(circle at 18% -12%, rgba(125, 142, 255, 0.08), transparent 34rem),
     radial-gradient(circle at 88% 8%, rgba(77, 207, 168, 0.045), transparent 28rem),
-    linear-gradient(180deg, #1a1b20 0%, var(--background) 38%, #15161a 100%);
+    linear-gradient(180deg, var(--grad-a) 0%, var(--background) 38%, var(--grad-b) 100%);
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: 14px;
@@ -98,7 +106,7 @@ button, input, textarea, select { transition: border-color 150ms ease, backgroun
   background:
     radial-gradient(circle at 50% -18%, rgba(154, 167, 255, 0.14), transparent 34rem),
     radial-gradient(circle at 20% 76%, rgba(98, 199, 150, 0.06), transparent 30rem),
-    linear-gradient(145deg, #1c1e25 0%, #17191f 46%, #12141a 100%);
+    linear-gradient(145deg, var(--grad-a) 0%, var(--grad-b) 46%, var(--grad-c) 100%);
   isolation: isolate;
 }
 .login-page::before {
@@ -176,7 +184,7 @@ button, input, textarea, select { transition: border-color 150ms ease, backgroun
 .nav-link { display: flex; height: 42px; align-items: center; gap: 10px; border-radius: var(--radius); padding: 0 12px; color: var(--sidebar-foreground); font-size: 13px; font-weight: 500; }
 .nav-link svg { width: 17px; height: 17px; }
 .nav-link:hover { background: var(--sidebar-accent); color: var(--foreground); }
-.nav-link.active { background: var(--sidebar-active); color: #f6f7ff; box-shadow: inset 0 1px rgba(var(--overlay-rgb), 0.035), 0 8px 22px rgba(0, 0, 0, 0.14); }
+.nav-link.active { background: var(--sidebar-active); color: var(--nav-active-text); box-shadow: inset 0 1px rgba(var(--overlay-rgb), 0.035), 0 8px 22px rgba(0, 0, 0, 0.14); }
 .logout { position: absolute; right: 12px; bottom: 16px; left: 12px; }
 
 .workspace { min-height: 100vh; margin-left: 260px; padding: 104px 36px 56px; }
@@ -198,10 +206,10 @@ button, input, textarea, select { transition: border-color 150ms ease, backgroun
 .alert.good { border-color: rgba(76, 175, 130, 0.3); background: rgba(24, 72, 51, 0.34); color: #bde9cf; }
 .alert.bad { border-color: rgba(208, 91, 97, 0.32); background: rgba(98, 35, 40, 0.34); color: #ffd3d5; }
 
-.badge { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; color: #d6d7dd; font-size: 12px; white-space: nowrap; }
-.badge.good { border-color: rgba(76, 175, 130, 0.35); color: #a8dfbd; }
-.badge.warn { border-color: rgba(214, 167, 86, 0.38); color: #f2d394; }
-.badge.bad { border-color: rgba(208, 91, 97, 0.35); color: #f6b0b4; }
+.badge { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 3px 8px; color: var(--badge-text); font-size: 12px; white-space: nowrap; }
+.badge.good { border-color: rgba(76, 175, 130, 0.35); color: var(--badge-good); }
+.badge.warn { border-color: rgba(214, 167, 86, 0.38); color: var(--badge-warn); }
+.badge.bad { border-color: rgba(208, 91, 97, 0.35); color: var(--badge-bad); }
 .badge.info { border-color: rgba(135, 149, 245, 0.36); color: var(--accent-text); }
 
 .table-wrap { overflow-x: auto; padding: 0 !important; }
@@ -330,15 +338,15 @@ td a { color: #bec7ff; text-decoration: underline; text-underline-offset: 3px; }
 .product-name-lines { max-width: 330px; color: var(--text-strong); font-weight: 600; }
 .product-name-cell code { color: var(--accent-text); font-size: 11px; }
 .product-name-cell small { max-width: 330px; margin-top: 2px; overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
-.products-table-wrap td:nth-child(2) { vertical-align: middle; text-align: center; }
+
 .product-price-head { text-align: center; }
 .product-price-cell { display: grid; min-width: 190px; justify-items: center; gap: 4px; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .product-price-cell span { display: grid; grid-template-columns: minmax(76px, auto) minmax(72px, auto); align-items: baseline; justify-content: center; gap: 12px; }
 .product-price-cell small { text-align: left; }
 .product-price-cell strong { font-weight: 650; text-align: right; }
 .product-price-cell small { color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
-.products-table-wrap td:nth-child(4) a { color: var(--accent-text); text-decoration: none; }
-.products-table-wrap td:nth-child(4) a:hover { color: #d5dbff; text-decoration: underline; }
+
+
 
 /* 解析问题可能有几十条,自己滚动,别把表格挤出一屏之外。 */
 .price-pdf-issues { max-height: 20vh; overflow-y: auto; }
@@ -529,6 +537,14 @@ td a { color: #bec7ff; text-decoration: underline; text-underline-offset: 3px; }
   --surface-raised: #ffffff;
   --surface-subtle: #f0f2f7;
 
+  --grad-a: #f8f9fc;
+  --grad-b: #eef1f7;
+  --grad-c: #e9ecf4;
+  --nav-active-text: #171b26;
+  --badge-text: #3d4351;
+  --badge-good: #14663f;
+  --badge-warn: #7a5209;
+  --badge-bad: #9c2831;
   --overlay-rgb: 16, 20, 32;
   --text-strong: #10131a;
   --text-soft: #4a5160;
@@ -552,3 +568,50 @@ td a { color: #bec7ff; text-decoration: underline; text-underline-offset: 3px; }
 .product-links-cell a { color: var(--accent-text); text-decoration: none; }
 .product-links-cell a:hover { text-decoration: underline; }
 .theme-toggle { margin-left: auto; }
+
+/**
+ * 产品列表按**类名**定位,不按列序号。
+ *
+ * 之前用 td:nth-child(2) 把第二列居中 —— 那时第二列是价格。列顺序一变,
+ * 居中就落到了「规格 / 属性」上,表头靠左、内容居中,于是整列看着是歪的。
+ * 位置选择器把样式和列序绑死了,加一列就会错一片。
+ */
+.products-table-wrap th, .products-table-wrap td { text-align: left; vertical-align: top; }
+.products-table-wrap .col-product { width: 190px; }
+.products-table-wrap .col-spec { width: 200px; }
+.products-table-wrap .col-desc { width: 260px; }
+.products-table-wrap .col-price { width: 190px; }
+.products-table-wrap .col-links { width: 110px; }
+.products-table-wrap .col-status { width: 96px; }
+.products-table-wrap .col-updated { width: 150px; white-space: nowrap; }
+.products-table-wrap .col-actions { width: 200px; }
+.products-table-wrap td.col-status, .products-table-wrap td.col-updated,
+.products-table-wrap td.col-links, .products-table-wrap td.col-actions { vertical-align: middle; }
+.products-table-wrap .product-price-cell { justify-items: start; min-width: 0; }
+.products-table-wrap table { min-width: 1240px; }
+
+/* 徽章与操作按钮都不该折行 —— 折了就看着像两个控件 */
+.products-table-wrap .col-status .badge { white-space: nowrap; }
+.products-table-wrap .col-actions .row-actions { display: flex; flex-wrap: nowrap; gap: 6px; }
+.products-table-wrap .product-price-cell > span { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; white-space: nowrap; }
+.products-table-wrap .col-price { width: 210px; }
+
+/* 徽章配色随主题走 */
+.tone-success { border-color: color-mix(in srgb, var(--success) 30%, transparent); background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--badge-good); }
+.tone-warning { border-color: color-mix(in srgb, var(--warning) 32%, transparent); background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--badge-warn); }
+
+/**
+ * 固定列宽。auto 布局下声明的宽度只是建议值 —— 8 列合计超过可用宽度时浏览器
+ * 会把列压窄,于是状态徽章折成三行、价格档位也折行。fixed 让宽度确定,横向
+ * 溢出交给容器滚动。
+ */
+.products-table-wrap table { table-layout: fixed; min-width: 1180px; }
+.products-table-wrap .col-product { width: 155px; }
+.products-table-wrap .col-spec { width: 160px; }
+.products-table-wrap .col-desc { width: 195px; }
+.products-table-wrap .col-price { width: 190px; }
+.products-table-wrap .col-links { width: 80px; }
+.products-table-wrap .col-status { width: 100px; }
+.products-table-wrap .col-updated { width: 135px; }
+.products-table-wrap .col-actions { width: 165px; }
+.products-table-wrap .col-status .badge, .products-table-wrap .col-status > div { white-space: nowrap; }
