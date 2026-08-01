@@ -1,31 +1,67 @@
-# 剧本动态化，以及要不要拆成两个服务
+# 剧本热更新机制，以及会话 LRU 能不能进 Redis
 
-> 状态：**方案，未落地**。不要把本文读成对现有代码的描述。
-> 相关：`docs/SKILLS-TOOLS-ROUTING.md`（剧本路由现状）、`docs/PI-AGENT-CORE-AUDIT.md`（会话内核）
+> 状态：**方案，未落地**。不要读成对现有代码的描述。
+> 相关：`docs/SKILLS-TOOLS-ROUTING.md`、`docs/PI-AGENT-CORE-AUDIT.md`
 
-## 一、剧本动态化
+## 一、会话 LRU 进 Redis：不可行，且不必要
 
-### 现状与问题
+### 为什么不可行
 
-剧本是随代码发布的文件：
+LRU 里存的不是数据，是活对象：
 
 ```ts
-// src/brain/skills/loader.ts
-let cached: CustomerSkillsLoad | undefined;
-function loadCustomerSkills() { cached ??= readCustomerSkillsDir(SKILLS_DIR); }
+export interface DispatcherBrain {
+  prompt(text: string): Promise<string>;   // 闭包持有 pi AgentSession
+  followUp(text: string): Promise<void>;
+  dispose(): void;                          // 持有模型连接句柄
+}
 ```
 
-三层限制叠在一起：进程内缓存首次读取后不再看磁盘；文件在 `src/brain/skills/*/SKILL.md`，改一句话要重新构建镜像；`SKILLS_DIR` 指向模块自身目录，容器里就是打包进去的那份。
+`CustomerState` 里还有 `timer: NodeJS.Timeout`。这些都不可序列化——不是设计取舍，是类型上不可能。
 
-这与 `CLAUDE.md` 的一条不变量冲突：
+### 为什么不必要
 
-> **No caching between the admin UI and the brain.** Settings, prices, and catalog are read from the DB on every turn so back-office edits take effect immediately (FR4)。
+它缓存的东西**本来就已经持久化了**。会话是从 PostgreSQL 重建的：`getCompletedConversationHistory` 取历史，`initialHistory` 回灌进新建的 pi 会话。LRU 纯粹是热缓存，作用是省掉每轮重放历史的开销；丢了只是慢，不丢数据。
 
-产品、价格、FAQ、设置全部每轮查库即时生效，**唯独剧本是例外**。当初把剧本当代码资产是合理的（启动自检也按「部署事故」而非「运行时数据」设计）；但要给不同商家配不同话术，这个例外就站不住。
+所以多实例要解决的从来不是「会话去哪」，而是下面三件——**它们才是真的会出错的地方**。
 
-### 方案
+### 多实例真正会坏的三处
 
-**1. 建表，把现有文件灌进去当种子**
+现在这三处都是进程内状态，多实例下直接失效：
+
+| 位置 | 现状 | 多实例下的后果 |
+|---|---|---|
+| `CustomerState.running` | 进程内布尔 | 两个实例同时为一个客户跑 turn → **回复交错** |
+| `CustomerState.buffer` + `timer` | 进程内 debounce | 同一批消息被两个实例各自合并 → **客户收到两条回复** |
+| `PQueue(maxConcurrentTurns)` | 进程内限流 | 实际并发变成 N × 5 → **模型配额被打爆** |
+
+第一条是正确性问题，不是性能问题。
+
+### 两个可行方向
+
+**方向 A：入口按 `waId` 哈希做粘性路由（推荐）**
+
+同一客户永远落到同一实例，上面三处进程内状态**全部继续有效，dispatcher 一行不用改**。Redis 只在你确实需要全局限流时才用得上。
+
+代价：实例增减时哈希环变动，部分客户的会话会重建一次——而重建本来就是支持的路径（消息数超限时就会重建），不是新风险。
+
+**方向 B：状态外置到 Redis**
+
+`running` 改成带 TTL 的分布式锁，`buffer` 改成 Redis list，限流改成分布式信号量。AgentSession 仍留在进程内，客户漂到新实例时按现有逻辑从 PG 重建。
+
+代价：dispatcher 那 319 行里最讲究的部分（去抖合并、turn 进行中转 `followUp`）要重写成分布式版本，而这部分现在有完整测试覆盖、且是「零串线」压测的主体。
+
+**建议 A。** B 的收益只有「不依赖 LB 配置」，代价是重写系统里并发语义最微妙的一块。
+
+---
+
+## 二、剧本热更新机制
+
+### 目标
+
+后台改完剧本，**不重启**、不等 LRU 过期，下一条消息就用新的。同时满足：不给每轮对话增加可观延迟；单实例现在能用，将来多实例也能用。
+
+### 存储
 
 ```sql
 CREATE TABLE skills (
@@ -36,124 +72,95 @@ CREATE TABLE skills (
   status      text NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
   updated_at  bigint NOT NULL
 );
+
+-- 全局版本号:任何一次剧本写入都自增。兜底通路靠它判断"要不要重读"
+CREATE TABLE skills_version (
+  id      smallint PRIMARY KEY CHECK (id = 1),
+  version bigint NOT NULL DEFAULT 1
+);
 ```
 
-迁移里把 `conversation / pricing / product-facts / quality-coa / knowledge-rag / handoff` 六个 `SKILL.md` 的 frontmatter 与正文灌入，医药商家迁移后行为不变。
+迁移里把现有六个 `SKILL.md` 的 frontmatter 与正文灌入，医药商家迁移后行为不变。
 
-**2. 加载器改查库**
+### 加载：带版本的进程内缓存
 
-`listCustomerSkills()` 去掉进程缓存，改为查库——与产品/价格同一条 FR4 规则。`formatLoadSkillResult` 每次调用都取最新正文。
+```ts
+let cached: { version: bigint; skills: CustomerSkillMeta[] } | undefined;
 
-**3. `load_skill` 的枚举改动态**
+async function loadCustomerSkills(db: SqlClient): Promise<CustomerSkillMeta[]> {
+  const version = await currentSkillsVersion(db);   // SELECT version FROM skills_version
+  if (cached?.version === version) return cached.skills;
+  cached = { version, skills: await readSkillsFromDb(db) };
+  return cached.skills;
+}
+```
 
-现在参数枚举来自 `CUSTOMER_SKILL_NAMES` 常量。改成按库里 `status='active'` 的剧本生成，走 `lookup_verified_fact` 的 `factKinds` 同一模式：由 `runtime.ts` 在建会话时查一次传进 `createCustomerTools`。
+版本查询是主键单行读，比每次全表读剧本正文便宜得多。**这一层保证了正确性**：无论通知有没有到，最多落后一次查询。
 
-**4. 启动自检改判据**
+### 失效：NOTIFY 走快路，版本查询兜底
 
-`assertCustomerSkillsHealthy()` 保留，但从「文件是否存在」变成「必备剧本是否在库且启用」。缺失仍然 fail-fast——剧本没了 bot 照常回话但没了剧本，是最难从日志里看出来的故障。
+用 PostgreSQL 的 `LISTEN/NOTIFY`，不引入 Redis——我们已经有 PG，`pg` 驱动原生支持，而且**所有监听者都会收到**，天然支持多实例。
 
-### 生效粒度（关键，别想当然）
+后台保存剧本时，在同一个事务里：
 
-改动传播的时机**不是一个**，取决于改的是哪一部分：
+```sql
+UPDATE skills SET ... WHERE name = $1;
+UPDATE skills_version SET version = version + 1 WHERE id = 1;
+NOTIFY skills_changed;
+```
+
+agent 侧用一条**专用连接**监听（`LISTEN` 是连接级状态，不能从 Pool 里借，用完还回去就没了）：
+
+```ts
+const listener = new Client({ connectionString });
+await listener.connect();
+await listener.query("LISTEN skills_changed");
+listener.on("notification", () => {
+  clearCustomerSkillsCache();      // 已有,原来是测试辅助,升为生产 API
+  dispatcher.resetSessions();      // 已有,后台改设置/改产品就是走这条
+});
+```
+
+**两条通路各司其职**：NOTIFY 让改动毫秒级到达；版本号保证连接断了也不会一直用旧数据（重连后下一次加载自然发现版本变了）。缺任何一条都不完整——只有 NOTIFY 会在断连时静默失效，只有版本号则要么延迟要么频繁查询。
+
+### 传播：为什么还要 `resetSessions()`
+
+这是最容易想当然的一处。改动生效的时机**不是一个**：
 
 | 改什么 | 何时生效 | 为什么 |
 |---|---|---|
-| 剧本正文 | **立即** | `load_skill` 每次调用都查库 |
+| 剧本正文 | **立即** | `load_skill` 每次调用都走加载器 |
 | 剧本目录（名称+描述） | **会话重建后** | 目录拼进 system prompt，而 prompt 在建会话时定型 |
-| `load_skill` 参数枚举 | **会话重建后** | 同上，工具在建会话时构造 |
+| `load_skill` 参数枚举 | **会话重建后** | 工具同样在建会话时构造 |
 
-不主动干预的话，正在聊的客户要等 LRU **2 小时空闲逐出**，或消息数越过 `contextMessageLimit` 触发重建。
+不清空会话的话，正在聊的客户要等 LRU **2 小时空闲逐出**、或消息数越过 `contextMessageLimit` 才会看到新目录。
 
-**让目录也立即生效的机制已经现成**——后台改设置/改产品就是这么做的：
+`dispatcher.resetSessions()` 清空 LRU，下一条消息即用新目录重建会话。**这条链路已经通了**——后台改设置、改产品目录就是这么做的：
 
 ```ts
 onSettingsUpdated: () => { refreshRuntimeSettings().then(() => dispatcher.resetSessions()); }
 onCatalogChanged: async () => { dispatcher.resetSessions(); ... }
 ```
 
-保存剧本时触发 `onSkillsChanged` → `resetSessions()` 清空会话 LRU，下一条消息即用新目录重建。**这是本方案里最省事的一步，链路已经通了。**
+剧本只是接上同一条路。
+
+### 配套改动
+
+- `load_skill` 的参数枚举从 `CUSTOMER_SKILL_NAMES` 常量改为按库里 `status='active'` 生成，走 `lookup_verified_fact` 的 `factKinds` 同一模式（建会话时查一次传进 `createCustomerTools`）
+- `assertCustomerSkillsHealthy()` 保留 fail-fast，判据从「文件是否存在」改为「必备剧本是否在库且启用」——剧本没了 bot 照常回话但没了剧本，是最难从日志看出来的故障
+- 后台剧本编辑页，带 `formatSkillCatalog()` 的实时预览
 
 ---
 
-## 二、要不要拆成 agent 服务 + 后台服务
+## 三、落地次序
 
-### 结论先说
+1. `skills` + `skills_version` 表，迁移灌种子
+2. 加载器改查库 + 版本缓存（**剧本正文即时生效**）
+3. `load_skill` 枚举动态化 + 启动自检改判据
+4. LISTEN/NOTIFY 监听器 + `onSkillsChanged` → `resetSessions()`（**目录即时生效**）
+5. 后台编辑页
 
-**有必要隔离，但不必现在拆成两个服务。** 先用 worker 线程解决实测到的问题；真要拆，只拆后台，且 agent 保持单实例。
-
-### 支持拆分的实证
-
-不是理论推演，是代码里能确认的两条：
-
-**1. 后台的重活会阻塞客户回复。** Node 单线程，而这些是 CPU 密集且同步的：
-
-- `src/admin/import.ts:57` — `XLSX.read(buffer, ...)` 同步解析整个工作簿
-- `pdf-parse` 抽取 PDF 文本，同样 CPU 密集
-
-大表导入或大 PDF 解析期间，事件循环被占住，**正在等回复的客户一起卡住**。嵌入调用是网络 I/O（异步），不在此列。
-
-**2. 索引调度器跑在同一进程。** `runtime.ts` 起了 `startIndexScheduler(db, ..., 30_000, ...)`，每 30 秒轮询队列做嵌入。它本身不阻塞，但和对话抢同一个进程的资源与错误边界。
-
-### 反对现在拆的理由
-
-**会话状态在进程内。** 活跃 `AgentSession` 存在一个 200 条、2 小时 TTL 的内存 LRU 里。这决定了：
-
-- **拆后台 → agent 仍单实例：没问题**，LRU 照旧
-- **把 agent 扩成多实例：代价很大** —— 同一客户必须命中同一实例，否则每条消息都要重建会话（回灌历史 + 重建 pi 会话）。要么做粘性路由，要么把会话状态外置，两条都不便宜
-
-所以「拆服务」和「扩 agent」是两件事，别混为一谈。前者便宜，后者昂贵。
-
-**热更新不构成拆分理由。** 你提到「改了 skills 表热更新 agent 服务」——这是拆分之后**必须解决**的问题，不是拆分的收益。而且它很好解决（见下），不该反过来当作拆分的动机。
-
-### 建议的次序
-
-**第一步：worker 线程隔离解析（推荐先做）**
-
-把 `XLSX.read` 与 `pdf-parse` 放进 `node:worker_threads`。解决了实测到的唯一硬问题，运维形态不变，本地开发、docker-compose、测试全都不用改。约一天工作量。
-
-**第二步：真要拆，只拆后台**
-
-```
-agent 服务    webhook + dispatch + brain + 工具        单实例
-后台服务      admin API + 导入解析 + 索引调度器         可独立扩缩
-共享          同一个 PostgreSQL
-```
-
-收益：解析和索引彻底离开对话进程；后台可以只挂内网，agent 单独暴露；两边独立发版。
-
-代价：`resetSessions()` 从进程内函数调用变成跨进程通知，docker-compose 与部署脚本变复杂，本地开发要起两个进程。
-
-**跨进程热更新用 PostgreSQL 的 LISTEN/NOTIFY，不要引入 Redis。**
-
-我们已经有 PG，`pg` 驱动原生支持。后台改完剧本：
-
-```sql
-NOTIFY brain_reload, 'skills';
-```
-
-agent 侧用一个**专用连接**（不能用 Pool 里的连接，`LISTEN` 是连接级状态）监听，收到就调 `dispatcher.resetSessions()`。语义与现在的进程内回调完全一致，只是跨了进程边界，且不多一个中间件。
-
-### 什么时候值得走第二步
-
-现在不值得——单商家、单实例，worker 线程就够。出现下面任一条再拆：
-
-- 后台使用频繁到即使解析已隔离，仍与对话抢资源
-- 需要把后台放进内网、agent 暴露公网的安全边界
-- 后台发版频率明显高于 agent（做通用化产品后很可能出现）
-
----
-
-## 三、落地清单
-
-按依赖排序，每步独立可交付：
-
-1. `skills` 表 + 迁移灌种子 + 加载器改查库（剧本正文即时生效）
-2. `load_skill` 枚举动态化 + 启动自检改判据
-3. 后台剧本编辑页 + `onSkillsChanged` → `resetSessions()`（目录即时生效）
-4. worker 线程隔离 `XLSX.read` / `pdf-parse`
-5. （按需）拆后台服务 + LISTEN/NOTIFY 替代进程内回调
-
-前三步是「剧本动态化」，第四步是「别让后台卡住对话」，第五步才是拆分——**前四步做完之后再判断第五步是否还有必要**。
+1–3 步做完，正文已经能动态改；第 4 步才让目录也即时。
 
 ### 验证方式
 
@@ -164,4 +171,4 @@ npx vitest run test/brain/skills.test.ts          # 剧本加载与自检主回�
 npx tsx scripts/chat-eval.ts --scenarios=coa      # 改完剧本跑一轮,确认路由没坏
 ```
 
-第 3 步需要一条新测试：后台改完剧本后，**不重启**、下一轮对话拿到的是新目录——这是「动态生效」唯一可信的证据，人工点一遍不算。
+**第 4 步必须有一条新测试**：改完剧本、**不重启**，下一轮对话拿到的是新目录。这是「热更新」唯一可信的证据，人工点一遍不算。测试里可以直接对 dispatcher 断言，不必真起两个进程。
