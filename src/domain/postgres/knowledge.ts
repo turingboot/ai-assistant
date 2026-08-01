@@ -1,4 +1,5 @@
 import type { PostgresDatabase, SqlClient } from "../../db/postgres.js";
+import { listAttributeDefs } from "./attributes.js";
 import { buildChunks, expandKnowledgeSearchTerms, extractDocumentTags, extractTags, mergeTags, type IndexQueueEntry, type KnowledgeDocument, type KnowledgeHit, type KnowledgeScope, type KnowledgeSearchResult } from "../knowledge.js";
 import { normalizeText } from "../faqSearch.js";
 
@@ -26,7 +27,9 @@ export async function importKnowledgeDocument(db: PostgresDatabase, input: { sco
     // `retrieve_knowledge` permanently dead, precisely for the documents it
     // exists to handle. Fall back to a title-only chunk so the batch number in
     // the filename still finds it.
-    const chunks = buildChunks(title, content);
+    // 商家自配的标签维度与内置抽取器叠加(见 008 迁移)
+    const tagDimensions = (await listAttributeDefs(client, "tag")).map((def) => ({ key: def.key, pattern: def.pattern }));
+    const chunks = buildChunks(title, content, tagDimensions);
     if (chunks.length === 0) {
       chunks.push({ kind: "text", content: title, tags: [] });
     }

@@ -15,6 +15,7 @@ import { createLogger } from "./log.js";
 import type { Database } from "./db/database.js";
 import { createBrainSession } from "./brain/agent.js";
 import { createCustomerTools } from "./brain/tools/index.js";
+import { listFactTypes } from "./domain/postgres/documentTemplates.js";
 import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
 import { extractAuthorizedShippingPolicyAmounts, extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
@@ -160,7 +161,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           model,
           modelRuntime,
           systemPrompt: await currentSystemPrompt(),
-          tools: createCustomerTools({ db, waId, ...(semanticSearch ? { semanticSearch } : {}) }),
+          // 每轮都查:后台加了单据模板,下一轮就能查它产出的事实(FR4)
+          tools: createCustomerTools({ db, waId, factKinds: await listFactTypes(db), ...(semanticSearch ? { semanticSearch } : {}) }),
           initialHistory,
         });
         return { session, rebuildAt: sessionRebuildMessageLimit(replayLimit) };
