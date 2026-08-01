@@ -161,7 +161,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           model,
           modelRuntime,
           systemPrompt: await currentSystemPrompt(),
-          // 每轮都查:后台加了单据模板,下一轮就能查它产出的事实(FR4)
+          // 与 systemPrompt / replayLimit 同一节奏:每次建/重建会话时查一遍。
+          // 不是每轮 —— 后台新增的单据模板要等这个客户的会话被重建或逐出才进
+          // 枚举。工具本身每次调用都查库,所以数据是新的,变的只是可选 kind。
           tools: createCustomerTools({ db, waId, factKinds: await listFactTypes(db), ...(semanticSearch ? { semanticSearch } : {}) }),
           initialHistory,
         });
