@@ -21,9 +21,3 @@ export interface Database extends SqlClient {
   withTransaction<T>(operation: (client: SqlClient) => Promise<T>): Promise<T>;
 }
 
-/**
- * Transitional compile-time shape for deprecated synchronous repositories.
- * The production application never constructs this type; all runtime storage
- * uses the asynchronous PostgreSQL interface above.
- */
-export type LegacySynchronousDatabase = any;

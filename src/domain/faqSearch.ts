@@ -23,7 +23,6 @@
  * 后续若命中率不达标,升级路径:接 Voyage/OpenAI 嵌入 API 叠加向量召回,
  * 本文件的对外接口不用改。
  */
-import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 import type { Faq } from "./faqs.js";
 
 const DEFAULT_THRESHOLD = 0.18;
@@ -131,62 +130,4 @@ export function similarity(a: string, b: string): number {
     if (setB.has(token)) intersection++;
   }
   return (2 * intersection) / (setA.size + setB.size);
-}
-
-/**
- * @param searchTerms 客户原话 + 模型给的中文归一化查询词(可多个);取各项最高分
- */
-export function searchFaqsScored(
-  db: Db,
-  searchTerms: readonly string[],
-  options: SearchOptions = {},
-): ScoredFaq[] {
-  const { threshold = DEFAULT_THRESHOLD, limit = RESULT_LIMIT } = options;
-  const terms = searchTerms.map((t) => t.trim()).filter((t) => t.length > 0);
-  if (terms.length === 0) return [];
-
-  const rows = db
-    .prepare("SELECT id, question, answer, status, product_code AS productCode, updated_at AS updatedAt FROM faqs WHERE status = 'active'")
-    .all() as Array<Faq & { updatedAt: number }>;
-  if (rows.length === 0) return [];
-
-  // IDF 基于问题语料统计——答案通常更长,混进来会稀释区分度
-  const questionTokens = rows.map((faq) => tokenizeForSearch(faq.question));
-  const idf = buildIdf(questionTokens);
-  const fallbackIdf = Math.log((rows.length + 1) / 0.5);
-
-  const termVectors = terms.map((term) => weightedVector(tokenizeForSearch(term), idf, fallbackIdf));
-
-  const ranked = rows
-    .map((faq, index) => {
-      const questionVector = weightedVector(questionTokens[index]!, idf, fallbackIdf);
-      const answerVector = weightedVector(tokenizeForSearch(faq.answer), idf, fallbackIdf);
-      const baseScore = Math.max(
-        ...termVectors.map((termVector) =>
-          Math.max(
-            cosine(termVector, questionVector),
-            cosine(termVector, answerVector) * ANSWER_WEIGHT,
-          ),
-        ),
-      );
-      return { ...faq, score: baseScore };
-    })
-    .filter((faq) => faq.score >= threshold)
-    .sort((a, b) => {
-      const scoreDelta = b.score - a.score;
-      // Identical questions can differ by machine precision after cosine math.
-      if (Math.abs(scoreDelta) > Number.EPSILON * 10) return scoreDelta;
-      return b.updatedAt - a.updatedAt || b.id - a.id;
-    });
-
-  const seenQuestions = new Set<string>();
-  const results: ScoredFaq[] = [];
-  for (const { updatedAt: _updatedAt, ...faq } of ranked) {
-    const key = normalizeText(faq.question);
-    if (seenQuestions.has(key)) continue;
-    seenQuestions.add(key);
-    results.push(faq);
-    if (results.length >= limit) break;
-  }
-  return results;
 }

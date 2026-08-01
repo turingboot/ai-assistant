@@ -4,7 +4,6 @@
  * 存库而非环境变量,因为运营要能自己改且**立即生效**。读取方每次用时都查库,
  * 不缓存——和产品/价格一样,靠「没有缓存」保证即时生效。
  */
-import type { LegacySynchronousDatabase as Db } from "../db/database.js";
 
 export const SETTING_DEFAULTS = {
   delayMinMs: "2000",
@@ -27,29 +26,4 @@ export const SETTING_DEFAULTS = {
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;
 
-export function getSetting(db: Db, key: SettingKey, fallback?: string): string {
-  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as
-    | { value: string }
-    | undefined;
-  return row?.value ?? fallback ?? SETTING_DEFAULTS[key];
-}
 
-export function getSettingNumber(db: Db, key: SettingKey, fallback?: number): number {
-  const n = Number(getSetting(db, key, fallback?.toString()));
-  return Number.isFinite(n) ? n : (fallback ?? Number(SETTING_DEFAULTS[key]));
-}
-
-export function setSetting(db: Db, key: SettingKey, value: string): void {
-  db.prepare(
-    `INSERT INTO settings (key, value) VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-  ).run(key, value);
-}
-
-export function getAllSettings(db: Db): Record<SettingKey, string> {
-  const result = {} as Record<SettingKey, string>;
-  for (const key of Object.keys(SETTING_DEFAULTS) as SettingKey[]) {
-    result[key] = getSetting(db, key);
-  }
-  return result;
-}
