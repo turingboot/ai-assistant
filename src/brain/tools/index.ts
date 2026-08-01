@@ -30,7 +30,7 @@ import { recordToolCall } from "../../domain/postgres/conversations.js";
 import { getPublishedPrices } from "../../domain/postgres/priceVersions.js";
 import { createLogger } from "../../log.js";
 import type { BrainTool } from "../agent.js";
-import { formatLoadSkillResult } from "../skills/loader.js";
+import { CUSTOMER_SKILL_NAMES, formatLoadSkillResult } from "../skills/loader.js";
 
 export interface CustomerToolContext {
   db: Database | SqlClient;
@@ -123,10 +123,16 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const loadSkill: BrainTool = {
     name: "load_skill",
     label: "Load skill playbook",
-    description:
-      "Load a customer-service skill playbook by name (pricing, product-facts, quality-coa, knowledge-rag, handoff, conversation). Returns playbook text only; does not query business data.",
+    description: `Load a customer-service skill playbook by name (${CUSTOMER_SKILL_NAMES.join(", ")}). Returns playbook text only; does not query business data.`,
     parameters: Type.Object({
-      name: Type.String({ description: "Skill name, e.g. pricing or quality-coa" }),
+      // An enum, not a free string: load_skill is usually a turn's first call,
+      // so an invented name costs the customer a whole round-trip. The schema
+      // constrains it up front; formatLoadSkillResult still rejects unknown
+      // names because not every provider enforces enums.
+      name: Type.String({
+        enum: [...CUSTOMER_SKILL_NAMES],
+        description: "Skill name, e.g. pricing or quality-coa",
+      }),
     }),
     execute: async (_id: string, params: { name: string }) => text(formatLoadSkillResult(params.name)),
   };

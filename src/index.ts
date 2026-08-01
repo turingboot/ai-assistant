@@ -6,10 +6,15 @@ import { createPostgresDb } from "./db/postgres.js";
 import type { Database } from "./db/database.js";
 import { createGraphClient } from "./channel/graph.js";
 import { resolveModel } from "./brain/model.js";
+import { assertCustomerSkillsHealthy } from "./brain/skills/loader.js";
 import { createRuntime } from "./runtime.js";
 
 const config = loadConfig(process.env);
 const log = createLogger(config.logLevel);
+
+// 在 db / model 之前:纯文件系统校验,是最便宜的失败点。剧本缺失只会让 catalog
+// 静默变短,bot 照常回话却没了剧本,所以必须在开始收消息前就炸掉。
+assertCustomerSkillsHealthy();
 
 if (!config.databaseUrl) {
   throw new Error("DATABASE_URL is required. PostgreSQL is the only supported database backend.");

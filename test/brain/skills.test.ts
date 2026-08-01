@@ -1,10 +1,19 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  CUSTOMER_SKILL_NAMES,
+  assertCustomerSkillsHealthy,
   formatLoadSkillResult,
   formatSkillCatalog,
   listCustomerSkills,
+  readCustomerSkillsDir,
+  validateCustomerSkills,
 } from "../../src/brain/skills/loader.js";
 import { buildSystemPrompt } from "../../src/brain/prompt.js";
+import { createCustomerTools } from "../../src/brain/tools/index.js";
+import type { SqlClient } from "../../src/db/database.js";
 
 describe("customer skills loader", () => {
   it("loads playbooks with language-neutral descriptions", () => {
@@ -90,5 +99,99 @@ describe("customer skills loader", () => {
     expect(structural).toMatch(/^1\.[^\n]*language of the customer's latest message/mu);
     // 内部资料是中文这件事,不能成为用中文回复的理由
     expect(structural).toMatch(/never a reason to answer in Chinese/iu);
+  });
+});
+
+/**
+ * 启动自检。存在理由:剧本可以整个消失而进程不报错,catalog 只是静默变短,
+ * bot 照常回话——线上表现为「这个场景突然不按剧本走」,日志里看不出异常。
+ *
+ * 两条丢弃路径的信号强度不同,下面两个用例分别钉住(实测,非推测):
+ *  - description 缺失:pi 发 warning 后丢弃 → 靠 diagnostics 能发现
+ *  - 目录读不到:pi 的扫描包在空 catch 里,零 skill 且零 diagnostic → 只能靠预期清单
+ */
+describe("customer skills startup check", () => {
+  function fixtureSkillsDir(files: Record<string, string>): string {
+    const dir = mkdtempSync(join(tmpdir(), "ai-assistant-skills-"));
+    for (const [relative, content] of Object.entries(files)) {
+      const full = join(dir, relative);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content, "utf8");
+    }
+    return dir;
+  }
+
+  it("this build's own skills pass the check", () => {
+    expect(() => assertCustomerSkillsHealthy()).not.toThrow();
+  });
+
+  it("CUSTOMER_SKILL_NAMES stays in sync with the directory", () => {
+    const onDisk = listCustomerSkills().map((skill) => skill.name).sort();
+    expect([...CUSTOMER_SKILL_NAMES].sort()).toEqual(onDisk);
+  });
+
+  it("surfaces the warning pi raises before dropping a description-less skill", () => {
+    const dir = fixtureSkillsDir({ "pricing/SKILL.md": "---\nname: pricing\n---\n\nbody\n" });
+    const load = readCustomerSkillsDir(dir);
+
+    // pi 有话说,只是以前被 loader 丢掉了
+    expect(load.skills).toHaveLength(0);
+    expect(load.diagnostics).toEqual([
+      expect.objectContaining({ type: "warning", message: "description is required" }),
+    ]);
+
+    expect(validateCustomerSkills(load, ["pricing"])).toEqual([
+      expect.stringContaining('missing skill "pricing"'),
+      expect.stringContaining("description is required"),
+    ]);
+  });
+
+  it("catches an unreadable skills directory, which pi reports as nothing at all", () => {
+    const load = readCustomerSkillsDir(join(tmpdir(), "ai-assistant-skills-absent-on-purpose"));
+
+    // 零 skill、零 diagnostic:这条路径上 diagnostics 救不了,只有预期清单能
+    expect(load.skills).toHaveLength(0);
+    expect(load.diagnostics).toHaveLength(0);
+
+    expect(validateCustomerSkills(load, ["pricing"]).join("\n")).toContain('missing skill "pricing"');
+  });
+
+  it("honours disable-model-invocation the way pi's formatSkillsForPrompt does", () => {
+    const dir = fixtureSkillsDir({
+      "pricing/SKILL.md":
+        "---\nname: pricing\ndescription: quotes\ndisable-model-invocation: true\n---\n\nbody\n",
+      "handoff/SKILL.md": "---\nname: handoff\ndescription: escalation\n---\n\nbody\n",
+    });
+    expect(readCustomerSkillsDir(dir).skills.map((skill) => skill.name)).toEqual(["handoff"]);
+  });
+
+  it("flags a skill directory nobody registered", () => {
+    const dir = fixtureSkillsDir({
+      "rogue/SKILL.md": "---\nname: rogue\ndescription: unregistered playbook\n---\n\nbody\n",
+    });
+    expect(validateCustomerSkills(readCustomerSkillsDir(dir), []).join("\n")).toContain(
+      'unregistered skill "rogue"',
+    );
+  });
+});
+
+describe("load_skill schema", () => {
+  it("constrains name to the registered skills so a wrong guess cannot cost a turn", () => {
+    // 只断言静态 schema,不触库:构造期不查询,execute 才会用到 db
+    const db = {
+      query: async () => {
+        throw new Error("schema assertions must not query");
+      },
+    } as unknown as SqlClient;
+    const loadSkill = createCustomerTools({ db, waId: "8613800000000" }).find(
+      (tool) => tool.name === "load_skill",
+    );
+
+    const schema = loadSkill?.parameters as { properties: { name: { enum?: string[] } } };
+    expect(schema.properties.name.enum).toEqual([...CUSTOMER_SKILL_NAMES]);
+    // 工具描述与枚举同源,不再各写一份名单
+    for (const name of CUSTOMER_SKILL_NAMES) {
+      expect(loadSkill?.description).toContain(name);
+    }
   });
 });
