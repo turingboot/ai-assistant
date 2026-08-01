@@ -1,11 +1,11 @@
-# 剧本热更新机制，以及会话 LRU 能不能进 Redis
+# 剧本热更新机制，以及多实例下的会话状态
 
 > 状态：**方案，未落地**。不要读成对现有代码的描述。
 > 相关：`docs/SKILLS-TOOLS-ROUTING.md`、`docs/PI-AGENT-CORE-AUDIT.md`
 
-## 一、会话 LRU 进 Redis：不可行，且不必要
+## 一、会话 LRU 不能外置，也不必外置
 
-### 为什么不可行
+### 为什么不能外置
 
 LRU 里存的不是数据，是活对象：
 
@@ -19,7 +19,7 @@ export interface DispatcherBrain {
 
 `CustomerState` 里还有 `timer: NodeJS.Timeout`。这些都不可序列化——不是设计取舍，是类型上不可能。
 
-### 为什么不必要
+### 为什么不必外置
 
 它缓存的东西**本来就已经持久化了**。会话是从 PostgreSQL 重建的：`getCompletedConversationHistory` 取历史，`initialHistory` 回灌进新建的 pi 会话。LRU 纯粹是热缓存，作用是省掉每轮重放历史的开销；丢了只是慢，不丢数据。
 
@@ -37,21 +37,13 @@ export interface DispatcherBrain {
 
 第一条是正确性问题，不是性能问题。
 
-### 两个可行方向
+### 解法：入口按 `waId` 哈希做粘性路由
 
-**方向 A：入口按 `waId` 哈希做粘性路由（推荐）**
-
-同一客户永远落到同一实例，上面三处进程内状态**全部继续有效，dispatcher 一行不用改**。Redis 只在你确实需要全局限流时才用得上。
+同一客户永远落到同一实例，上面三处进程内状态**全部继续有效，dispatcher 一行不用改**。
 
 代价：实例增减时哈希环变动，部分客户的会话会重建一次——而重建本来就是支持的路径（消息数超限时就会重建），不是新风险。
 
-**方向 B：状态外置到 Redis**
-
-`running` 改成带 TTL 的分布式锁，`buffer` 改成 Redis list，限流改成分布式信号量。AgentSession 仍留在进程内，客户漂到新实例时按现有逻辑从 PG 重建。
-
-代价：dispatcher 那 319 行里最讲究的部分（去抖合并、turn 进行中转 `followUp`）要重写成分布式版本，而这部分现在有完整测试覆盖、且是「零串线」压测的主体。
-
-**建议 A。** B 的收益只有「不依赖 LB 配置」，代价是重写系统里并发语义最微妙的一块。
+另一条路是把这三处状态外置到共享存储（分布式锁 + 共享缓冲 + 分布式信号量），好处是不依赖负载均衡配置。但那意味着重写 dispatcher 里最讲究的一段——去抖合并、turn 进行中转 `followUp`——而这段现在有完整测试覆盖，还是「零串线」压测的主体。收益不抵代价，**不做**。
 
 ---
 
@@ -99,7 +91,7 @@ async function loadCustomerSkills(db: SqlClient): Promise<CustomerSkillMeta[]> {
 
 ### 失效：NOTIFY 走快路，版本查询兜底
 
-用 PostgreSQL 的 `LISTEN/NOTIFY`，不引入 Redis——我们已经有 PG，`pg` 驱动原生支持，而且**所有监听者都会收到**，天然支持多实例。
+用 PostgreSQL 的 `LISTEN/NOTIFY`，不引入任何额外中间件 —— 我们已经有 PG，`pg` 驱动原生支持，而且**所有监听者都会收到**，天然支持多实例。
 
 后台保存剧本时，在同一个事务里：
 
