@@ -39,6 +39,7 @@ import { syncCurrentPricesToProducts } from "./domain/postgres/priceVersions.js"
 import { backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "./domain/postgres/documentFacts.js";
 import {
   rebuildCoaKnowledgeChunks,
+  rebuildHplcKnowledgeChunks,
   indexActiveKnowledgeDocuments,
   indexKnowledgeDocument,
   enqueueDocumentIndex,
@@ -96,6 +97,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   if (backfilledDocuments > 0) log.info({ documents: backfilledDocuments }, "backfilled document analysis");
   const rebuiltCoaChunks = await rebuildCoaKnowledgeChunks(db);
   if (rebuiltCoaChunks > 0) log.info({ documents: rebuiltCoaChunks }, "rebuilt COA knowledge chunks");
+  const rebuiltHplcChunks = await rebuildHplcKnowledgeChunks(db);
+  if (rebuiltHplcChunks > 0) log.info({ documents: rebuiltHplcChunks }, "rebuilt HPLC knowledge chunks");
   const refreshedQualityDocuments = await refreshQualityDocumentAnalyses(db);
   if (refreshedQualityDocuments > 0) log.info({ documents: refreshedQualityDocuments }, "refreshed quality document facts");
 

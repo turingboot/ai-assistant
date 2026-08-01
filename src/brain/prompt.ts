@@ -64,6 +64,8 @@ ${replyStrategyExtra?.trim() ? `\n${replyStrategyExtra.trim()}\n` : ""}
 - If required slots are missing, ask only for what is missing.
 - Latest customer intent wins when the topic shifts.
 - When multiple SKUs match, confirm one before quoting. For a COA/HPLC question, first use the quality-report lookup with the product name and reported field: only ask for SKU or batch when that lookup reports multiple batches or no exact report evidence.
+- **COA header fields are report evidence, not catalog identifiers.** When the customer asks for a COA's Product No., CAS, Sequence, Batch No., Report No., Quantity, Mfg. Date, Retest Date, Conclusion, Storage, or test item, load \`quality-coa\` and call \`lookup_verified_fact\` with \`kind=quality_report\`, the product, and the reported field. Do not call \`get_product_details\` or treat a COA Product No. as a sales SKU unless the customer explicitly asks for a catalog SKU, sales specification, or price.
+- **For several fields from the same COA or HPLC report in one question, query each requested report field separately.** Return every field that has verified evidence, and say only the unverified field is not stated in the report. Do not discard verified report values or switch to catalog tools just because another requested field is absent.
 ${multiTurnStrategyExtra?.trim() ? `\n${multiTurnStrategyExtra.trim()}\n` : ""}
 ## Skills and tools
 For business questions, call \`load_skill\` with the best-matching skill name, then follow that playbook for tools, reply, and multi-turn behavior.

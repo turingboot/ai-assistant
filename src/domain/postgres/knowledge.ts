@@ -1,5 +1,5 @@
 import type { PostgresDatabase, SqlClient } from "../../db/postgres.js";
-import { buildChunks, extractDocumentTags, extractTags, mergeTags, type IndexQueueEntry, type KnowledgeDocument, type KnowledgeHit, type KnowledgeScope, type KnowledgeSearchResult } from "../knowledge.js";
+import { buildChunks, extractDocumentTags, extractTags, mergeTags, withHplcChunkContext, type HplcChunkIdentity, type IndexQueueEntry, type KnowledgeDocument, type KnowledgeHit, type KnowledgeScope, type KnowledgeSearchResult } from "../knowledge.js";
 import { normalizeText } from "../faqSearch.js";
 
 export type { IndexQueueEntry, KnowledgeDocument, KnowledgeHit, KnowledgeScope, KnowledgeSearchResult };
@@ -31,6 +31,34 @@ export async function importKnowledgeDocument(db: PostgresDatabase, input: { sco
     }
     return documentId;
   });
+}
+
+/**
+ * Add a confirmed product identity to every HPLC chunk after the report has
+ * been linked to a COA. The original document content stays untouched; only
+ * the retrieval representation gains the cross-document context.
+ */
+export async function applyHplcChunkIdentity(
+  db: SqlClient,
+  documentId: number,
+  identity: HplcChunkIdentity,
+): Promise<void> {
+  const chunks = (await db.query<{ id: string; content: string; page_number: number | null }>(
+    "SELECT id, content, page_number FROM knowledge_chunks WHERE document_id = $1 AND chunk_kind = 'hplc_report' ORDER BY chunk_index",
+    [documentId],
+  )).rows;
+  if (chunks.length === 0) return;
+  for (const chunk of chunks) {
+    const chunkId = Number(chunk.id);
+    const content = withHplcChunkContext(chunk.content, identity, chunk.page_number ?? undefined);
+    if (content !== chunk.content) {
+      await db.query("UPDATE knowledge_chunks SET content = $1 WHERE id = $2", [content, chunkId]);
+      await db.query("DELETE FROM knowledge_chunk_terms WHERE chunk_id = $1", [chunkId]);
+      for (const term of new Set(tokenizeForSearch(content))) {
+        await db.query("INSERT INTO knowledge_chunk_terms (chunk_id, term) VALUES ($1, $2) ON CONFLICT DO NOTHING", [chunkId, term]);
+      }
+    }
+  }
 }
 
 export async function deleteKnowledgeDocument(db: SqlClient, documentId: number, index?: AsyncSemanticIndex): Promise<void> {
@@ -82,6 +110,66 @@ export async function retrieveKnowledge(db: SqlClient, searchTerms: readonly str
     WHERE d.status = 'active' AND d.scope = ANY($1::text[]) AND t.term = ANY($2::text[]) GROUP BY c.id, d.id, d.title, c.content ORDER BY COUNT(*) DESC, c.id DESC LIMIT 60`, [scopes, tokens])).rows;
   const ids = new Map<number, number>();
   lexical.forEach((row, position) => ids.set(Number(row.chunk_id), Number(row.matched) + 1 / (position + 1)));
+  // COA child items are short labels (for example "Asp" or "pH"). Character
+  // n-gram recall alone lets sibling items such as "AEEA" or "Phe" outrank
+  // the requested block. Add a deterministic exact child-label boost while
+  // retaining the generic lexical path for all other knowledge documents.
+  const queryWords = [
+    ...searchTerms.flatMap((term) => term.match(/[A-Za-z][A-Za-z0-9_-]{1,63}/gu) ?? []).map(normalizeText),
+    ...searchTerms.map(normalizeText),
+  ].filter((term) => term.length >= 2);
+  if (queryWords.length > 0) {
+    const structured = (await db.query<{ chunk_id: string; chunk_kind: string; content: string }>(
+      `SELECT c.id AS chunk_id, c.chunk_kind, c.content
+       FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id
+       WHERE d.status = 'active' AND d.scope = ANY($1::text[])
+         AND c.chunk_kind IN ('coa_test_result', 'coa_header', 'hplc_report')`,
+      [scopes],
+    )).rows;
+    for (const row of structured) {
+      if (row.chunk_kind === "hplc_report") {
+        const hplcField = /^HPLC field:\s*([a-z0-9_]+)/imu.exec(row.content)?.[1];
+        const isOverview = /\bHPLC structured overview\b/iu.test(row.content);
+        if (!hplcField && !isOverview) continue;
+        const aliases = /(?:^|\n)Aliases:\s*([^\n]+)/iu.exec(row.content)?.[1] ?? "";
+        const searchable = `${hplcField ?? ""} ${aliases}`;
+        const fieldTokens = new Set(tokenizeForSearch(searchable));
+        const matchedAliasTokens = new Set(searchTerms.flatMap(tokenizeForSearch)
+          .filter((token) => fieldTokens.has(token)));
+        const matchCount = [...matchedAliasTokens].length;
+        const normalizedQuery = normalizeText(searchTerms.join(" "));
+        const isPeakQuestion = /mainpeak|peakcount|peaknumber|retentiontime|area|height|areapercent|\u4e3b\u5cf0|\u5cf0\u6570|\u5cf0\u6570\u91cf|\u4fdd\u7559\u65f6\u95f4|\u5cf0\u9762\u79ef|\u5cf0\u9ad8/u.test(normalizedQuery);
+        const isMainPeakQuestion = /mainpeak|\u4e3b\u5cf0/u.test(normalizedQuery);
+        const fieldMatch = hplcField !== undefined && queryWords.some((word) => word === hplcField || word.includes(hplcField));
+        if (matchCount >= 2 || fieldMatch || (isOverview && isPeakQuestion)) {
+          const overviewBoost = isOverview && isMainPeakQuestion ? 1_500 : isOverview ? 500 : 0;
+          const chunkId = Number(row.chunk_id);
+          ids.set(chunkId, (ids.get(chunkId) ?? 0) + 5_000 + matchCount * 100 + overviewBoost);
+        }
+        continue;
+      }
+      if (row.chunk_kind === "coa_header") {
+        const headerField = queryWords.some((word) => ["product", "cas", "batch", "report", "quantity", "mfg", "retest", "conclusion"].includes(word))
+          || (queryWords.includes("molecular") && queryWords.includes("formula"));
+        if (!headerField) continue;
+        const identityMatch = queryWords.some((word) => word.length >= 6 && normalizeText(row.content).includes(word));
+        const chunkId = Number(row.chunk_id);
+        ids.set(chunkId, (ids.get(chunkId) ?? 0) + 600 + (identityMatch ? 1000 : 0));
+        continue;
+      }
+      const item = /【ITEMS】：([^\n]+)/u.exec(row.content)?.[1]?.trim();
+      if (!item) continue;
+      const parts = item.split(/\s+-\s+/u).map(normalizeText).filter(Boolean);
+      const child = parts.at(-1) ?? "";
+      if (!child || !queryWords.some((word) => word === child || word.includes(child))) continue;
+      const parent = parts.length > 1 ? parts[0]! : "";
+      const parentMatch = !parent || queryWords.some((word) => word === parent || word.includes(parent));
+      const identityMatch = queryWords.some((word) => word.length >= 6 && normalizeText(row.content).includes(word));
+      const boost = (parentMatch ? 200 : 100) + (identityMatch ? 1000 : 0);
+      const chunkId = Number(row.chunk_id);
+      ids.set(chunkId, (ids.get(chunkId) ?? 0) + boost);
+    }
+  }
   if (index && queryEmbedding) {
     const embeddings = Array.isArray(queryEmbedding[0]) ? queryEmbedding as readonly (readonly number[])[] : [queryEmbedding as readonly number[]];
     for (const emb of embeddings) {
@@ -137,6 +225,19 @@ export async function rebuildCoaKnowledgeChunks(db: PostgresDatabase): Promise<n
   )).rows;
   for (const doc of documents) {
     await importKnowledgeDocument(db, doc);
+  }
+  return documents.length;
+}
+
+/** Rebuild existing HPLC reports with stable report/sample context on every chunk. */
+export async function rebuildHplcKnowledgeChunks(db: PostgresDatabase): Promise<number> {
+  const documents = (await db.query<{ scope: KnowledgeScope; title: string; content: string }>(
+    `SELECT scope, title, content FROM knowledge_documents
+     WHERE title ILIKE '%hplc%' OR content ILIKE '%hplc%'
+        OR content ILIKE '%single injection report%' OR content ILIKE '%chromatogram%'`,
+  )).rows;
+  for (const document of documents) {
+    await importKnowledgeDocument(db, document);
   }
   return documents.length;
 }

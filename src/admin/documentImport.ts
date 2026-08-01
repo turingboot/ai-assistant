@@ -8,6 +8,8 @@ import { join, resolve } from "node:path";
 import type { ImportRow } from "./import.js";
 import type { ExtractedPrice } from "../domain/priceReview.js";
 import type { ExtractedDocumentLink } from "../domain/documentLinks.js";
+import { extractSupplierCoaMarkdown } from "./coaTemplateParser.js";
+import { resolveProjectPath, resolvePythonExecutable } from "./pythonRuntime.js";
 
 function stringValue(value: unknown): string {
   return value === undefined || value === null ? "" : String(value).trim();
@@ -333,6 +335,147 @@ interface OcrPage {
   lines: OcrLine[];
 }
 
+interface PositionedText { text: string; x: number; y: number; width?: number; pageNumber?: number; }
+interface VisualRow { pageNumber: number; y: number; item: string; specification: string; result: string; line: string; }
+interface CoaRow { item: string; specification: string; result: string; }
+
+function oldJoinPdfTokens(items: readonly PositionedText[]): string {
+  return [...items].sort((left, right) => left.x - right.x).map((item) => item.text).join(" ")
+    .replace(/\s+([,.:;%°)])/gu, "$1").replace(/([(])\s+/gu, "$1").replace(/\s+-\s+/gu, "-").trim();
+}
+
+function cleanCoaText(value: string): string {
+  return value
+    .replace(/\s+/gu, " ")
+    .replace(/\s+([,.:;%°)])/gu, "$1")
+    .replace(/([(])\s+/gu, "$1")
+    .replace(/(?<=[A-Za-z])\s*-\s*(?=[A-Za-z])/gu, "-")
+    .replace(/(\d)\s*\.\s*(\d)/gu, "$1.$2")
+    .replace(/\bN\s*M\s*T\b/giu, "NMT")
+    .replace(/\bN\s*L\s*T\b/giu, "NLT")
+    .replace(/Amino acid conte n t/giu, "Amino acid content")
+    .replace(/Peptide c ontent/giu, "Peptide content")
+    .replace(/Bacterial e ndotoxins/giu, "Bacterial endotoxins")
+    .replace(/Microbial l imits/giu, "Microbial limits")
+    .replace(/B atch/giu, "Batch")
+    .replace(/\s+〜\s+/gu, "〜")
+    .replace(/\s+～\s+/gu, "～")
+    .trim();
+}
+
+function joinPdfTokens(items: readonly PositionedText[]): string {
+  const sorted = [...items].sort((left, right) => left.x - right.x);
+  let output = "";
+  let previous: PositionedText | undefined;
+  for (const item of sorted) {
+    if (!output) {
+      output = item.text;
+    } else {
+      const gap = item.x - ((previous?.x ?? 0) + (previous?.width ?? 0));
+      const glue = gap < 1.5
+        || /^[,.:;%°)]/u.test(item.text)
+        || /[(\[]$/u.test(output)
+        || /^[-~〜]/u.test(item.text)
+        || /[-~〜]$/u.test(output)
+        || (/^[a-z]$/iu.test(item.text) && gap < 6)
+        || (/^\d$/u.test(item.text) && gap < 6);
+      output += glue ? item.text : ` ${item.text}`;
+    }
+    previous = item;
+  }
+  return cleanCoaText(output);
+}
+
+function oldCoaChild(specification: string): { name: string; specification: string } {
+  const colon = /^([^:]+):\s*(.+)$/u.exec(specification);
+  if (colon) return { name: colon[1]!.trim(), specification: colon[2]!.trim() };
+  const limit = /^(.*?)(?:\s+(?:NMT|NLT|≤|≥)\s*.+)$/iu.exec(specification);
+  if (limit) return { name: limit[1]!.trim(), specification };
+  return { name: specification, specification };
+}
+
+function coaChild(specification: string): { name: string; specification: string } {
+  const colon = /^([^:]+):\s*(.+)$/u.exec(specification);
+  if (colon) return { name: colon[1]!.trim(), specification: colon[2]!.trim() };
+  const limit = /^(.*?)(?:\s+(?:NMT|NLT|[≤＜<]\s*.+))$/iu.exec(specification);
+  if (limit) return { name: limit[1]!.trim(), specification };
+  return { name: specification, specification };
+}
+
+function inferredCoaParent(specification: string): string | undefined {
+  if (/^(?:Tyr|Aib|Glu|Gly|Thr|Phe|Ser|Asp|Ile|Leu|Lys|Ala|Val|Pro|α?MeLeu|AEEA)\s*:/iu.test(specification)) return "Amino acid content";
+  if (/^(?:Methylene chloride|Acetonitrile|Methyl tert-butyl ether|DMF)\b/iu.test(specification)) return "Residual solvent";
+  if (/^(?:TAMC|TYMC|E\.Coli|Total aerobic bacteria|Mould & Yeast|Bile tolerant enterobacteria|Pseudomonas aeruginosa|Staphylococcus aureus)\b/iu.test(specification)) return "Microbial Limits";
+  if (/^(?:Trifluoroacetate ion|Acetate ion)\b/iu.test(specification)) return "Acid group ions";
+  if (/^(?:Largest peak Detected|Total Peaks Detected|Any individual impurity|Total impurities)\b/iu.test(specification)) return "Related substances(HPLC)";
+  return undefined;
+}
+
+/** Parse the supplier's stable three-column COA table from native PDF coordinates. */
+async function extractTemplateCoaMarkdown(buffer: Buffer): Promise<string | undefined> {
+  const document = await pdfjs.getDocument({ data: new Uint8Array(buffer), useWorkerFetch: false, isEvalSupported: false }).promise;
+  const pages: PositionedText[][] = [];
+  for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
+    const page = await document.getPage(pageNumber); const text = await page.getTextContent();
+    pages.push(text.items.filter((item): item is typeof item & { str: string; transform: number[] } => "str" in item && "transform" in item && typeof item.str === "string")
+      .filter((item) => item.str.trim()).map((item) => ({ text: item.str.trim(), x: item.transform[4] ?? 0, y: item.transform[5] ?? 0 })));
+  }
+  const allText = pages.flat().map((item) => item.text).join(" ");
+  if (!/Certificate of Analysis/iu.test(allText) || !/ITEMS/iu.test(allText) || !/SPECIFICATIONS/iu.test(allText) || !/RESULTS/iu.test(allText)) return undefined;
+  const grouped = pages.map((items) => {
+    const rows: PositionedText[][] = [];
+    for (const item of [...items].sort((a, b) => b.y - a.y || a.x - b.x)) {
+      const row = rows.find((candidate) => Math.abs(candidate[0]!.y - item.y) <= 6);
+      if (row) row.push(item); else rows.push([item]);
+    }
+    return rows;
+  });
+  const headerRows = grouped[0] ?? [];
+  const valueFor = (label: string, left: boolean): string => {
+    const target = label.replace(/\s+/gu, "");
+    const row = headerRows.find((candidate) => joinPdfTokens(candidate).replace(/\s+/gu, "").includes(target));
+    if (!row) return "N/A";
+    return joinPdfTokens(row.filter((item) => left ? item.x > 180 && item.x < 320 : item.x > 430));
+  };
+  const product = valueFor("Product", true); const productNo = valueFor("Product No.", true);
+  const batch = valueFor("Batch No.", true); const mfg = valueFor("Mfg. Date", true);
+  const cas = valueFor("CAS No.", false); const formula = valueFor("Molecular Formula", false);
+  const quantity = valueFor("Quantity", false); const retest = valueFor("Retest Date", false);
+  if ([product, batch, cas].some((value) => value === "N/A")) return undefined;
+  const rows: CoaRow[] = []; let parent = ""; let tableStarted = false;
+  for (const pageRows of grouped) for (const row of pageRows) {
+    const line = joinPdfTokens(row);
+    if (/ITEMS.*SPECIFICATIONS.*RESULTS/iu.test(line)) { tableStarted = true; continue; }
+    if (!tableStarted || /Certificate of Analysis|Conclusion:/iu.test(line)) continue;
+    const item = joinPdfTokens(row.filter((part) => part.x < 200));
+    const specification = joinPdfTokens(row.filter((part) => part.x >= 200 && part.x < 430));
+    const result = joinPdfTokens(row.filter((part) => part.x >= 430));
+    if (!item && !specification && !result) continue;
+    if (/^Storage$/iu.test(item)) {
+      const storage = [specification, result].filter(Boolean).join(" ").trim();
+      if (storage) rows.push({ item: "Storage", specification: storage, result: "N/A" });
+      continue;
+    }
+    if (item && !specification && !result) { parent = item; continue; }
+    const inferredParent = inferredCoaParent(specification);
+    if (item && specification && result) {
+      const parentItem = inferredParent && /(Amino acid content|Residual solvent|Microbial|Acid group ions|Related substances)/iu.test(item) ? item : undefined;
+      if (parentItem) { const child = coaChild(specification); rows.push({ item: `${parentItem} - ${child.name}`, specification: child.specification, result }); parent = parentItem; continue; }
+      rows.push({ item, specification, result }); parent = item; continue;
+    }
+    const activeParent = inferredParent ?? parent;
+    if (activeParent && specification && result) {
+      const child = coaChild(specification); rows.push({ item: `${activeParent} - ${child.name}`, specification: child.specification, result }); continue;
+    }
+  }
+  if (rows.length < 8) return undefined;
+  const conclusion = /Conclusion:\s*([^\n]+)/iu.exec(allText)?.[1]?.trim() ?? "N/A";
+  const header = `### 【COA 表头与基本信息】\n- 产品名称 (Product)：${product}\n- 产品编号 (Product No.)：${productNo}\n- CAS No.：${cas}\n- 分子式 (Molecular Formula)：${formula}\n- 批次号 (Batch No.)：${batch}\n- 报告编号 (Report No.)：N/A\n- 生产数量 (Quantity)：${quantity}\n- 生产日期 (Mfg. Date)：${mfg}\n- 复测日期 (Retest Date)：${retest}\n- 检验结论 (Conclusion)：${conclusion}`;
+  const index = `### 【COA 检测项目索引】\n- 产品名称 (Product)：${product}\n- 产品编号 (Product No.)：${productNo}\n- 批次号 (Batch No.)：${batch}\n- 【ITEMS COUNT】：${rows.length}\n- 【ITEMS INDEX】：${rows.map((row) => row.item).join(" | ")}`;
+  const blocks = rows.map((row) => `### 【COA 检测数据块】\n- 【RETRIEVAL KEY】：${product} | ${productNo} | ${batch} | ${row.item}\n- 产品名称 (Product)：${product}\n- 产品编号 (Product No.)：${productNo}\n- CAS No.：${cas}\n- 批次号 (Batch No.)：${batch}\n- 【ITEMS】：${row.item}\n- 【SPECIFICATIONS】：${row.specification}\n- 【RESULTS】：${row.result}`);
+  return [header, index, ...blocks].join("\n\n");
+}
+
 function runProcess(command: string, args: string[]): Promise<string> {
   return new Promise((resolveOutput, reject) => {
     const child = spawn(command, args, { windowsHide: true });
@@ -380,11 +523,8 @@ function ocrRows(lines: OcrLine[]): string[] {
 async function extractScannedPdfText(buffer: Buffer, filename: string): Promise<string> {
   const tempDirectory = await mkdtemp(join(tmpdir(), "ai-assistant-ocr-"));
   const sourcePath = join(tempDirectory, filename.replace(/[^A-Za-z0-9._-]/gu, "_") || "document.pdf");
-  const python = process.env.KNOWLEDGE_OCR_PYTHON
-    ?? (process.platform === "win32"
-      ? resolve(".venv", "Scripts", "python.exe")
-      : resolve(".venv", "bin", "python"));
-  const worker = resolve("scripts", "knowledge_ocr.py");
+  const python = resolvePythonExecutable(process.env.KNOWLEDGE_OCR_PYTHON, "Knowledge OCR");
+  const worker = resolveProjectPath("scripts", "knowledge_ocr.py");
   try {
     await writeFile(sourcePath, buffer);
     const output = await runProcess(python, [worker, sourcePath]);
@@ -441,6 +581,8 @@ export async function extractKnowledgeDocumentText(buffer: Buffer, filename: str
   if (extension !== "pdf") {
     return { content: native, sourceType: extension === "docx" ? "docx" : "text" };
   }
+  const templateCoa = await extractSupplierCoaMarkdown(buffer).catch(() => undefined);
+  if (templateCoa) return { content: templateCoa, sourceType: "native_pdf" };
   const meaningfulCharacters = native.replace(/\s+/gu, "").length;
   if (meaningfulCharacters >= 120) return { content: native, sourceType: "native_pdf" };
   try {

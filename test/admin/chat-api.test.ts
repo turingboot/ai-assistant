@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { createAdminApp } from "../../src/admin/server.js";
 import { createChatRoutes, type ChatBackend } from "../../src/admin/chat.js";
+import { createPostgresTestDatabase } from "../helpers/postgres.js";
 
 describe("debug chat API", () => {
   it("returns the backend reply and exposes its tool metadata", async () => {
@@ -24,5 +26,27 @@ describe("debug chat API", () => {
         { role: "bot", text: "报价已确认", tools: ["get_quote"], ms: 18 },
       ],
     });
+  });
+
+  it("redirects the retired server-rendered chat page to the React admin", async () => {
+    const fixture = await createPostgresTestDatabase();
+    try {
+      const app = await createAdminApp({
+        db: fixture.db,
+        password: "test-password",
+        chat: {
+          send: async () => ({ reply: "ok", tools: [], ms: 1 }),
+          reset: () => {},
+          resetAll: () => {},
+        },
+      });
+      const authorization = `Basic ${Buffer.from("admin:test-password").toString("base64")}`;
+      const response = await app.request("/admin/chat", { headers: { authorization }, redirect: "manual" });
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe("/admin/ui");
+    } finally {
+      await fixture.dispose();
+    }
   });
 });

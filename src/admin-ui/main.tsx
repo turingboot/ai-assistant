@@ -50,7 +50,7 @@ interface PricePdfRow { id: number; sku: string; productName: string; specificat
 interface PricePdfState { version: { id: number; status: string; parserType: string }; rows: PricePdfRow[]; issues: Array<{ sku: string; field: string; message: string; sourcePage: number; sourceRowIndex: number }>; diffs: Array<{ kind: string; sku: string; specification: string }>; }
 
 const nav = [
-  { href: "/admin/ui", label: "会话调试", icon: MessageSquareText },
+  { href: "/admin/chat", label: "会话调试", icon: MessageSquareText },
   { href: "/admin/products", label: "产品列表", icon: Package },
   { href: "/admin/import", label: "知识库", icon: FileUp },
   { href: "/admin/faqs", label: "常见问题", icon: CircleHelp },
@@ -121,11 +121,11 @@ function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
     <TooltipProvider delayDuration={300}>
     <div className="console-shell">
-      <header className="topbar"><a className="brand" href="/admin/ui"><Bot />客服运营后台</a></header>
+      <header className="topbar"><a className="brand" href="/admin/chat"><Bot />客服运营后台</a></header>
       <aside className="sidebar">
         <p className="nav-title">管理后台</p>
         {nav.map(({ href, label, icon: Icon }) => (
-          <a key={href} href={href} className={path === href || (href !== "/admin/ui" && path.startsWith(href)) ? "nav-link active" : "nav-link"}>
+          <a key={href} href={href} className={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "nav-link active" : "nav-link"}>
             <Icon /><span>{label}</span>
           </a>
         ))}

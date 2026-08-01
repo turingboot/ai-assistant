@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   root: "src/admin-ui",
-  base: "/admin/ui/",
+  base: "/admin/chat/",
   publicDir: false,
   plugins: [react(), tailwindcss()],
   server: {

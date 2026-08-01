@@ -2,4 +2,4 @@ rapidocr_onnxruntime==1.4.4
 pypdfium2==5.12.1
 onnxruntime==1.16.3
 numpy==1.26.4
-opencv-python==4.10.0.84
+opencv-python-headless==4.10.0.84
