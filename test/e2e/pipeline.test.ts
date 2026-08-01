@@ -25,7 +25,7 @@ let dispose: () => Promise<void>;
 
 beforeEach(async () => {
   const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
-  upsertProduct(db, {
+  await upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
     description: "白色亚光釉",
@@ -56,6 +56,9 @@ async function makeHarness(scriptFor: (waId: string) => ReturnType<typeof create
     WHATSAPP_APP_SECRET: SECRET,
     WHATSAPP_ACCESS_TOKEN: "token",
     WHATSAPP_PHONE_NUMBER_ID: "pnid",
+    // MODEL 是必填且无默认。这里只是让 loadConfig 通过:模型由下面的 modelFor
+    // 注入 faux,永远不会去解析这个名字,更不会碰凭证。
+    MODEL: "faux/faux-model",
   });
 
   const runtime = await createRuntime({
@@ -152,7 +155,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
     expect(h.sent[0]!.text).toMatch(/SKU|product name|quantity/i);
     expect(h.sent[0]!.text).not.toContain("SKU-001");
     expect(h.sent[0]!.text).not.toMatch(/12\.00|9\.00/);
-    expect(listEscalations(db, "pending")).toHaveLength(0);
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
   it("单一产品缺数量时 agent 只追问数量，不直接给价", async () => {
@@ -209,7 +212,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
 
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).toMatch(/product|SKU|order/i);
-    expect(listEscalations(db, "pending")).toHaveLength(0);
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
   it("客户消息进来,规则价被算出并发回", async () => {
@@ -255,9 +258,10 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
     await h.post(inbound("8613800003333", "你好"));
     await h.runtime.dispatcher.drain();
 
-    const rows = db
-      .prepare("SELECT wa_id, direction, text FROM messages WHERE wa_id = ? ORDER BY id")
-      .all("8613800003333") as Array<{ wa_id: string; direction: string; text: string }>;
+    const rows = (await db.query(
+      "SELECT wa_id, direction, text FROM messages WHERE wa_id = $1 ORDER BY id",
+      ["8613800003333"],
+    )).rows as Array<{ wa_id: string; direction: string; text: string }>;
     expect(rows.map((r) => r.direction)).toEqual(["in", "out"]);
     expect(rows[0]!.text).toBe("你好");
     expect(rows[1]!.text).toContain("您好");
@@ -338,12 +342,15 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     await h.post(inbound("8613800007001", "单价 9.00 USD 对吗？"));
     await h.runtime.dispatcher.drain();
 
-    expect(h.sent).toHaveLength(0);
-    expect(listEscalations(db, "pending")).toHaveLength(1);
+    // 两次合规改写都没能通过 lint 时,客户拿到的是确定性的澄清话术
+    // (不含任何金额),同时升起转人工工单——不是「什么都不发」。
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).not.toMatch(/\d+\.\d{2}/);
+    expect(await listEscalations(db, "pending")).toHaveLength(1);
   });
 
   it("FAQ 含价格时仍须经 get_quote，agent 不得直接复述 FAQ 金额", async () => {
-    upsertFaq(db, { question: "马克杯多少钱", answer: "马克杯单价 9.00 USD。" });
+    await upsertFaq(db, { question: "马克杯多少钱", answer: "马克杯单价 9.00 USD。" });
     const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       // Model uses tools; if it only echoes FAQ price without get_quote, lint blocks.
@@ -359,7 +366,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
 
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).not.toContain("9.00");
-    expect(listEscalations(db, "pending")).toHaveLength(0);
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
   it("模型说出工具没给过的价格 → 不发送金额,改为安全规格澄清并转人工", async () => {
@@ -378,7 +385,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
 
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).toContain("具体规格");
-    const rows = listEscalations(db, "pending");
+    const rows = await listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.reason).toContain("6.00");
   });
@@ -397,7 +404,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(1);
-    expect(listEscalations(db, "pending")).toHaveLength(0);
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 });
 
@@ -415,7 +422,7 @@ describe("整链路:转人工", () => {
     await h.post(inbound("8613800006666", "能便宜点吗"));
     await h.runtime.dispatcher.drain();
 
-    const rows = listEscalations(db, "pending");
+    const rows = await listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ waId: "8613800006666" });
   });
@@ -431,7 +438,7 @@ describe("整链路:转人工", () => {
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(0);
-    const rows = listEscalations(db, "pending");
+    const rows = await listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.reason).toContain("模型请求失败");
   });

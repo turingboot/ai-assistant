@@ -17,12 +17,11 @@ import { createFauxBrainModel } from "../helpers/fauxModel.js";
 let db: Database;
 let dispose: () => Promise<void>;
 let appDb: Database;
-let dispose: () => Promise<void>;
 
 beforeEach(async () => {
   const fixture = await createPostgresTestDatabase(); db = fixture.db; dispose = fixture.dispose;
   appDb = db;
-  upsertProduct(db, {
+  await upsertProduct(db, {
     code: "SKU-001",
     name: "陶瓷马克杯",
     description: "白色亚光釉",
@@ -69,7 +68,7 @@ describe("询价整链路", () => {
   });
 
   it("规则外数量:工具明确回「无法报价」,模型据此不给价", async () => {
-    upsertProduct(db, {
+    await upsertProduct(db, {
       code: "SKU-GAP",
       name: "空隙商品",
       priceRules: [{ minQty: 1, maxQty: 10, unitPriceMinor: 500, currency: "CNY", moq: null }],
@@ -146,7 +145,7 @@ describe("转人工整链路", () => {
     const brain = await brainFor("8613800006666", faux);
     await brain.session.prompt("能不能给个批发价");
 
-    const rows = listEscalations(db, "pending");
+    const rows = await listEscalations(db, "pending");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ waId: "8613800006666", reason: "客户坚持要批发价" });
     brain.dispose();
