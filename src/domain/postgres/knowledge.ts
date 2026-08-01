@@ -1,5 +1,5 @@
 import type { PostgresDatabase, SqlClient } from "../../db/postgres.js";
-import { buildChunks, extractDocumentTags, extractTags, mergeTags, type IndexQueueEntry, type KnowledgeDocument, type KnowledgeHit, type KnowledgeScope, type KnowledgeSearchResult } from "../knowledge.js";
+import { buildChunks, expandKnowledgeSearchTerms, extractDocumentTags, extractTags, mergeTags, type IndexQueueEntry, type KnowledgeDocument, type KnowledgeHit, type KnowledgeScope, type KnowledgeSearchResult } from "../knowledge.js";
 import { normalizeText } from "../faqSearch.js";
 
 export type { IndexQueueEntry, KnowledgeDocument, KnowledgeHit, KnowledgeScope, KnowledgeSearchResult };
@@ -20,7 +20,17 @@ export async function importKnowledgeDocument(db: PostgresDatabase, input: { sco
       await client.query("UPDATE knowledge_documents SET content = $1, status = 'active', updated_at = $2 WHERE id = $3", [content, now, documentId]);
       await client.query("DELETE FROM knowledge_chunks WHERE document_id = $1", [documentId]);
     }
-    for (const [index, chunk] of buildChunks(title, content).entries()) {
+    // A scanned PDF carries no extractable text, so buildChunks returns nothing
+    // and the document would be unreachable by any query — which would also make
+    // the "this report is a scan, a colleague is checking it" path in
+    // `retrieve_knowledge` permanently dead, precisely for the documents it
+    // exists to handle. Fall back to a title-only chunk so the batch number in
+    // the filename still finds it.
+    const chunks = buildChunks(title, content);
+    if (chunks.length === 0) {
+      chunks.push({ kind: "text", content: title, tags: [] });
+    }
+    for (const [index, chunk] of chunks.entries()) {
       const chunkId = Number((await client.query<{ id: string }>(`INSERT INTO knowledge_chunks
         (document_id, chunk_index, chunk_kind, section_key, page_number, content) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
       [documentId, index, chunk.kind, chunk.sectionKey ?? null, chunk.pageNumber ?? null, chunk.content])).rows[0]!.id);
@@ -76,7 +86,10 @@ export async function clearIndexQueueEntry(db: SqlClient, documentId: number): P
 
 export async function retrieveKnowledge(db: SqlClient, searchTerms: readonly string[], scopes: readonly KnowledgeScope[], index?: AsyncSemanticIndex, queryEmbedding?: readonly number[] | readonly (readonly number[])[]): Promise<KnowledgeSearchResult> {
   if (!searchTerms.length || !scopes.length) return { status: "empty", hits: [] };
-  const tokens = [...new Set(searchTerms.flatMap(tokenizeForSearch))];
+  // Expand before tokenizing: a Chinese "质检报告" has to reach an English COA
+  // document. Dropping this in the PostgreSQL port made cross-lingual quality
+  // queries silently return nothing.
+  const tokens = [...new Set(expandKnowledgeSearchTerms(searchTerms).flatMap(tokenizeForSearch))];
   const lexical = tokens.length === 0 ? [] : (await db.query<{ chunk_id: string; document_id: string; title: string; content: string; matched: string }>(`SELECT c.id AS chunk_id, d.id AS document_id, d.title, c.content, COUNT(*)::text AS matched
     FROM knowledge_chunk_terms t JOIN knowledge_chunks c ON c.id = t.chunk_id JOIN knowledge_documents d ON d.id = c.document_id
     WHERE d.status = 'active' AND d.scope = ANY($1::text[]) AND t.term = ANY($2::text[]) GROUP BY c.id, d.id, d.title, c.content ORDER BY COUNT(*) DESC, c.id DESC LIMIT 60`, [scopes, tokens])).rows;

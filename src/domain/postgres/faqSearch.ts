@@ -8,6 +8,10 @@
 import type { SqlClient } from "../../db/postgres.js";
 import { normalizeText, tokenizeForSearch, type ScoredFaq, type SearchOptions } from "../faqSearch.js";
 
+// 纯函数留在上层(它不碰库),但调用方从这里取 FAQ 检索的一切,所以按本目录
+// 既有惯例原样转出,避免同一功能有两个 import 路径。
+export { similarity } from "../faqSearch.js";
+
 const DEFAULT_THRESHOLD = 0.18;
 const RESULT_LIMIT = 3;
 const ANSWER_WEIGHT = 0.4;

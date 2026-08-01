@@ -108,8 +108,11 @@ export async function getPublishedPrices(db: SqlClient, query: string): Promise<
 }
 
 export async function getPublishedPriceBySku(db: SqlClient, sku: string): Promise<PublishedPriceItem | undefined> {
-  const target = normalizePriceVersionSku(sku);
-  return (await getPublishedPrices(db, sku)).find((item) => normalizePriceVersionSku(item.sku) === target);
+  // Must use the same normalisation as the search above. `normalizePriceVersionSku`
+  // only strips whitespace, so a customer's "BTL-500" survived the lookup and was
+  // then discarded here for not equalling the catalog's "BTL500".
+  const target = normalizeLookup(sku);
+  return (await getPublishedPrices(db, sku)).find((item) => normalizeLookup(item.sku) === target);
 }
 
 // ── Write operations (ported from SQLite) ──
