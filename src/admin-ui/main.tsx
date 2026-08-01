@@ -11,10 +11,12 @@
   Pencil,
   Plus,
   RefreshCcw,
+  Moon,
   Search,
   SendHorizontal,
   Settings,
   ShieldAlert,
+  Sun,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -38,7 +40,7 @@ import "./styles.css";
 interface ChatTurn { role: "customer" | "bot"; text: string; tools?: string[]; ms?: number; }
 interface ChatState { transcript: ChatTurn[]; modelLabel: string; }
 interface PriceRule { minQty: number; maxQty: number | null; unitPriceMinor: number; currency: string; moq: number | null; }
-interface Product { id: number; code: string; name: string; description: string | null; spec: string | null; imageUrl: string | null; testReportUrl: string | null; priceRules: PriceRule[]; }
+interface Product { id: number; code: string; name: string; description: string | null; spec: string | null; imageUrl: string | null; testReportUrl: string | null; attrs: Record<string, string>; updatedAt: number; priceRules: PriceRule[]; }
 interface Faq { id: number; question: string; answer: string; status: "active" | "disabled"; productCode: string | null; updatedAt?: number; }
 interface Escalation { id: number; waId: string; reason: string; snapshot: string | null; status: "pending" | "handled"; createdAt: number; }
 interface SettingsState { shopName: string; delayMinMs: string; delayMaxMs: string; debounceMs: string; replyStrategy: string; multiTurnStrategy: string; }
@@ -58,8 +60,19 @@ const nav = [
   { href: "/admin/settings", label: "系统设置", icon: Settings },
 ];
 
-function money(minor?: number | null): string {
-  return minor === null || minor === undefined ? "-" : `$${(minor / 100).toFixed(2)}`;
+const CURRENCY_SYMBOLS: Record<string, string> = { USD: "$", CNY: "¥", EUR: "€", GBP: "£", JPY: "¥" };
+
+/** 币种来自价格规则。此前无论 CNY 还是 EUR 都印 $,把人民币标成了美元。 */
+function money(minor?: number | null, currency?: string): string {
+  if (minor === null || minor === undefined) return "-";
+  const amount = (minor / 100).toFixed(2);
+  if (!currency) return `$${amount}`;
+  const symbol = CURRENCY_SYMBOLS[currency.toUpperCase()];
+  return symbol ? `${symbol}${amount}` : `${amount} ${currency.toUpperCase()}`;
+}
+
+function whenText(ts?: number | null): string {
+  return ts ? new Date(ts).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : "—";
 }
 
 function formatBytes(bytes?: number | null): string {
@@ -116,12 +129,33 @@ function TruncatedTooltip({ value, className }: { value: string; className?: str
   return <Tooltip><TooltipTrigger asChild>{text}</TooltipTrigger>{isTruncated && <TooltipContent>{value}</TooltipContent>}</Tooltip>;
 }
 
+type Theme = "dark" | "light";
+
+const THEME_KEY = "admin-theme";
+
+/** 首选项存本地;没存过就跟随系统,而不是硬性假设运营喜欢深色。 */
+function initialTheme(): Theme {
+  const saved = window.localStorage.getItem(THEME_KEY);
+  if (saved === "dark" || saved === "light") return saved;
+  return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function useTheme(): [Theme, () => void] {
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
+  return [theme, () => setTheme((current) => (current === "dark" ? "light" : "dark"))];
+}
+
 function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
   const path = window.location.pathname;
+  const [theme, toggleTheme] = useTheme();
   return (
     <TooltipProvider delayDuration={300}>
     <div className="console-shell">
-      <header className="topbar"><a className="brand" href="/admin/ui"><Bot />客服运营后台</a></header>
+      <header className="topbar"><a className="brand" href="/admin/ui"><Bot />客服运营后台</a><Button className="theme-toggle" variant="ghost" onClick={toggleTheme} title={theme === "dark" ? "切换到浅色" : "切换到深色"}>{theme === "dark" ? <Sun /> : <Moon />}{theme === "dark" ? "浅色" : "深色"}</Button></header>
       <aside className="sidebar">
         <p className="nav-title">管理后台</p>
         {nav.map(({ href, label, icon: Icon }) => (
@@ -247,6 +281,66 @@ function ChatPage(): React.JSX.Element {
   );
 }
 
+/**
+ * 产品列表的一行。此前只展示名称/价格/状态,描述、图片、报告链接、结构化属性
+ * 都拿不到,更新时间还是恒定的占位符 —— 运营看不到自己刚导入的东西长什么样。
+ */
+function ProductRow({ product, onEdit, onDelete }: { product: Product; onEdit: () => void; onDelete: () => void }): React.JSX.Element {
+  const configured = product.priceRules.length > 0;
+  const attrs = Object.entries(product.attrs ?? {});
+  return (
+    <TableRow>
+      <TableCell>
+        <div className="product-name-cell">
+          <MultilineText value={product.name} className="product-name-lines" />
+          <code>{product.code}</code>
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="product-attr-cell">
+          {product.spec ? <span className="product-spec">{product.spec}</span> : <span className="muted-value">未填规格</span>}
+          {attrs.length > 0 && (
+            <div className="product-attr-chips">
+              {attrs.map(([key, value]) => <span key={key} className="attr-chip"><em>{key}</em>{value}</span>)}
+            </div>
+          )}
+        </div>
+      </TableCell>
+      <TableCell>
+        {product.description
+          ? <span className="product-description" title={product.description}>{product.description}</span>
+          : <span className="muted-value">—</span>}
+      </TableCell>
+      <TableCell>
+        <div className="product-price-cell">
+          {product.priceRules.map((rule) => (
+            <span key={`${rule.minQty}-${rule.maxQty}`}>
+              <small>{rule.minQty}{rule.maxQty ? `-${rule.maxQty}` : "+"}{rule.moq ? ` · MOQ ${rule.moq}` : ""}</small>
+              <strong>{money(rule.unitPriceMinor, rule.currency)}</strong>
+            </span>
+          ))}
+          {!configured && <span className="muted-value">未配置</span>}
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="product-links-cell">
+          {product.imageUrl && <a href={product.imageUrl} target="_blank" rel="noreferrer">图片</a>}
+          {product.testReportUrl && <a href={product.testReportUrl} target="_blank" rel="noreferrer">单据</a>}
+          {!product.imageUrl && !product.testReportUrl && <span className="muted-value">—</span>}
+        </div>
+      </TableCell>
+      <TableCell><StatusBadge tone={configured ? "good" : "warn"}>{configured ? "已配置" : "待配置"}</StatusBadge></TableCell>
+      <TableCell className="muted-value">{whenText(product.updatedAt)}</TableCell>
+      <TableCell>
+        <div className="row-actions">
+          <Button variant="outline" onClick={onEdit}><Pencil />编辑</Button>
+          <Button variant="ghost" onClick={onDelete}><Trash2 />删除</Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
 function ProductsPage(): React.JSX.Element {
   const [products, setProducts] = useState<Product[]>([]);
   const [query, setQuery] = useState("");
@@ -291,7 +385,7 @@ function ProductsPage(): React.JSX.Element {
       setError(e instanceof Error ? e.message : "保存失败");
     }
   }
-  const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", priceRules: [] } : null);
+  const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", attrs: {}, updatedAt: 0, priceRules: [] } : null);
   return (
     <Shell>
       <main className="workspace products-workspace table-workspace">
@@ -299,8 +393,8 @@ function ProductsPage(): React.JSX.Element {
         <ErrorLine value={error} />
         <Card className="panel products-panel table-panel">
           <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" /></CardHeader>
-          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead>产品名称</TableHead><TableHead className="product-price-head">价格</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className="products-actions-head">操作</TableHead></TableRow></TableHeader><TableBody>
-            {products.map((product) => { const configured = product.priceRules.length > 0; return <TableRow key={product.id}><TableCell><div className="product-name-cell"><MultilineText value={product.name} className="product-name-lines" /><code>{product.code}</code><small>{product.spec ?? product.description ?? "暂无规格说明"}</small></div></TableCell><TableCell><div className="product-price-cell">{product.priceRules.map((rule) => <span key={`${rule.minQty}-${rule.maxQty}`}><small>{rule.minQty}{rule.maxQty ? `-${rule.maxQty}` : "+"} {rule.currency}</small><strong>{money(rule.unitPriceMinor)}</strong></span>)}{product.priceRules.length === 0 && <span className="muted-value">未配置</span>}</div></TableCell><TableCell><StatusBadge tone={configured ? "good" : "warn"}>{configured ? "已配置" : "待配置"}</StatusBadge></TableCell><TableCell className="muted-value">—</TableCell><TableCell><div className="row-actions"><Button variant="outline" onClick={() => setEditing(product)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></div></TableCell></TableRow>; })}
+          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead>产品</TableHead><TableHead>规格 / 属性</TableHead><TableHead>描述</TableHead><TableHead className="product-price-head">价格档位</TableHead><TableHead>资源</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className="products-actions-head">操作</TableHead></TableRow></TableHeader><TableBody>
+            {products.map((product) => <ProductRow key={product.id} product={product} onEdit={() => setEditing(product)} onDelete={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }} />)}
           </TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}</CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} /></Card>
         {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}>
           <form className="admin-form" onSubmit={save}>

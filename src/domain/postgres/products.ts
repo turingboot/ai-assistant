@@ -17,10 +17,11 @@ interface ProductRow {
   image_url: string | null;
   test_report_url: string | null;
   attrs: Record<string, string> | null;
+  updated_at: string;
 }
 
 /** 单一来源:漏掉一列的后果是 toProduct 静默拿到 undefined,编译器抓不到。 */
-const PRODUCT_COLUMNS = "id, code, name, description, spec, image_url, test_report_url, attrs";
+const PRODUCT_COLUMNS = "id, code, name, description, spec, image_url, test_report_url, attrs, updated_at";
 
 interface PriceRuleRow {
   min_qty: number;
@@ -51,6 +52,7 @@ function toProduct(row: ProductRow): Product {
     imageUrl: row.image_url,
     testReportUrl: row.test_report_url,
     attrs: row.attrs ?? {},
+    updatedAt: Number(row.updated_at),
   };
 }
 
