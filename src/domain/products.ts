@@ -13,9 +13,12 @@ export interface Product {
   code: string;
   name: string;
   description: string | null;
+  /** 展示用规格串,原样返回给客户 —— 不要用它做结构化判断,那是 attrs 的活 */
   spec: string | null;
   imageUrl: string | null;
   testReportUrl: string | null;
+  /** 结构化属性,键取自 attribute_defs 中 roles 含 'spec' 的维度 */
+  attrs: Record<string, string>;
 }
 
 export interface ProductInput {
@@ -25,6 +28,7 @@ export interface ProductInput {
   spec?: string | null;
   imageUrl?: string | null;
   testReportUrl?: string | null;
+  attrs?: Record<string, string> | null;
   priceRules: PriceRule[];
 }
 
@@ -51,16 +55,6 @@ export type UpsertResult = { ok: true; productId: number } | { ok: false; errors
 /** 报价结果多一种「产品不存在」——同样不允许猜价 */
 export type ProductQuoteResult = QuoteResult | { status: "product_not_found"; code: string };
 
-interface ProductRow {
-  id: number;
-  code: string;
-  name: string;
-  description: string | null;
-  spec: string | null;
-  image_url: string | null;
-  test_report_url: string | null;
-}
-
 interface PriceRuleRow {
   min_qty: number;
   max_qty: number | null;
@@ -78,18 +72,6 @@ interface PriceRuleVersionRow extends PriceRuleRow {
   effective_at: number;
   superseded_at: number | null;
   created_at: number;
-}
-
-function toProduct(row: ProductRow): Product {
-  return {
-    id: row.id,
-    code: row.code,
-    name: row.name,
-    description: row.description,
-    spec: row.spec,
-    imageUrl: row.image_url,
-    testReportUrl: row.test_report_url,
-  };
 }
 
 function tierKey(rule: PriceRule): string {

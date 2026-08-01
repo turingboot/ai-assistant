@@ -12,6 +12,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Database, SqlClient } from "../db/database.js";
 import { formatMinor, type PriceRule } from "../domain/quote.js";
+import { listAttributeDefs } from "../domain/postgres/attributes.js";
 import {
   countProducts,
   getPriceRules,
@@ -234,11 +235,20 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   });
 
   app.post("/admin/api/products", async (c) => {
-    const body = await c.req.json<{ code?: unknown; name?: unknown; description?: unknown; spec?: unknown; imageUrl?: unknown; testReportUrl?: unknown; rules?: unknown }>();
+    const body = await c.req.json<{ code?: unknown; name?: unknown; description?: unknown; spec?: unknown; imageUrl?: unknown; testReportUrl?: unknown; attrs?: unknown; rules?: unknown }>();
     const parsed = parseRulesText(String(body.rules ?? ""));
     if (!parsed.ok) return c.json({ errors: parsed.errors }, 400);
     const name = String(body.name ?? "").trim();
-    const result = await upsertProduct(db, { code: String(body.code ?? ""), name, description: String(body.description ?? "") || null, spec: String(body.spec ?? "") || null, imageUrl: String(body.imageUrl ?? "") || null, testReportUrl: String(body.testReportUrl ?? "") || null, priceRules: parsed.rules });
+    // 只收已配置的维度,且值一律按字符串存 —— 前端传了别的键就丢掉,免得
+    // attrs 变成什么都能塞的杂物袋。
+    const specKeys = new Set((await listAttributeDefs(db, "spec")).map((def) => def.key));
+    const attrs: Record<string, string> = {};
+    for (const [key, value] of Object.entries((body.attrs ?? {}) as Record<string, unknown>)) {
+      if (!specKeys.has(key)) continue;
+      const text = String(value ?? "").trim();
+      if (text) attrs[key] = text;
+    }
+    const result = await upsertProduct(db, { code: String(body.code ?? ""), name, description: String(body.description ?? "") || null, spec: String(body.spec ?? "") || null, imageUrl: String(body.imageUrl ?? "") || null, testReportUrl: String(body.testReportUrl ?? "") || null, attrs, priceRules: parsed.rules });
     if (!result.ok) return c.json({ errors: result.errors }, 400);
     await syncProductDescriptionByName(db, name, String(body.description ?? "") || null);
     const changedCodes = (await listProducts(db, { query: name })).filter((product) => product.name === name).map((product) => product.code);

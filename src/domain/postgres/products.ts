@@ -4,7 +4,7 @@ import { validatePriceRules } from "../quote.js";
 import type { PricePublishContext, PriceRuleVersion, Product, ProductInput, ProductQuoteResult, UpsertResult } from "../products.js";
 import type { EmbeddingProvider } from "../embeddings.js";
 import type { AsyncSemanticIndex } from "./semanticIndex.js";
-import { attributeTokens, listAttributeDefs, tokensSatisfied } from "./attributes.js";
+import { attributeTokens, listAttributeDefs, productTokens, tokensSatisfied } from "./attributes.js";
 
 export type { UpsertResult, ProductQuoteResult, ProductInput, PricePublishContext } from "../products.js";
 
@@ -16,7 +16,11 @@ interface ProductRow {
   spec: string | null;
   image_url: string | null;
   test_report_url: string | null;
+  attrs: Record<string, string> | null;
 }
+
+/** 单一来源:漏掉一列的后果是 toProduct 静默拿到 undefined,编译器抓不到。 */
+const PRODUCT_COLUMNS = "id, code, name, description, spec, image_url, test_report_url, attrs";
 
 interface PriceRuleRow {
   min_qty: number;
@@ -46,6 +50,7 @@ function toProduct(row: ProductRow): Product {
     spec: row.spec,
     imageUrl: row.image_url,
     testReportUrl: row.test_report_url,
+    attrs: row.attrs ?? {},
   };
 }
 
@@ -90,12 +95,12 @@ export async function upsertProductWithin(client: SqlClient, input: ProductInput
   const name = input.name.trim();
   const previous = (await client.query<{ name: string }>("SELECT name FROM products WHERE code = $1", [code])).rows[0];
   const product = (await client.query<{ id: string }>(`INSERT INTO products
-      (code, name, description, spec, image_url, test_report_url, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+      (code, name, description, spec, image_url, test_report_url, attrs, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
       ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
         spec = EXCLUDED.spec, image_url = EXCLUDED.image_url, test_report_url = EXCLUDED.test_report_url,
-        updated_at = EXCLUDED.updated_at
-      RETURNING id`, [code, name, input.description ?? null, input.spec ?? null, input.imageUrl ?? null, input.testReportUrl ?? null, now])).rows[0]!;
+        attrs = EXCLUDED.attrs, updated_at = EXCLUDED.updated_at
+      RETURNING id`, [code, name, input.description ?? null, input.spec ?? null, input.imageUrl ?? null, input.testReportUrl ?? null, JSON.stringify(input.attrs ?? {}), now])).rows[0]!;
   const productId = Number(product.id);
   await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, name]);
   if (previous?.name) await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, previous.name]);
@@ -127,7 +132,7 @@ export async function upsertProductWithin(client: SqlClient, input: ProductInput
 
 export async function getProductByCode(db: SqlClient, code: string): Promise<Product | undefined> {
   const row = (await db.query<ProductRow>(
-    "SELECT id, code, name, description, spec, image_url, test_report_url FROM products WHERE code = $1",
+    `SELECT ${PRODUCT_COLUMNS} FROM products WHERE code = $1`,
     [code],
   )).rows[0];
   return row ? toProduct(row) : undefined;
@@ -180,7 +185,7 @@ export async function searchProductsByKeyword(
 ): Promise<Product[]> {
   const term = `%${keyword.trim()}%`;
   const rows = (await db.query<ProductRow>(
-    `SELECT id, code, name, description, spec, image_url, test_report_url FROM products
+    `SELECT ${PRODUCT_COLUMNS} FROM products
      WHERE POSITION(UPPER(code) IN UPPER($1)) > 0 OR code ILIKE $2 OR name ILIKE $2 OR description ILIKE $2 OR spec ILIKE $2
         OR (description IS NOT NULL AND POSITION(LOWER(description) IN LOWER($1)) > 0)
         OR id IN (SELECT product_id FROM product_aliases WHERE alias ILIKE $2)
@@ -197,7 +202,7 @@ export async function searchProductsByKeyword(
   const compactQuery = productQuery.replace(/\s+/gu, "");
 
   const catalog = (await db.query<ProductRow>(
-    "SELECT id, code, name, description, spec, image_url, test_report_url FROM products ORDER BY code",
+    `SELECT ${PRODUCT_COLUMNS} FROM products ORDER BY code`,
   )).rows;
 
   const matches = catalog.filter((product) =>
@@ -271,7 +276,7 @@ export async function resolveProduct(db: SqlClient, query: string): Promise<Prod
     const wanted = attributeTokens(query, specDefs);
     if (wanted.length > 0) {
       const bySpec = byName.filter((product) =>
-        tokensSatisfied(wanted, attributeTokens(product.spec ?? "", specDefs)),
+        tokensSatisfied(wanted, productTokens(product, specDefs)),
       );
       if (bySpec.length === 1) return { status: "unique", product: bySpec[0]! };
       if (bySpec.length > 1) return { status: "ambiguous", candidates: bySpec };
@@ -326,7 +331,7 @@ export async function searchProductsBySemantic(
   const hits = await index.searchProduct(queryEmbedding, limit);
   if (hits.length === 0) return [];
   const ids = hits.map((hit) => hit.productId);
-  const rows = (await db.query<ProductRow>(`SELECT id, code, name, description, spec, image_url, test_report_url FROM products
+  const rows = (await db.query<ProductRow>(`SELECT ${PRODUCT_COLUMNS} FROM products
     WHERE id = ANY($1::bigint[])`, [ids])).rows.map(toProduct);
   const byId = new Map(rows.map((product) => [product.id, product]));
   return ids.flatMap((id) => byId.get(id) ?? []);
@@ -350,7 +355,7 @@ export async function countProducts(db: SqlClient, query = ""): Promise<number> 
 export async function listProducts(db: SqlClient, options: { query?: string; limit?: number; offset?: number } = {}): Promise<Product[]> {
   const query = options.query?.trim() ?? "";
   const term = `%${query}%`;
-  const sql = `SELECT id, code, name, description, spec, image_url, test_report_url FROM products
+  const sql = `SELECT ${PRODUCT_COLUMNS} FROM products
     WHERE $1 = '' OR code ILIKE $2 OR name ILIKE $2 OR description ILIKE $2 OR spec ILIKE $2
       OR id IN (SELECT product_id FROM product_aliases WHERE alias ILIKE $2) ORDER BY code`;
   if (options.limit === undefined) {

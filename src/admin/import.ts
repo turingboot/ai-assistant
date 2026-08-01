@@ -9,6 +9,7 @@
 import * as XLSX from "xlsx";
 import type { Database, SqlClient } from "../db/database.js";
 import { upsertProduct } from "../domain/postgres/products.js";
+import { listAttributeDefs, type AttributeDef } from "../domain/postgres/attributes.js";
 import type { PriceRule } from "../domain/quote.js";
 
 /** 表头别名:容忍中英文与常见叫法,降低运营填表门槛 */
@@ -94,10 +95,27 @@ interface ParsedRow {
   description: string | null;
   spec: string | null;
   imageUrl: string | null;
+  attrs: Record<string, string>;
   rule: PriceRule | null;
 }
 
-function parseRow(row: ImportRow): { ok: true; value: ParsedRow } | { ok: false; message: string } {
+/**
+ * 表头 → 维度键。商家在 attribute_defs 里配了「尺码」,表里那一列就自动入
+ * `attrs.size`,不需要再改导入代码。键与显示名都认,大小写不敏感。
+ */
+function attributeHeaderMap(defs: readonly AttributeDef[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const def of defs) {
+    map.set(def.key.toLowerCase(), def.key);
+    map.set(def.label.trim().toLowerCase(), def.key);
+  }
+  return map;
+}
+
+function parseRow(
+  row: ImportRow,
+  attributeHeaders: Map<string, string> = new Map(),
+): { ok: true; value: ParsedRow } | { ok: false; message: string } {
   const { raw } = row;
   const code = str(raw.code);
   const name = str(raw.name);
@@ -142,6 +160,14 @@ function parseRow(row: ImportRow): { ok: true; value: ParsedRow } | { ok: false;
     };
   }
 
+  const attrs: Record<string, string> = {};
+  for (const [header, value] of Object.entries(raw)) {
+    const dimension = attributeHeaders.get(header.trim().toLowerCase());
+    if (!dimension) continue;
+    const text = str(value);
+    if (text) attrs[dimension] = text;
+  }
+
   return {
     ok: true,
     value: {
@@ -151,6 +177,7 @@ function parseRow(row: ImportRow): { ok: true; value: ParsedRow } | { ok: false;
       description: str(raw.description) || null,
       spec: str(raw.spec) || null,
       imageUrl: str(raw.imageUrl) || null,
+      attrs,
       rule,
     },
   };
@@ -161,8 +188,10 @@ export async function importProductRows(db: Database, rows: ImportRow[], filenam
   // 按产品编码分组:同编码的多行是同一产品的多个价格档位
   const grouped = new Map<string, ParsedRow[]>();
 
+  const attributeHeaders = attributeHeaderMap(await listAttributeDefs(db, "spec"));
+
   for (const row of rows) {
-    const parsed = parseRow(row);
+    const parsed = parseRow(row, attributeHeaders);
     if (!parsed.ok) {
       errors.push({ rowNumber: row.rowNumber, message: parsed.message });
       continue;
@@ -181,6 +210,7 @@ export async function importProductRows(db: Database, rows: ImportRow[], filenam
       description: first.description,
       spec: first.spec,
       imageUrl: first.imageUrl,
+      attrs: first.attrs,
       priceRules: group.map((g) => g.rule).filter((r): r is PriceRule => r !== null),
     });
 
