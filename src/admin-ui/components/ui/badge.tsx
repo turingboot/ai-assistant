@@ -11,8 +11,10 @@ const badgeVariants = cva(
         secondary: "border-transparent bg-secondary text-secondary-foreground",
         destructive: "border-transparent bg-destructive text-destructive-foreground",
         outline: "border-border text-muted-foreground",
-        success: "border-emerald-400/20 bg-emerald-400/10 text-emerald-200",
-        warning: "border-amber-300/20 bg-amber-300/10 text-amber-100",
+        // 用主题变量而不是固定的 emerald-200 / amber-100:那两个是为深色底选的,
+        // 放到浅色底上会糊成一片。tone-* 的取值定义在 styles.css,随主题切换。
+        success: "tone-success",
+        warning: "tone-warning",
       },
     },
     defaultVariants: { variant: "default" },
