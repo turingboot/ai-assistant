@@ -146,7 +146,37 @@ export async function quoteForProduct(db: SqlClient, code: string, qty: number):
   return computeQuote(await getPriceRules(db, product.id), qty);
 }
 
-export async function searchProductsByKeyword(db: SqlClient, keyword: string, limit = 20): Promise<Product[]> {
+/** Retrieval is a candidate search feeding a model context — keep it bounded. */
+const SEARCH_RESULT_LIMIT = 10;
+
+/**
+ * Strip the conversational wrapper off a customer sentence so a catalog name
+ * can still be recognised inside it. `search_products` is called with the
+ * customer's own wording (see `prompt.ts`), so "马克杯多少钱啊" and "What is the
+ * price of X?" both have to reach the product they name.
+ */
+function productQueryFromSentence(keyword: string): string {
+  return keyword
+    .trim()
+    .toLowerCase()
+    .replace(/多少钱|价格|报价|怎么卖|售价|询价|多少|how\s+much|price|quote/gu, "")
+    .replace(/\b(?:what\s+is\s+the|what's\s+the|could\s+you\s+tell\s+me\s+the|please|of)\b/giu, "")
+    .replace(/\d+\s*(?:个|件|只)/gu, "")
+    .replace(/\b\d+\s*(?:pcs?|units?)\b/giu, "")
+    .replace(/\b(?:this|one|for|please)\b/giu, "")
+    .replace(/[?？!！,，。.]+$/gu, "")
+    .replace(/^(?:你们|你家|店里|店内)?(?:有|有没有|是否有)/gu, "")
+    .replace(/(?:类)?(?:商品|产品|款式)?(?:吗|么)?$/gu, "")
+    .replace(/(?:啊|呀|呢|嘛|吧)+$/gu, "")
+    .replace(/杯子/gu, "杯")
+    .trim();
+}
+
+export async function searchProductsByKeyword(
+  db: SqlClient,
+  keyword: string,
+  limit = SEARCH_RESULT_LIMIT,
+): Promise<Product[]> {
   const term = `%${keyword.trim()}%`;
   const rows = (await db.query<ProductRow>(
     `SELECT id, code, name, description, spec, image_url, test_report_url FROM products
@@ -156,7 +186,36 @@ export async function searchProductsByKeyword(db: SqlClient, keyword: string, li
      ORDER BY code LIMIT $3`,
     [keyword, term, limit],
   )).rows;
-  return rows.map(toProduct);
+  if (rows.length > 0) return rows.map(toProduct);
+
+  // Nothing matched the sentence literally. Retry against the catalog with the
+  // conversational wrapper removed, preferring an exact name/code hit so a
+  // combination product is not displaced by one of its components.
+  const productQuery = productQueryFromSentence(keyword);
+  if (!productQuery) return [];
+  const compactQuery = productQuery.replace(/\s+/gu, "");
+
+  const catalog = (await db.query<ProductRow>(
+    "SELECT id, code, name, description, spec, image_url, test_report_url FROM products ORDER BY code",
+  )).rows;
+
+  const matches = catalog.filter((product) =>
+    [product.code, product.name, product.spec]
+      .filter((value): value is string => Boolean(value))
+      .some((value) => {
+        const normalized = value.toLowerCase();
+        const compact = normalized.replace(/\s+/gu, "");
+        return productQuery.includes(normalized)
+          || normalized.includes(productQuery)
+          || compactQuery.includes(compact)
+          || compact.includes(compactQuery);
+      }),
+  );
+  const exact = matches.filter((product) =>
+    product.name.toLowerCase().replace(/\s+/gu, "") === compactQuery
+    || product.code.toLowerCase().replace(/\s+/gu, "") === compactQuery,
+  );
+  return (exact.length ? exact : matches).slice(0, limit).map(toProduct);
 }
 
 /**

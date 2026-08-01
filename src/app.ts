@@ -11,7 +11,12 @@ const MAX_PAYLOAD_BYTES = 3 * 1024 * 1024;
 
 export interface AppDeps {
   /** 收到一条客户文本消息时调用(必须立即返回,真正的处理交给调度器) */
-  onMessage(message: InboundTextMessage): void;
+  /**
+   * Returning a promise is expected: the runtime records the message durably
+   * before handing it to the dispatcher. Typing this `void` let an unawaited
+   * async implementation type-check, which is exactly how the bug below crept in.
+   */
+  onMessage(message: InboundTextMessage): void | Promise<void>;
 }
 
 export function createApp(config: AppConfig, deps: AppDeps = { onMessage: () => {} }): Hono {
@@ -72,7 +77,14 @@ export function createApp(config: AppConfig, deps: AppDeps = { onMessage: () => 
           continue;
         }
         log.info({ waId: message.waId, wamid: message.wamid }, "inbound message");
-        deps.onMessage(message);
+        // Must be awaited. `onMessage` persists the message and only then hands
+        // it to the dispatcher; before the PostgreSQL migration that write was
+        // synchronous, so enqueueing always happened before this handler
+        // returned. Once it became async, dropping the promise meant we replied
+        // 200 with the message neither queued nor durably recorded, and any
+        // failure escaped the catch below as an unhandled rejection. Awaiting
+        // costs two inserts — the model turn itself still runs off-handler.
+        await deps.onMessage(message);
       }
     } catch (error) {
       // 解析或派发失败都只记录:回 500 会招来 Meta 的重试风暴
