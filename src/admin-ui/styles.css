@@ -199,6 +199,17 @@ button, input, textarea, select { transition: border-color 150ms ease, backgroun
 .badge.info { border-color: rgba(135, 149, 245, 0.36); color: #c6cdff; }
 
 .table-wrap { overflow-x: auto; padding: 0 !important; }
+
+/* ── 表格页:一屏展示 + 分页 ───────────────────────────────────────────
+   工作区高度锁在视口内,只有表体自己滚动:表头吸顶、分页条钉在卡片底部,
+   整页不再随行数变长。行高不定(多行产品名、FAQ 答案),所以既限高也限行数。 */
+.table-workspace { display: flex; height: 100vh; min-height: 0; flex-direction: column; padding-bottom: 24px; }
+.table-workspace > * { flex: 0 0 auto; }
+.table-workspace > .table-panel { flex: 1 1 auto; }
+.table-panel { display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
+.table-panel > * { flex: 0 0 auto; }
+.table-panel > .table-scroll { min-height: 0; flex: 1 1 auto; overflow: auto; }
+.table-scroll thead th { position: sticky; z-index: 2; top: 0; background: color-mix(in srgb, var(--card) 93%, white); }
 .table-toolbar { display: flex; justify-content: flex-end; padding: 16px 16px 12px; }
 .search-field { display: flex; width: min(100%, 360px); align-items: center; gap: 8px; border: 1px solid var(--input-border); border-radius: var(--radius); padding: 0 12px; background: var(--input); box-shadow: var(--shadow-control); }
 .search-field:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 22%, transparent); }
@@ -323,6 +334,8 @@ td a { color: #bec7ff; text-decoration: underline; text-underline-offset: 3px; }
 .products-table-wrap td:nth-child(4) a { color: #aeb9ff; text-decoration: none; }
 .products-table-wrap td:nth-child(4) a:hover { color: #d5dbff; text-decoration: underline; }
 
+/* 解析问题可能有几十条,自己滚动,别把表格挤出一屏之外。 */
+.price-pdf-issues { max-height: 20vh; overflow-y: auto; }
 .price-pdf-panel { overflow: hidden; }
 .price-pdf-table-wrap table { min-width: 1080px; table-layout: fixed; }
 .price-pdf-table-wrap th:nth-child(1), .price-pdf-table-wrap td:nth-child(1) { width: 120px; }
@@ -465,6 +478,9 @@ td a { color: #bec7ff; text-decoration: underline; text-underline-offset: 3px; }
   .products-toolbar .search-field, .escalations-header .search-field { width: 100%; }
   .upload-dropzone { min-height: 142px; }
   .document-progress { margin-left: 0; }
+  /* 窄屏放开视口锁定:横向已经要滚动,再压高度会让每屏只剩一两行。 */
+  .table-workspace { height: auto; min-height: 100vh; padding-bottom: 36px; }
+  .table-panel > .table-scroll { max-height: 62vh; }
   .chat-workspace { height: auto; min-height: 100vh; padding-bottom: 36px; }
   .chat-log { max-height: 55vh; }
   .chat-panel { min-height: 0; }

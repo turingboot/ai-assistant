@@ -48,6 +48,12 @@ import { createChatRoutes, type ChatBackend } from "./chat.js";
 import { discardPricePdfDraft, importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
 import { formatPriceValidationIssue, getPriceVersionDiff, getPriceVersionValidationIssues, normalizePriceVersionSku, publishPriceVersion, refreshPriceVersionValidation } from "../domain/postgres/priceVersions.js";
 
+/**
+ * 后台列表每页行数。表格区高度锁在一屏内(admin-ui 的 .table-workspace),
+ * 页大小与之配套:前端读响应里的 pageSize,改这里即可,不用同步改两处。
+ */
+const ADMIN_PAGE_SIZE = 10;
+
 export interface AdminOptions {
   db: Database;
   password: string;
@@ -220,7 +226,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/api/products", async (c) => {
     const query = c.req.query("q") ?? "";
     const page = Math.max(1, Number(c.req.query("page") ?? "1") || 1);
-    const pageSize = 20;
+    const pageSize = ADMIN_PAGE_SIZE;
     const total = await countProducts(db, query);
     const products = await Promise.all((await listProducts(db, { query, limit: pageSize, offset: (page - 1) * pageSize }))
       .map(async (product) => ({ ...product, priceRules: await getPriceRules(db, product.id) })));
@@ -252,7 +258,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/api/faqs", async (c) => {
     const query = c.req.query("q") ?? "";
     const page = Math.max(1, Number(c.req.query("page") ?? "1") || 1);
-    const pageSize = 20;
+    const pageSize = ADMIN_PAGE_SIZE;
     return c.json({ faqs: await listFaqsWithStatus(db, { query, limit: pageSize, offset: (page - 1) * pageSize }), total: await countFaqs(db, query), page, pageSize });
   });
 

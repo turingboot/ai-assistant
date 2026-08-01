@@ -151,8 +151,18 @@ function TableToolbar({ value, onChange, placeholder }: { value: string; onChang
 
 function Pagination({ page, total, pageSize, onPageChange }: { page: number; total: number; pageSize: number; onPageChange: (page: number) => void }): React.JSX.Element | null {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  // 搜索或删除让结果集变短后当前页可能已越界,退回最后一页,而不是停在空表上。
+  useEffect(() => { if (page > pageCount) onPageChange(pageCount); }, [page, pageCount]);
   if (total <= pageSize) return null;
-  return <div className="pagination"><span>共 {total} 条，第 {page} / {pageCount} 页</span><div><Button variant="outline" aria-label="上一页" disabled={page === 1} onClick={() => onPageChange(page - 1)}><ChevronLeft /></Button><Button variant="outline" aria-label="下一页" disabled={page === pageCount} onClick={() => onPageChange(page + 1)}><ChevronRight /></Button></div></div>;
+  const first = (page - 1) * pageSize + 1;
+  return <div className="pagination"><span>第 {first}-{Math.min(page * pageSize, total)} 条，共 {total} 条 · 第 {page} / {pageCount} 页</span><div><Button variant="outline" aria-label="上一页" disabled={page === 1} onClick={() => onPageChange(page - 1)}><ChevronLeft /></Button><Button variant="outline" aria-label="下一页" disabled={page === pageCount} onClick={() => onPageChange(page + 1)}><ChevronRight /></Button></div></div>;
+}
+
+/** 每页行数:表体高度锁在一屏内,超出的行走分页而不是把整页拉长。 */
+const PAGE_SIZE = 10;
+
+function pageSlice<T>(rows: T[], page: number): T[] {
+  return rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 }
 
 function ChatPage(): React.JSX.Element {
@@ -242,11 +252,12 @@ function ProductsPage(): React.JSX.Element {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [editing, setEditing] = useState<Product | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const showLegacyEditor = false as boolean;
-  const load = () => request<{ products: Product[]; total: number }>(`/admin/api/products?q=${encodeURIComponent(query)}&page=${page}`).then((data) => { setProducts(data.products); setTotal(data.total); }).catch((e: Error) => setError(e.message));
+  const load = () => request<{ products: Product[]; total: number; pageSize?: number }>(`/admin/api/products?q=${encodeURIComponent(query)}&page=${page}`).then((data) => { setProducts(data.products); setTotal(data.total); setPageSize(data.pageSize ?? PAGE_SIZE); }).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); }, [query, page]);
   useEffect(() => {
     const reportHeader = document.querySelector(".products-table-wrap th:nth-child(4)");
@@ -283,14 +294,14 @@ function ProductsPage(): React.JSX.Element {
   const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", priceRules: [] } : null);
   return (
     <Shell>
-      <main className="workspace products-workspace">
+      <main className="workspace products-workspace table-workspace">
         <div className="workspace-heading products-heading"><div><h1>产品与价格</h1><p>管理 AI 客服可引用的产品信息与报价规则。</p></div><div className="products-heading-actions"><div className="search-field products-page-search"><Search /><Input value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} placeholder="搜索产品名称、编码或规格" aria-label="搜索产品" /></div><Button onClick={() => setCreating(true)}><Plus />新增产品</Button></div></div>
         <ErrorLine value={error} />
-        <Card className="panel products-panel">
+        <Card className="panel products-panel table-panel">
           <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" /></CardHeader>
-          <CardContent className="table-wrap products-table-wrap"><Table><TableHeader><TableRow><TableHead>产品名称</TableHead><TableHead className="product-price-head">价格</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className="products-actions-head">操作</TableHead></TableRow></TableHeader><TableBody>
+          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead>产品名称</TableHead><TableHead className="product-price-head">价格</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className="products-actions-head">操作</TableHead></TableRow></TableHeader><TableBody>
             {products.map((product) => { const configured = product.priceRules.length > 0; return <TableRow key={product.id}><TableCell><div className="product-name-cell"><MultilineText value={product.name} className="product-name-lines" /><code>{product.code}</code><small>{product.spec ?? product.description ?? "暂无规格说明"}</small></div></TableCell><TableCell><div className="product-price-cell">{product.priceRules.map((rule) => <span key={`${rule.minQty}-${rule.maxQty}`}><small>{rule.minQty}{rule.maxQty ? `-${rule.maxQty}` : "+"} {rule.currency}</small><strong>{money(rule.unitPriceMinor)}</strong></span>)}{product.priceRules.length === 0 && <span className="muted-value">未配置</span>}</div></TableCell><TableCell><StatusBadge tone={configured ? "good" : "warn"}>{configured ? "已配置" : "待配置"}</StatusBadge></TableCell><TableCell className="muted-value">—</TableCell><TableCell><div className="row-actions"><Button variant="outline" onClick={() => setEditing(product)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></div></TableCell></TableRow>; })}
-          </TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}<Pagination page={page} total={total} pageSize={20} onPageChange={setPage} /></CardContent></Card>
+          </TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}</CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} /></Card>
         {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}>
           <form className="admin-form" onSubmit={save}>
             <label>产品编码<Input name="code" required defaultValue={current.code} /></label>
@@ -361,8 +372,7 @@ function ImportPage(): React.JSX.Element {
     };
   }, []);
   const filteredDocuments = documents.filter((document) => `${document.title} ${document.analysis?.summary ?? ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  const pageSize = 10;
-  const visibleDocuments = filteredDocuments.slice((page - 1) * pageSize, page * pageSize);
+  const visibleDocuments = pageSlice(filteredDocuments, page);
   async function upload(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -395,7 +405,7 @@ function ImportPage(): React.JSX.Element {
   }
   return (
     <Shell>
-      <main className="workspace import-workspace">
+      <main className="workspace import-workspace table-workspace">
         <div className="workspace-heading import-heading">
           <div><h1>统一资料导入</h1><p>将产品资料、价格表和业务文档集中到 AI 知识库。</p></div>
           <UiBadge variant="secondary">知识库管理</UiBadge>
@@ -414,15 +424,15 @@ function ImportPage(): React.JSX.Element {
             </form>
           </CardContent>
         </Card>
-        <Card className="panel documents-card">
+        <Card className="panel documents-card table-panel">
           <CardHeader className="documents-header"><div className="documents-list-heading"><div><CardTitle>知识库文件</CardTitle><p>{filteredDocuments.length} 份资料 · 已纳入 AI 检索范围</p></div><UiBadge variant="secondary">{documents.filter((document) => document.status === "active").length} 已启用</UiBadge></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索文件名或识别内容" /></CardHeader>
-          <CardContent className="table-wrap documents-table-wrap">
+          <CardContent className="table-wrap documents-table-wrap table-scroll">
             <Table><TableHeader><TableRow><TableHead>文件名</TableHead><TableHead>状态</TableHead><TableHead>上传时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>
               {visibleDocuments.map((document) => { const processing = document.queue?.status === "queued" || document.queue?.status === "processing"; return <TableRow key={document.id}><TableCell><div className="document-name"><div className="document-file-icon"><FileUp /></div><div><strong>{document.title}</strong><small>{document.analysis?.documentType ?? "待识别资料"}</small></div></div>{processing && <div className="document-progress"><Progress value={42} /><span>正在建立索引</span></div>}</TableCell><TableCell><StatusBadge tone={processing ? "warn" : document.status === "active" ? "good" : "muted"}>{processing ? "处理中" : document.status === "active" ? "已就绪" : "已停用"}</StatusBadge></TableCell><TableCell className="muted-value">{new Date(document.updatedAt).toLocaleString("zh-CN")}</TableCell><TableCell className="row-actions"><Button variant="outline" onClick={() => void request(`/admin/api/imports/${document.id}`, { method: "PATCH", ...json({ status: document.status === "active" ? "disabled" : "active" }) }).then(load)}>{document.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" onClick={() => { if (confirm("删除这份资料？")) void request(`/admin/api/imports/${document.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></TableCell></TableRow>; })}
             </TableBody></Table>
             {visibleDocuments.length === 0 && <div className="faq-empty">没有找到匹配的资料</div>}
-            <Pagination page={page} total={filteredDocuments.length} pageSize={pageSize} onPageChange={setPage} />
           </CardContent>
+          <Pagination page={page} total={filteredDocuments.length} pageSize={PAGE_SIZE} onPageChange={setPage} />
         </Card>
       </main>
     </Shell>
@@ -434,6 +444,7 @@ function PriceReviewPage(): React.JSX.Element {
   const [batchId, setBatchId] = useState(params.get("id") ?? "");
   const [batch, setBatch] = useState<PriceBatch | null>(null);
   const [editing, setEditing] = useState<PriceCandidate | null>(null);
+  const [page, setPage] = useState(1);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const load = (id = batchId) => id ? request<{ batch: PriceBatch }>(`/admin/api/price-review/${id}`).then((data) => setBatch(data.batch)).catch((e: Error) => setError(e.message)) : Promise.resolve();
@@ -460,8 +471,25 @@ function PriceReviewPage(): React.JSX.Element {
       setError(e instanceof Error ? e.message : "发布失败");
     }
   }
+  const candidates = batch?.candidates ?? [];
   return (
-    <Shell><main className="workspace"><div className="workspace-heading"><div><h1>价格审核</h1><p>{batch ? `批次 ${batch.id} · ${batch.filename}` : "输入审核批次 ID 查看待确认价格。"}</p></div>{batch?.status === "pending" && <Button onClick={() => void confirmBatch()}><CheckCircle2 />确认并发布</Button>}</div><ErrorLine value={error} /><Notice value={notice} />{!batch && <Card className="panel"><CardContent><form className="inline-form" onSubmit={(e) => { e.preventDefault(); void load(); }}><Input value={batchId} onChange={(e) => setBatchId(e.target.value)} placeholder="批次 ID" /><Button type="submit">加载</Button></form></CardContent></Card>}{batch && <Card className="panel"><CardContent className="table-wrap"><table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>数量</th><th>单价</th><th>状态</th><th /></tr></thead><tbody>{batch.candidates.map((row) => <tr key={row.id}><td><code>{row.productCode}</code></td><td>{row.productName ?? "-"}</td><td>{row.specification ?? "-"}</td><td>{row.minQty}{row.maxQty ? `-${row.maxQty}` : "+"}</td><td>{money(row.unitPriceMinor)} {row.currency}</td><td><StatusBadge tone={row.status === "ready" ? "good" : row.status === "invalid" ? "bad" : "warn"}>{row.status}</StatusBadge><small>{row.reason}</small></td><td className="row-actions"><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条候选价格？")) void request(`/admin/api/price-review/candidates/${row.id}`, { method: "DELETE" }).then(() => load()); }}><Trash2 />删除</Button></td></tr>)}</tbody></table></CardContent></Card>}{editing && <EditorCard title="编辑候选价格" onClose={() => setEditing(null)}><form className="admin-form" onSubmit={save}><label>SKU<input name="productCode" defaultValue={editing.productCode} required /></label><label>产品名称<input name="productName" defaultValue={editing.productName ?? ""} /></label><label>规格<input name="specification" defaultValue={editing.specification ?? ""} /></label><label>单价 USD<input name="unitPrice" type="number" step="0.01" defaultValue={(editing.unitPriceMinor / 100).toFixed(2)} required /></label><div className="form-actions"><Button type="submit">保存</Button></div></form></EditorCard>}</main></Shell>
+    <Shell>
+      <main className={`workspace${batch ? " table-workspace" : ""}`}>
+        <div className="workspace-heading"><div><h1>价格审核</h1><p>{batch ? `批次 ${batch.id} · ${batch.filename}` : "输入审核批次 ID 查看待确认价格。"}</p></div>{batch?.status === "pending" && <Button onClick={() => void confirmBatch()}><CheckCircle2 />确认并发布</Button>}</div>
+        <ErrorLine value={error} /><Notice value={notice} />
+        {!batch && <Card className="panel"><CardContent><form className="inline-form" onSubmit={(e) => { e.preventDefault(); void load(); }}><Input value={batchId} onChange={(e) => setBatchId(e.target.value)} placeholder="批次 ID" /><Button type="submit">加载</Button></form></CardContent></Card>}
+        {batch && <Card className="panel table-panel">
+          <CardContent className="table-wrap table-scroll">
+            <table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>数量</th><th>单价</th><th>状态</th><th /></tr></thead><tbody>
+              {pageSlice(candidates, page).map((row) => <tr key={row.id}><td><code>{row.productCode}</code></td><td>{row.productName ?? "-"}</td><td>{row.specification ?? "-"}</td><td>{row.minQty}{row.maxQty ? `-${row.maxQty}` : "+"}</td><td>{money(row.unitPriceMinor)} {row.currency}</td><td><StatusBadge tone={row.status === "ready" ? "good" : row.status === "invalid" ? "bad" : "warn"}>{row.status}</StatusBadge><small>{row.reason}</small></td><td className="row-actions"><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条候选价格？")) void request(`/admin/api/price-review/candidates/${row.id}`, { method: "DELETE" }).then(() => load()); }}><Trash2 />删除</Button></td></tr>)}
+            </tbody></table>
+            {candidates.length === 0 && <div className="faq-empty">该批次没有候选价格</div>}
+          </CardContent>
+          <Pagination page={page} total={candidates.length} pageSize={PAGE_SIZE} onPageChange={setPage} />
+        </Card>}
+        {editing && <EditorCard title="编辑候选价格" onClose={() => setEditing(null)}><form className="admin-form" onSubmit={save}><label>SKU<input name="productCode" defaultValue={editing.productCode} required /></label><label>产品名称<input name="productName" defaultValue={editing.productName ?? ""} /></label><label>规格<input name="specification" defaultValue={editing.specification ?? ""} /></label><label>单价 USD<input name="unitPrice" type="number" step="0.01" defaultValue={(editing.unitPriceMinor / 100).toFixed(2)} required /></label><div className="form-actions"><Button type="submit">保存</Button></div></form></EditorCard>}
+      </main>
+    </Shell>
   );
 }
 
@@ -500,6 +528,7 @@ function PricePdfReviewPage(): React.JSX.Element {
   const versionId = new URLSearchParams(window.location.search).get("id") ?? "";
   const [state, setState] = useState<PricePdfState | null>(null);
   const [editing, setEditing] = useState<PricePdfRow | null>(null);
+  const [page, setPage] = useState(1);
   const [error, setError] = useState("");
   const load = () => request<PricePdfState>(`/admin/api/price-pdf/${versionId}`).then(setState).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); }, [versionId]);
@@ -540,7 +569,7 @@ function PricePdfReviewPage(): React.JSX.Element {
   }
   return (
     <Shell>
-      <main className="workspace price-pdf-workspace">
+      <main className="workspace price-pdf-workspace table-workspace">
         <div className="workspace-heading">
           <div><h1>审核 PDF 价格表</h1><p>{state ? `版本 ${state.version.id} / ${state.version.parserType} / ${state.version.status}` : "加载中"}</p></div>
           <div className="heading-actions">
@@ -550,8 +579,8 @@ function PricePdfReviewPage(): React.JSX.Element {
           </div>
         </div>
         <ErrorLine value={error} />
-        {state?.issues.length ? <Alert className="mb-3 border-red-900 bg-red-950 text-red-100"><AlertDescription>{state.issues.map((issue) => `${issue.sku} ${issue.field}: ${issue.message}`).join("；")}</AlertDescription></Alert> : null}
-        {state && <Card className="panel price-pdf-panel"><CardContent className="table-wrap price-pdf-table-wrap"><table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>Price/USD</th><th>20+ / 50+</th><th>报告</th><th>页码</th><th /></tr></thead><tbody>{state.rows.map((row) => <tr key={row.id}><td><code>{row.sku}</code></td><td><MultilineText value={row.productName} className="price-product-lines" /></td><td><MultilineText value={row.specification} className="price-spec-lines" /></td><td>{money(row.priceUsdMinor)}</td><td>{money(row.price20)} / {money(row.price50)}</td><td>{row.report ? <a href={row.report} target="_blank" rel="noreferrer">报告</a> : "-"}</td><td>{row.sourcePage}</td><td className="row-actions">{state.version.status === "published" ? <StatusBadge>只读</StatusBadge> : <><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条记录？")) void request(`/admin/api/price-pdf/${versionId}/items/${row.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></>}</td></tr>)}</tbody></table></CardContent></Card>}
+        {state?.issues.length ? <Alert className="price-pdf-issues mb-3 border-red-900 bg-red-950 text-red-100"><AlertDescription>{state.issues.map((issue) => `${issue.sku} ${issue.field}: ${issue.message}`).join("；")}</AlertDescription></Alert> : null}
+        {state && <Card className="panel price-pdf-panel table-panel"><CardContent className="table-wrap price-pdf-table-wrap table-scroll"><table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>Price/USD</th><th>20+ / 50+</th><th>报告</th><th>页码</th><th /></tr></thead><tbody>{pageSlice(state.rows, page).map((row) => <tr key={row.id}><td><code>{row.sku}</code></td><td><MultilineText value={row.productName} className="price-product-lines" /></td><td><MultilineText value={row.specification} className="price-spec-lines" /></td><td>{money(row.priceUsdMinor)}</td><td>{money(row.price20)} / {money(row.price50)}</td><td>{row.report ? <a href={row.report} target="_blank" rel="noreferrer">报告</a> : "-"}</td><td>{row.sourcePage}</td><td className="row-actions">{state.version.status === "published" ? <StatusBadge>只读</StatusBadge> : <><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条记录？")) void request(`/admin/api/price-pdf/${versionId}/items/${row.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></>}</td></tr>)}</tbody></table>{state.rows.length === 0 && <div className="faq-empty">该版本没有解析出价格行</div>}</CardContent><Pagination page={page} total={state.rows.length} pageSize={PAGE_SIZE} onPageChange={setPage} /></Card>}
         <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
           <DialogContent className="price-pdf-dialog">
             <DialogHeader className="price-pdf-dialog-header"><div><DialogTitle>{`编辑 ${editing?.sku ?? ""}`}</DialogTitle><DialogDescription>保存后会重新校验；修改产品名会同步同名产品行。</DialogDescription></div>{editing && <span className="price-pdf-source">PDF 第 {editing.sourcePage} 页</span>}</DialogHeader>
@@ -577,8 +606,8 @@ function FaqsPage(): React.JSX.Element {
   const [total, setTotal] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const pageSize = 20;
-  const load = (nextQuery = query, nextPage = page) => request<{ faqs: Faq[]; total: number }>(`/admin/api/faqs?q=${encodeURIComponent(nextQuery)}&page=${nextPage}`).then((data) => { setFaqs(data.faqs); setTotal(data.total); }).catch((e: Error) => setError(e.message));
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const load = (nextQuery = query, nextPage = page) => request<{ faqs: Faq[]; total: number; pageSize?: number }>(`/admin/api/faqs?q=${encodeURIComponent(nextQuery)}&page=${nextPage}`).then((data) => { setFaqs(data.faqs); setTotal(data.total); setPageSize(data.pageSize ?? PAGE_SIZE); }).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); }, [query, page]);
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -603,7 +632,7 @@ function FaqsPage(): React.JSX.Element {
   }
   return (
     <Shell>
-      <main className="workspace faq-workspace">
+      <main className="workspace faq-workspace table-workspace">
         <div className="workspace-heading faq-heading">
           <div><h1>常见问题</h1><p>维护客服检索使用的标准问答，让每次回复都保持一致。</p></div>
           <div className="faq-heading-actions">
@@ -612,11 +641,11 @@ function FaqsPage(): React.JSX.Element {
           </div>
         </div>
         <ErrorLine value={error} /><Notice value={notice} />
-        <Card className="panel faq-panel">
+        <Card className="panel faq-panel table-panel">
           <CardHeader className="faq-toolbar-header">
             <div className="faq-list-heading"><div><CardTitle>知识库问答</CardTitle><p>标准答案会被 AI 客服优先检索使用</p></div><UiBadge variant="secondary">{total} 条内容</UiBadge></div>
           </CardHeader>
-          <CardContent className="table-wrap faq-table-wrap">
+          <CardContent className="table-wrap faq-table-wrap table-scroll">
             <Table>
               <TableHeader><TableRow><TableHead>问题</TableHead><TableHead>分类</TableHead><TableHead>状态</TableHead><TableHead className="faq-actions-head">操作</TableHead></TableRow></TableHeader>
               <TableBody>
@@ -629,8 +658,8 @@ function FaqsPage(): React.JSX.Element {
               </TableBody>
             </Table>
             {faqs.length === 0 && <div className="faq-empty">没有找到匹配的常见问题</div>}
-            <Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} />
           </CardContent>
+          <Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} />
         </Card>
         <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
           <DialogContent><DialogHeader><DialogTitle>{editing?.id ? "编辑问答" : "新增问答"}</DialogTitle><DialogDescription>保存后会立即更新客服检索内容。</DialogDescription></DialogHeader>
@@ -653,9 +682,8 @@ function EscalationsPage(): React.JSX.Element {
   const load = () => request<{ escalations: Escalation[] }>("/admin/api/escalations").then((data) => setRows(data.escalations)).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); }, []);
   const filtered = rows.filter((row) => `${row.waId} ${row.reason} ${row.snapshot ?? ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  const pageSize = 10;
-  const visibleRows = filtered.slice((page - 1) * pageSize, page * pageSize);
-  return <Shell><main className="workspace escalations-workspace"><div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={rows.some((row) => row.status === "pending") ? "warning" : "success"}>{rows.filter((row) => row.status === "pending").length} 个待接管</UiBadge></div><ErrorLine value={error} /><Card className="panel escalations-panel"><CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>优先处理等待时间最长的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" /></CardHeader><CardContent className="table-wrap escalations-table-wrap"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>会话状态</TableHead><TableHead>等待时间</TableHead><TableHead>客服状态</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>{visibleRows.map((row) => <TableRow key={row.id}><TableCell><div className="escalation-user"><div className="user-avatar">{row.waId.slice(-2)}</div><div><strong>{row.waId}</strong><TruncatedTooltip value={row.reason} className="escalation-user-reason" /></div></div></TableCell><TableCell><div className="escalation-reason">{row.snapshot ? <TruncatedTooltip value={row.snapshot} className="truncate-tooltip" /> : <span className="muted-value">等待会话摘要</span>}</div></TableCell><TableCell className={row.status === "pending" ? "wait-time" : "muted-value"}>{row.status === "pending" ? formatWaitTime(row.createdAt) : "—"}<small>{new Date(row.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small></TableCell><TableCell><StatusBadge tone={row.status === "pending" ? "info" : "good"}>{row.status === "pending" ? "待分配客服" : "已处理"}</StatusBadge></TableCell><TableCell>{row.status === "pending" ? <Button onClick={() => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH" }).then(load)}>接管会话</Button> : <Button variant="ghost" disabled>已归档</Button>}</TableCell></TableRow>)}</TableBody></Table>{visibleRows.length === 0 && <div className="faq-empty">当前没有匹配的转接会话</div>}<Pagination page={page} total={filtered.length} pageSize={pageSize} onPageChange={setPage} /></CardContent></Card></main></Shell>;
+  const visibleRows = pageSlice(filtered, page);
+  return <Shell><main className="workspace escalations-workspace table-workspace"><div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={rows.some((row) => row.status === "pending") ? "warning" : "success"}>{rows.filter((row) => row.status === "pending").length} 个待接管</UiBadge></div><ErrorLine value={error} /><Card className="panel escalations-panel table-panel"><CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>优先处理等待时间最长的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" /></CardHeader><CardContent className="table-wrap escalations-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>会话状态</TableHead><TableHead>等待时间</TableHead><TableHead>客服状态</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>{visibleRows.map((row) => <TableRow key={row.id}><TableCell><div className="escalation-user"><div className="user-avatar">{row.waId.slice(-2)}</div><div><strong>{row.waId}</strong><TruncatedTooltip value={row.reason} className="escalation-user-reason" /></div></div></TableCell><TableCell><div className="escalation-reason">{row.snapshot ? <TruncatedTooltip value={row.snapshot} className="truncate-tooltip" /> : <span className="muted-value">等待会话摘要</span>}</div></TableCell><TableCell className={row.status === "pending" ? "wait-time" : "muted-value"}>{row.status === "pending" ? formatWaitTime(row.createdAt) : "—"}<small>{new Date(row.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small></TableCell><TableCell><StatusBadge tone={row.status === "pending" ? "info" : "good"}>{row.status === "pending" ? "待分配客服" : "已处理"}</StatusBadge></TableCell><TableCell>{row.status === "pending" ? <Button onClick={() => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH" }).then(load)}>接管会话</Button> : <Button variant="ghost" disabled>已归档</Button>}</TableCell></TableRow>)}</TableBody></Table>{visibleRows.length === 0 && <div className="faq-empty">当前没有匹配的转接会话</div>}</CardContent><Pagination page={page} total={filtered.length} pageSize={PAGE_SIZE} onPageChange={setPage} /></Card></main></Shell>;
 }
 
 function SettingsPage(): React.JSX.Element {
