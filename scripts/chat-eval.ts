@@ -24,7 +24,7 @@ import "dotenv/config";
 import { loadOpenAiCompatProvider, parseModel } from "../src/config.js";
 import { createPostgresDb } from "../src/db/postgres.js";
 import type { Database } from "../src/db/database.js";
-import { createBrainSession, type BrainSession } from "../src/brain/agent.js";
+import { createBrainSession } from "../src/brain/agent.js";
 import { resolveModel } from "../src/brain/model.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";

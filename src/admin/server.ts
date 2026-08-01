@@ -10,7 +10,7 @@ import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import type { Database, SqlClient } from "../db/database.js";
+import type { Database } from "../db/database.js";
 import { formatMinor, type PriceRule } from "../domain/quote.js";
 import { listAttributeDefs } from "../domain/postgres/attributes.js";
 import { retrievalStats } from "../domain/retrievalMetrics.js";
@@ -29,9 +29,6 @@ import {
   deleteKnowledgeDocument,
   listKnowledgeDocuments,
   setKnowledgeDocumentStatus,
-  enqueueDocumentIndex,
-  listIndexQueue,
-  clearIndexQueueEntry,
   type KnowledgeScope,
   type IndexQueueEntry,
 } from "../domain/postgres/knowledge.js";
@@ -40,7 +37,7 @@ import { listEscalations, markEscalationHandled } from "../domain/postgres/escal
 import { clearConversationHistory, CONTEXT_MESSAGE_LIMIT_MIN, CONTEXT_MESSAGE_LIMIT_MAX } from "../domain/postgres/conversations.js";
 import { getAllSettings, setSetting, type SettingKey } from "../domain/postgres/settings.js";
 import { importProductRows, parseWorkbook } from "./import.js";
-import { extractDocumentText, extractKnowledgeDocumentText, extractPdfLinks, extractPricesFromRows, extractPricesFromText, isExplicitPriceTable, type KnowledgeSourceType } from "./documentImport.js";
+import { extractKnowledgeDocumentText, extractPdfLinks, extractPricesFromRows, extractPricesFromText, isExplicitPriceTable, type KnowledgeSourceType } from "./documentImport.js";
 import { deleteDocumentLink, listDocumentLinksForReview, saveDocumentLinks, updateDocumentLink } from "../domain/postgres/documentLinks.js";
 import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch, updatePriceReviewCandidate, deletePriceReviewCandidate } from "../domain/postgres/priceReview.js";
 import type { ExtractedPrice } from "../domain/priceReview.js";
@@ -612,8 +609,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     );
   };
 
-  app.get("/admin/products", async (c) => c.html(await productsPage([], c.req.query("notice") === "published" ? "价格版本已发布，产品列表已同步更新。" : "", c.req.query("q") ?? "", Number(c.req.query("page") ?? "1"))));
-
   app.get("/admin/products/edit", async (c) => {
     const code = c.req.query("code") ?? "";
     const product = await getProductByCode(db, code);
@@ -745,14 +740,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     );
   };
 
-  app.get("/admin/faqs", async (c) => {
-    const page = Number(c.req.query("page") ?? "1");
-    const query = c.req.query("q") ?? "";
-    const editId = Number(c.req.query("edit") ?? "");
-    const editingFaq = Number.isInteger(editId) && editId > 0 ? (await listFaqsWithStatus(db)).find((item) => item.id === editId) : undefined;
-    return c.html(await faqsPage([], Number.isFinite(page) ? page : 1, editingFaq, query));
-  });
-
   app.get("/admin/faqs/edit", async (c) => {
     const id = Number(c.req.query("id"));
     const faq = (await listFaqs(db)).find((item) => item.id === id);
@@ -795,38 +782,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   });
 
   // ── 转人工 ─────────────────────────────────────────────────
-  app.get("/admin/escalations", async (c) => {
-    const rows = (await listEscalations(db))
-      .map(
-        (e) => `<tr>
-          <td>${escapeHtml(e.waId)}</td>
-          <td>${escapeHtml(e.reason)}</td>
-          <td>${new Date(e.createdAt).toLocaleString("zh-CN")}</td>
-          <td>${e.status === "pending" ? "待处理" : "已处理"}</td>
-          <td>${
-            e.status === "pending"
-              ? `<form method="post" action="/admin/escalations/handle">
-                   <input type="hidden" name="id" value="${e.id}">
-                   <button class="danger" type="submit">标记已处理</button>
-                 </form>`
-              : ""
-          }</td>
-        </tr>`,
-      )
-      .join("");
-
-    return c.html(
-      layout(
-        "转人工",
-        "/admin/escalations",
-        `<div class="card"><table>
-          <tr><th>客户号码</th><th>原因</th><th>时间</th><th>状态</th><th></th></tr>
-          ${rows || '<tr><td colspan="5" class="empty">暂无待跟进的会话。</td></tr>'}
-        </table></div>`,
-      ),
-    );
-  });
-
   app.post("/admin/escalations/handle", async (c) => {
     const body = await c.req.parseBody();
     await markEscalationHandled(db, Number(body.id));
@@ -871,8 +826,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       </div>`,
     );
   };
-
-  app.get("/admin/settings", async (c) => c.html(await settingsPage()));
 
   app.post("/admin/settings", async (c) => {
     const body = await c.req.parseBody();
@@ -1025,12 +978,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     </script>`;
     return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form id="import-form" method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit" id="import-submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>${script}`);
   };
-  app.get("/admin/import", async (c) => {
-    const query = c.req.query("q") ?? "";
-    const page = Number(c.req.query("page") ?? "1");
-    const notices: Record<string, string> = { imported: "资料已导入并加入下方列表。", enabled: "资料已启用。", disabled: "资料已停用，不会参与客服检索。", deleted: "资料已删除。" };
-    return c.html(await unifiedImportPage([], notices[c.req.query("notice") ?? ""] ?? "", query, page));
-  });
   app.post("/admin/import", async (c) => {
     try {
       const body = await c.req.parseBody();
@@ -1119,7 +1066,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     });
     app.post(`${route}/review/price`, async (c) => {
       const body = await c.req.parseBody();
-      const number = (name: string): number | null => { const value = Number(body[name]); return Number.isFinite(value) && value > 0 ? value : null; };
       const productCode = String(body.productCode ?? "").trim();
       const productName = String(body.productName ?? "").trim();
       const unitPrice = Number(String(body.unitPrice ?? "").replace(/,/gu, ""));
@@ -1332,13 +1278,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         modal.addEventListener("click",function(e){if(e.target===modal)closeModal();});
       </script>`);
   };
-  app.get("/admin/products/price-review/by-document", async (c) => {
-    const docId = Number(c.req.query("docId"));
-    const batch = (await db.query<{ id: number }>("SELECT id FROM price_review_batches WHERE document_id = $1 ORDER BY id DESC LIMIT 1", [docId])).rows[0];
-    if (batch) return c.redirect(`/admin/products/price-review?id=${batch.id}`, 302);
-    return c.redirect("/admin/products/knowledge", 302);
-  });
-  app.get("/admin/products/price-review", async (c) => c.html(await priceReviewPage(Number(c.req.query("id")))));
   app.post("/admin/products/price-review/confirm", async (c) => {
     const body = await c.req.parseBody();
     const id = Number(body.id);
@@ -1371,7 +1310,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   });
 
   // Price PDFs have a dedicated structured pipeline and never touch knowledge_documents.
-  app.get("/admin/products/price-pdf", (c) => c.html(layout("PDF 价格表导入", "/admin/products/price-pdf", `<div class="card"><form method="post" action="/admin/products/price-pdf" enctype="multipart/form-data"><label>价格表 PDF</label><input type="file" name="file" accept="application/pdf,.pdf" required><button type="submit">解析为价格草稿</button></form><p class="hint">原生 PDF 使用 pdfplumber 与 pikepdf；扫描件仅使用 PaddleOCR 兜底，必须逐行审核后才能发布。</p></div>`)));
   app.post("/admin/products/price-pdf", async (c) => {
     const body = await c.req.parseBody();
     if (!(body.file instanceof File)) return c.html(layout("PDF 价格表导入", "/admin/products/price-pdf", errorBox(["请选择 PDF 文件"])), 400);
@@ -1390,53 +1328,6 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     } catch (error) {
       return c.html(layout("PDF 价格表导入", "/admin/products/price-pdf", errorBox([error instanceof Error ? error.message : "PDF 重新解析失败"])), 400);
     }
-  });
-  app.get("/admin/products/price-pdf/review", async (c) => {
-    const id = Number(c.req.query("id"));
-    const version = (await db.query<{ id: number; status: string; parserType: string; validationErrors: string }>("SELECT id, status, parser_type AS \"parserType\", validation_errors AS \"validationErrors\" FROM price_versions WHERE id = $1", [id])).rows[0];
-    if (!version) return c.text("Price version not found", 404);
-    const rows = (await db.query<{ id: number; sku: string; productName: string; specification: string; priceUsdMinor: number; price20: number | null; price50: number | null; report: string | null; sourcePage: number; sourceRowIndex: number }>("SELECT id, sku, product_name AS \"productName\", specification, price_usd_minor AS \"priceUsdMinor\", price_tier_20_minor AS price20, price_tier_50_minor AS price50, test_report_url AS report, source_page AS \"sourcePage\", source_row_index AS \"sourceRowIndex\" FROM price_version_items WHERE price_version_id = $1 ORDER BY source_page, source_row_index, id", [id])).rows;
-    const reviewGroups = rows.reduce((groups, row) => {
-      const group = groups.get(row.productName) ?? [];
-      group.push(row);
-      groups.set(row.productName, group);
-      return groups;
-    }, new Map<string, typeof rows>());
-    const groupedRows = [...reviewGroups.values()].flat();
-    const dialogs: string[] = [];
-    const table = groupedRows.map((row, index, all) => {
-      const dialogId = `edit-price-${row.id}`;
-      const sameNameRows = reviewGroups.get(row.productName) ?? [];
-      const firstSameNameIndex = all.indexOf(sameNameRows[0]!);
-      const productCell = index === firstSameNameIndex
-        ? `<td class="price-product product-name-group" rowspan="${sameNameRows.length}"><div>${multilineHtml(row.productName)}</div></td>`
-        : "";
-      dialogs.push(`<dialog id="${dialogId}"><form method="post" action="/admin/products/price-pdf/edit"><div class="dialog-body"><h3>编辑 ${escapeHtml(row.sku)}</h3><input type="hidden" name="id" value="${row.id}"><input type="hidden" name="versionId" value="${id}"><label>SKU</label><input name="sku" value="${escapeHtml(row.sku)}" required><label>产品名称</label><textarea name="productName" required>${escapeHtml(row.productName)}</textarea><label>规格</label><textarea name="specification" required>${escapeHtml(row.specification)}</textarea><label>Price/USD（美元）</label><input name="priceUsd" type="number" step="0.01" min="0.01" value="${(row.priceUsdMinor / 100).toFixed(2)}" required><label>20+（美元，未提供可留空）</label><input name="price20" type="number" step="0.01" min="0.01" value="${row.price20 === null ? "" : (row.price20 / 100).toFixed(2)}"><label>50+（美元，未提供可留空）</label><input name="price50" type="number" step="0.01" min="0.01" value="${row.price50 === null ? "" : (row.price50 / 100).toFixed(2)}"><label>报告链接（没有就留空）</label><input name="report" type="url" value="${escapeHtml(row.report ?? "")}"><div class="price-actions"><button type="submit">保存</button><button type="button" class="secondary" onclick="this.closest('dialog').close()">取消</button></div></div></form></dialog>`);
-      const rowActions = version.status === "published" ? '<span class="status muted">只读</span>' : `<div class="price-actions"><button type="button" class="secondary" onclick="document.getElementById('${dialogId}').showModal()">编辑</button><form method="post" action="/admin/products/price-pdf/delete" onsubmit="return confirm('确定删除这条记录吗？')"><input type="hidden" name="id" value="${row.id}"><input type="hidden" name="versionId" value="${id}"><button type="submit" class="danger">删除</button></form></div>`;
-      return `<tr id="price-row-${row.id}"><td><code>${escapeHtml(row.sku)}</code></td>${productCell}<td class="price-spec">${multilineHtml(row.specification)}</td><td>$${formatMinor(row.priceUsdMinor)}</td><td>${row.price20 === null ? "-" : `$${formatMinor(row.price20)}`} / ${row.price50 === null ? "-" : `$${formatMinor(row.price50)}`}</td><td>${row.report ? `<a href="${escapeHtml(row.report)}" target="_blank" rel="noreferrer">报告</a>` : "-"}</td><td>${row.sourcePage}</td><td>${rowActions}</td></tr>`;
-    }).join("");
-    const issues = await getPriceVersionValidationIssues(db, id);
-    const changedDiffs = (await getPriceVersionDiff(db, id)).filter((diff) => diff.kind === "conflict");
-    const formatChangeValue = (value: { productName: string; priceUsdMinor: number; priceTier20Minor: number | null; priceTier50Minor: number | null; testReportUrl: string | null } | undefined): string => {
-      if (!value) return "-";
-      return `${value.productName} | Price $${formatMinor(value.priceUsdMinor)} | 20+ ${value.priceTier20Minor === null ? "-" : `$${formatMinor(value.priceTier20Minor)}`} | 50+ ${value.priceTier50Minor === null ? "-" : `$${formatMinor(value.priceTier50Minor)}`} | 报告 ${value.testReportUrl ? "有" : "无"}`;
-    };
-    const changeConfirmDialog = changedDiffs.length
-      ? `<dialog id="price-publish-confirm"><div class="dialog-body"><h3>确认覆盖已有价格</h3><p class="hint">以下 SKU 已存在，发布后会用新识别结果覆盖当前产品和报价。请再次确认。</p><div class="change-lines">${changedDiffs.map((diff) => `<div class="change-line"><div class="change-title"><code>${escapeHtml(diff.sku)}</code><span>${escapeHtml(diff.specification)}</span></div><div class="change-values"><div><strong>当前</strong><span>${escapeHtml(formatChangeValue(diff.oldValue))}</span></div><div><strong>发布后</strong><span>${escapeHtml(formatChangeValue(diff.newValue))}</span></div></div></div>`).join("")}</div><div class="price-actions" style="justify-content:flex-end;margin-top:16px"><button type="button" class="secondary" onclick="this.closest('dialog').close()">返回审核</button><button type="button" onclick="confirmPricePublishNow()">确认覆盖并发布</button></div></div></dialog>`
-      : "";
-    const byRow = new Map(rows.map((row) => [`${row.sku}|${row.sourcePage}|${row.sourceRowIndex}`, row.id]));
-    const issueBox = issues.length ? `<div class="error">${issues.map((issue) => `<div class="error-line"><span>${escapeHtml(formatPriceValidationIssue(issue))}</span><button type="button" class="error-jump" onclick="focusPriceRow(${byRow.get(`${issue.sku}|${issue.sourcePage}|${issue.sourceRowIndex}`) ?? 0})">定位</button></div>`).join("")}</div>` : "";
-    const script = `<script>function focusPriceRow(id){const row=document.getElementById('price-row-'+id);if(!row)return;row.scrollIntoView({behavior:'smooth',block:'center'});row.classList.remove('price-row-alert');void row.offsetWidth;row.classList.add('price-row-alert');}function reviewPricePublish(event){const confirmed=document.getElementById('price-publish-confirmed');if(confirmed&&confirmed.value==='1')return true;const dialog=document.getElementById('price-publish-confirm');if(!dialog)return true;event.preventDefault();dialog.showModal();return false;}function confirmPricePublishNow(){const confirmed=document.getElementById('price-publish-confirmed');const form=document.getElementById('price-publish-form');if(confirmed&&form){confirmed.value='1';form.requestSubmit();}}</script>`;
-    const statusLabels: Record<string, string> = { draft: "草稿", needs_review: "待修复", published: "已发布", superseded: "已被替代", rejected: "已拒绝" };
-    const notice = c.req.query("notice") === "published"
-      ? okBox(`版本 ${id} 已发布，产品列表、价格规则和客服报价已同步更新。`)
-      : c.req.query("notice") === "imported"
-        ? okBox(`价格表已导入为草稿，共识别 ${rows.length} 条记录。请审核后再发布。`)
-        : "";
-    const actions = version.status === "published"
-      ? `<div class="review-actions"><span class="status success">已发布</span><form method="post" action="/admin/products/price-pdf/reparse"><input type="hidden" name="id" value="${id}"><button type="submit" class="secondary">重新解析为草稿</button></form><a class="cancel-link" href="/admin/import">返回统一资料导入</a></div>`
-      : rows.length ? `<div class="review-actions"><form id="price-publish-form" method="post" action="/admin/products/price-pdf/publish" onsubmit="return reviewPricePublish(event)"><input type="hidden" name="id" value="${id}"><input type="hidden" id="price-publish-confirmed" value="0"><button type="submit">人工确认并发布</button></form><form method="post" action="/admin/products/price-pdf/cancel" onsubmit="return confirm('取消审核将删除本次价格草稿，确定继续吗？')"><input type="hidden" name="id" value="${id}"><button type="submit" class="secondary">取消审核</button></form></div>` : `<div class="review-actions"><form method="post" action="/admin/products/price-pdf/cancel" onsubmit="return confirm('取消审核将删除本次价格草稿，确定继续吗？')"><input type="hidden" name="id" value="${id}"><button type="submit" class="secondary">取消审核</button></form></div>`;
-    return c.html(layout("审核 PDF 价格表", "/admin/products/price-pdf", `${notice}${issueBox}<style>.change-lines{border-top:1px solid #e2e8f0;margin-top:12px}.change-line{padding:12px 0;border-bottom:1px solid #e2e8f0}.change-title{display:flex;align-items:center;gap:10px;margin-bottom:8px}.change-title span{color:#64748b;font-size:13px}.change-values{display:grid;grid-template-columns:1fr 1fr;gap:12px}.change-values div{border-left:3px solid #cbd5e1;padding-left:10px}.change-values div:last-child{border-left-color:#2563eb}.change-values strong{display:block;font-size:12px;color:#475569;margin-bottom:3px}.change-values span{display:block;font-size:13px;line-height:1.45;overflow-wrap:anywhere}@media (max-width:760px){.change-values{grid-template-columns:1fr}}</style><div class="card"><div class="product-edit-heading" style="padding:0 0 14px"><p style="margin:0">版本 ${id} · ${escapeHtml(version.parserType)} · 状态：<span class="status ${version.status === "published" ? "success" : version.status === "needs_review" ? "warn" : "muted"}">${escapeHtml(statusLabels[version.status] ?? version.status)}</span></p></div><table class="price-review-table"><tr><th>SKU</th><th>产品</th><th>规格</th><th>Price/USD</th><th>20+ / 50+</th><th>报告</th><th>页码</th><th>操作</th></tr>${table || '<tr><td colspan="8" class="empty">未识别到可审核结构化行。</td></tr>'}</table></div>${dialogs.join("")}${actions}${changeConfirmDialog}${script}`));
   });
   app.post("/admin/products/price-pdf/edit", async (c) => {
     const body = await c.req.parseBody();
@@ -1510,71 +1401,5 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     app.route("/", createChatRoutes(chat, modelLabel));
   }
 
-  /* Legacy Excel-only import routes retained below for history. The unified
-     route above owns /admin/import and handles Excel/CSV as well. */
-  /*
-  // ── 批量导入 ───────────────────────────────────────────────
-  app.get("/admin/import", (c) =>
-    c.html(
-      layout(
-        "批量导入",
-        "/admin/import",
-        `<div class="card">
-          <form method="post" action="/admin/import" enctype="multipart/form-data">
-            <label>选择 Excel(.xlsx)或 CSV 文件</label>
-            <input type="file" name="file" accept=".xlsx,.xls,.csv" required>
-            <button type="submit">开始导入</button>
-          </form>
-          <div class="hint" style="margin-top:16px">
-            表头(中英文均可):产品编码、产品名称、描述、规格、图片链接、数量下限、数量上限、单价、币种、起订量<br>
-            一行是一个价格档位;同一产品编码的多行会合并成该产品的阶梯价。<br>
-            单价按「元」填写。数量上限留空表示不封顶。<br>
-            按产品编码更新:同一份文件重复导入不会产生重复记录。
-          </div>
-        </div>`,
-      ),
-    ),
-  );
-
-  app.post("/admin/import", async (c) => {
-    const body = await c.req.parseBody();
-    const file = body.file;
-    if (!(file instanceof File)) {
-      return c.html(
-        layout("批量导入", "/admin/import", errorBox(["请选择要导入的文件"])),
-        400,
-      );
-    }
-
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const rows = parseWorkbook(buffer, file.name);
-    const report = await importProductRows(db, rows, file.name);
-    if (report.okRows > 0) await onCatalogChanged?.();
-
-    const errorRows = report.errors
-      .map((e) => `<tr><td>第 ${e.rowNumber} 行</td><td>${escapeHtml(e.message)}</td></tr>`)
-      .join("");
-
-    return c.html(
-      layout(
-        "导入报告",
-        "/admin/import",
-        `<div class="card">
-          <p>文件:<code>${escapeHtml(report.filename)}</code></p>
-          <p>共 ${report.totalRows} 行,成功 <strong>${report.okRows}</strong> 行,失败 <strong>${report.failedRows}</strong> 行。</p>
-        </div>
-        ${
-          report.errors.length > 0
-            ? `<div class="card"><h2>失败明细</h2><table>
-                 <tr><th>行号</th><th>原因</th></tr>${errorRows}
-               </table></div>`
-            : '<div class="ok">全部导入成功。</div>'
-        }
-        <a href="/admin/import">继续导入</a>`,
-      ),
-    );
-  });
-
-  */
   return app;
 }

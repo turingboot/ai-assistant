@@ -201,33 +201,6 @@ export function layout(title: string, current: string, body: string): string {
 <body><aside><div class="brand">客服助手</div><nav>${nav}<form class="nav-logout" method="post" action="/admin/logout"><button type="submit">退出登录</button></form></nav></aside><div class="admin-content"><header class="page-header"><h1>${escapeHtml(title)}</h1></header><main>${body}</main></div></body></html>`;
 }
 
-export function loginPage(error = ""): string {
-  return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>登录 · 客服后台</title><style>
-  :root { color-scheme: light; } * { box-sizing: border-box; }
-  body { min-height: 100vh; margin: 0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; color: #172033; background: #f4f7fb; display: grid; grid-template-columns: minmax(300px, .9fr) minmax(440px, 1.1fr); }
-  .login-aside { position: relative; padding: 56px; background: #213b6b; color: #eef4ff; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
-  .login-aside::after { content: ""; position: absolute; right: -130px; bottom: -130px; width: 350px; height: 350px; border: 1px solid rgba(255,255,255,.17); border-radius: 50%; box-shadow: 0 0 0 48px rgba(255,255,255,.05), 0 0 0 96px rgba(255,255,255,.035); }
-  .login-brand { position: relative; z-index: 1; display: flex; gap: 12px; align-items: center; font-size: 16px; font-weight: 700; }
-  .brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 8px; background: #2f68ed; color: white; font-size: 13px; letter-spacing: 0; }
-  .login-copy { position: relative; z-index: 1; max-width: 360px; padding-bottom: 42px; }
-  .login-copy h1 { margin: 0 0 14px; font-size: 34px; line-height: 1.25; letter-spacing: 0; }
-  .login-copy p { margin: 0; color: #c6d4ea; font-size: 15px; line-height: 1.7; }
-  .login-foot { position: relative; z-index: 1; color: #aebfda; font-size: 12px; }
-  .login-main { display: grid; place-items: center; padding: 32px; }
-  .login-card { width: min(100%, 430px); }
-  .login-card h2 { margin: 0 0 8px; color: #0f172a; font-size: 24px; letter-spacing: 0; }
-  .login-card > p { margin: 0 0 30px; color: #64748b; font-size: 14px; }
-  label { display: block; margin: 18px 0 7px; color: #334155; font-size: 13px; font-weight: 600; }
-  input { width: 100%; height: 44px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 12px; font: inherit; color: #0f172a; background: #fff; }
-  input:focus { outline: 2px solid #bfdbfe; outline-offset: 0; border-color: #2f68ed; }
-  button { width: 100%; height: 44px; margin-top: 28px; border: 0; border-radius: 6px; background: #2f68ed; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
-  button:hover { background: #245dd8; }
-  .login-error { margin: 0 0 18px; padding: 10px 12px; border: 1px solid #fecaca; border-radius: 6px; color: #b91c1c; background: #fef2f2; font-size: 13px; }
-  @media (max-width: 760px) { body { display: block; } .login-aside { min-height: 210px; padding: 28px 24px; } .login-copy { padding: 32px 0 0; } .login-copy h1 { font-size: 26px; } .login-copy p, .login-foot { display: none; } .login-main { padding: 42px 24px; display: block; } .login-card { margin: 0 auto; } }
-</style></head><body><aside class="login-aside"><div class="login-brand"><span class="brand-mark">CA</span><span>客服助手</span></div><div class="login-copy"><h1>运营后台</h1><p>管理产品资料、常见问题与客户支持内容。</p></div><div class="login-foot">Customer Operations Console</div></aside><main class="login-main"><section class="login-card"><h2>欢迎回来</h2><p>使用管理员账号继续。</p>${error ? `<div class="login-error">${escapeHtml(error)}</div>` : ""}<form method="post" action="/admin/login"><label for="username">账号</label><input id="username" name="username" autocomplete="username" required autofocus><label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required><button type="submit">登录后台</button></form></section></main></body></html>`;
-}
-
 export function errorBox(messages: string[]): string {
   if (messages.length === 0) return "";
   return `<div class="error">${messages.map((m) => escapeHtml(m)).join("<br>")}</div>`;

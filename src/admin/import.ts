@@ -7,7 +7,7 @@
  * 幂等:按产品编码 upsert,价格规则整组替换。同一文件导多少次结果都一样。
  */
 import * as XLSX from "xlsx";
-import type { Database, SqlClient } from "../db/database.js";
+import type { Database } from "../db/database.js";
 import { upsertProduct } from "../domain/postgres/products.js";
 import { listAttributeDefs, type AttributeDef } from "../domain/postgres/attributes.js";
 import type { PriceRule } from "../domain/quote.js";

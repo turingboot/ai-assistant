@@ -8,7 +8,7 @@
  * 一个下游 bug 会被放大成同一条消息反复处理。
  */
 import { createHmac } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
 

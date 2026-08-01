@@ -11,12 +11,3 @@ export interface Escalation {
   status: "pending" | "handled";
   createdAt: number;
 }
-
-interface EscalationRow {
-  id: number;
-  wa_id: string;
-  reason: string;
-  snapshot: string | null;
-  status: "pending" | "handled";
-  created_at: number;
-}
