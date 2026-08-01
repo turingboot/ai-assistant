@@ -4,6 +4,7 @@ import { validatePriceRules } from "../quote.js";
 import type { PricePublishContext, PriceRuleVersion, Product, ProductInput, ProductQuoteResult, UpsertResult } from "../products.js";
 import type { EmbeddingProvider } from "../embeddings.js";
 import type { AsyncSemanticIndex } from "./semanticIndex.js";
+import { attributeTokens, listAttributeDefs, tokensSatisfied } from "./attributes.js";
 
 export type { UpsertResult, ProductQuoteResult, ProductInput, PricePublishContext } from "../products.js";
 
@@ -226,9 +227,13 @@ export async function searchProductsByKeyword(
  * 同一字段里,于是**客户说得越具体越查不到**:只说产品名能查到 11 个规格,
  * 补上规格反而 0 命中。这里改成先按名字圈出候选,再用查询里的剂量去筛规格。
  *
- * 剂量筛选刻意用结构化比对而不是向量:50mg / 10mg / 15mg 的 embedding
+ * 规格筛选刻意用结构化比对而不是向量:剂量 50mg / 10mg / 15mg 的 embedding
  * 距离几乎不可分(实测「Retatrutide 10mg」的 top10 里没有 RT10),
  * 而报价选错 SKU 就是报错价,必须确定、可复现。
+ *
+ * 「规格」是哪些维度由 `attribute_defs` 配置(role 含 `spec`),不再写死成剂量单位:
+ * 医药是剂量,服装是尺码与颜色,五金是螺纹规格。比对按 (维度, 记号) 成对进行,
+ * 所以尺码的 "10" 不会撞上剂量的 "10"。
  */
 export type ProductResolution =
   | { status: "unique"; product: Product }
@@ -237,13 +242,6 @@ export type ProductResolution =
   | { status: "none" };
 
 const normalizeName = (value: string): string => value.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
-
-/** 抽出剂量记号:"50mg *10 vials" → ["50mg","10vial"];全角 × 与空格都不影响 */
-function doseTokens(value: string): string[] {
-  return [...value.matchAll(/(\d+(?:\.\d+)?)\s*(mg|ml|iu|mcg|g|vials?)\b/giu)].map(
-    (match) => `${match[1]}${match[2]!.toLocaleLowerCase().replace(/s$/u, "")}`,
-  );
-}
 
 export async function resolveProduct(db: SqlClient, query: string): Promise<ProductResolution> {
   const normalizedQuery = normalizeName(query);
@@ -269,12 +267,12 @@ export async function resolveProduct(db: SqlClient, query: string): Promise<Prod
   }
 
   if (byName.length > 0) {
-    const wanted = doseTokens(query);
+    const specDefs = await listAttributeDefs(db, "spec");
+    const wanted = attributeTokens(query, specDefs);
     if (wanted.length > 0) {
-      const bySpec = byName.filter((product) => {
-        const have = doseTokens(product.spec ?? "");
-        return wanted.every((token) => have.includes(token));
-      });
+      const bySpec = byName.filter((product) =>
+        tokensSatisfied(wanted, attributeTokens(product.spec ?? "", specDefs)),
+      );
       if (bySpec.length === 1) return { status: "unique", product: bySpec[0]! };
       if (bySpec.length > 1) return { status: "ambiguous", candidates: bySpec };
     }
