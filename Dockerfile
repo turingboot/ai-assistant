@@ -2,6 +2,13 @@ FROM node:22-slim
 
 WORKDIR /app
 
+# Price PDFs and scanned knowledge PDFs are parsed by local Python workers.
+# Keep their virtualenv in the image so Docker deployments do not depend on
+# a host-only .venv directory.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 python3-pip python3-venv libgl1 libglib2.0-0 \
+  && rm -rf /var/lib/apt/lists/*
+
 # 依赖先装，便于复用 Docker 层缓存
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts && npm cache clean --force
@@ -14,7 +21,9 @@ COPY tsconfig.json ./
 COPY tsconfig.admin.json ./
 COPY vite.admin.config.ts ./
 
-RUN mkdir -p /app/data \
+RUN python3 -m venv /app/.venv \
+  && /app/.venv/bin/pip install --no-cache-dir -r scripts/requirements-price-pdf.txt -r scripts/requirements-knowledge-ocr.txt \
+  && mkdir -p /app/data \
   && npm run admin:build \
   && sed -i 's/\r$//' /app/scripts/startup.sh \
   && chmod +x /app/scripts/startup.sh /app/scripts/deploy-local.sh

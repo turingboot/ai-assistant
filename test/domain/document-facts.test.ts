@@ -110,6 +110,93 @@ Sum`);
       expect.objectContaining({ field: "processing_method", value: "*Sample.pmx" }),
     ]));
   });
+
+  it("extracts every HPLC header field, wavelength, and an exact overview fact", () => {
+    const content = `Single Injection Report Agilent Technologies
+Data file: 03 RET-26032001.dx Sequence Name: 20260325 Project Name: test
+Sample name: RET-26032001 Operator: xumengchen Instrument: SB-066 Injection date: 2026-03-25 11:58:09+08:00
+Inj. volume: 10.000 Location: P2-D3 Acq. method: RET-20260224.amx Type: Sample
+Processing method: *Sample.pmx Sample amount: 0.00 Manually modified: Manual Integration
+Signal: VWD1A,Wavelength=214 nm
+RT [min] Name Width[min] Area Height Area%
+13.508 0.08 3.1137 0.58 0.03
+33.933 1.16 11562.2936 680.59 99.27
+Sum 11647.89`;
+    const analysis = analyzeDocument("RET HPLC", content);
+    const fields = new Map(analysis.facts.map((fact) => [fact.field, fact]));
+
+    expect(fields.get("data_file")?.value).toBe("03 RET-26032001.dx");
+    expect(fields.get("sequence_name")?.value).toBe("20260325");
+    expect(fields.get("project_name")?.value).toBe("test");
+    expect(fields.get("operator")?.value).toBe("xumengchen");
+    expect(fields.get("instrument")?.value).toBe("SB-066");
+    expect(fields.get("injection_volume")?.value).toBe("10.000 (unit not stated in report)");
+    expect(fields.get("type")?.value).toBe("Sample");
+    expect(fields.get("sample_amount")?.value).toBe("0.00");
+    expect(fields.get("manually_modified")?.value).toBe("Manual Integration");
+    expect(fields.get("wavelength")?.value).toBe("214 nm");
+    expect(fields.get("hplc_instrument")?.value).toBe("SB-066");
+    expect(fields.get("manufacturing_injection_date")?.value).toBe("2026-03-25 11:58:09+08:00");
+    expect(fields.get("detection_wavelength")?.value).toBe("214 nm");
+    expect(fields.get("hplc")?.value).toContain("main_peak: Section: HPLC peak table");
+    expect(fields.get("hplc")?.value).toContain("peak_count: 2");
+    expect(fields.get("hplc")?.value).toContain("Area: 11562.2936");
+  });
+
+  it("uses an explicit HPLC product name without relying on the sample-code prefix", async () => {
+    const fixture = await createPostgresTestDatabase();
+    const db = fixture.db;
+    dispose = fixture.dispose;
+    const content = `Single Injection Report
+Product name: Retatrutide
+Sample name: RET-26032001
+Signal: VWD1A,Wavelength=214 nm
+RT [min] Name Width [min] Area Height Area%
+33.933 1.16 11562.2936 680.59 99.27
+Sum`;
+    const documentId = await importKnowledgeDocument(db, { scope: "product", title: "RET HPLC", content });
+    await saveDocumentAnalysis(db, documentId, "RET HPLC.pdf", analyzeDocument("RET HPLC", content));
+
+    expect(await listDocumentFacts(db, { product: "Retatrutide", scope: { batch: "RET-26032001" }, factType: "quality_result" }))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ documentId, field: "hplc_peak_1", productName: "Retatrutide" }),
+      ]));
+    const chunks = (await db.query<{ content: string }>("SELECT content FROM knowledge_chunks WHERE document_id = $1", [documentId])).rows;
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ content: expect.stringContaining("Document type: HPLC report\nProduct: Retatrutide\nSample ID: RET-26032001") }),
+    ]));
+  });
+
+  it("links an earlier HPLC report when a COA with the same batch number arrives later", async () => {
+    const fixture = await createPostgresTestDatabase();
+    const db = fixture.db;
+    dispose = fixture.dispose;
+    const hplcContent = `Single Injection Report
+Sample name: RET-26032001
+Signal: VWD1A,Wavelength=214 nm
+RT [min] Name Width [min] Area Height Area%
+33.933 1.16 11562.2936 680.59 99.27
+Sum`;
+    const hplcId = await importKnowledgeDocument(db, { scope: "product", title: "RET HPLC", content: hplcContent });
+    await saveDocumentAnalysis(db, hplcId, "RET HPLC.pdf", analyzeDocument("RET HPLC", hplcContent));
+
+    const coaContent = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+Purity: 99.8%`;
+    const coaId = await importKnowledgeDocument(db, { scope: "product", title: "RET COA", content: coaContent });
+    await saveDocumentAnalysis(db, coaId, "RET COA.pdf", analyzeDocument("RET COA", coaContent));
+
+    expect(await listDocumentFacts(db, { product: "Retatrutide", scope: { batch: "RET-26032001" }, factType: "quality_result" }))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ documentId: hplcId, field: "hplc_peak_1", productName: "Retatrutide", productCode: "RET" }),
+      ]));
+    const chunks = (await db.query<{ content: string }>("SELECT content FROM knowledge_chunks WHERE document_id = $1", [hplcId])).rows;
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ content: expect.stringContaining("Document type: HPLC report\nProduct: Retatrutide\nProduct code: RET\nSample ID: RET-26032001") }),
+    ]));
+  });
 });
 
 afterEach(async () => {

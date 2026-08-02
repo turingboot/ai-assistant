@@ -165,6 +165,243 @@ function buildScannedChunks(title: string, content: string, extraDimensions: Tag
   return chunks;
 }
 
+export interface HplcChunkIdentity {
+  productName?: string;
+  productCode?: string;
+  sampleId?: string;
+  reportId?: string;
+  signal?: string;
+}
+
+const HPLC_IDENTITY_LABELS = [
+  "Product name", "Product", "Sample name", "Data file", "Sequence Name",
+  "Project Name", "Operator", "Instrument", "Injection date", "Inj. volume",
+  "Location", "Acq. method", "Type", "Processing method", "Sample amount",
+  "Manually modified", "Manuallymodified", "Signal",
+] as const;
+
+const HPLC_STRUCTURED_FIELDS: Array<[string, string, readonly string[]]> = [
+  ["data_file", "Data file", ["data file"]],
+  ["sequence_name", "Sequence Name", ["sequence name"]],
+  ["project_name", "Project Name", ["project name"]],
+  ["sample_name", "Sample name", ["sample name", "sample id"]],
+  ["operator", "Operator", ["operator"]],
+  ["instrument", "Instrument", ["instrument", "equipment", "device", "\u4eea\u5668", "\u8bbe\u5907"]],
+  ["injection_date", "Injection date", ["injection date"]],
+  ["injection_volume", "Inj. volume", ["injection volume", "inj volume", "\u8fdb\u6837\u4f53\u79ef"]],
+  ["location", "Location", ["location"]],
+  ["acquisition_method", "Acq. method", ["acquisition method", "acq method"]],
+  ["type", "Type", ["type"]],
+  ["processing_method", "Processing method", ["processing method"]],
+  ["sample_amount", "Sample amount", ["sample amount"]],
+  ["manually_modified", "Manually modified", ["manually modified", "manual integration"]],
+  ["signal", "Signal", ["signal"]],
+];
+
+function hplcField(content: string, label: string): string | undefined {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const stopLabels = HPLC_IDENTITY_LABELS.filter((candidate) => candidate !== label)
+    .sort((left, right) => right.length - left.length)
+    .map((candidate) => candidate.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+    .join("|");
+  const inline = new RegExp(`(?:^|\\n|\\s)${escaped}\\s*[:\\uFF1A]\\s*(.*?)(?=\\s+(?:${stopLabels})\\s*[:\\uFF1A]|\\n|$)`, "iu").exec(content)?.[1]?.trim();
+  if (inline) return inline;
+  const lines = content.replace(/\r\n/gu, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
+  const position = lines.findIndex((line) => line.toLocaleLowerCase().replace(/[:\uFF1A]$/u, "") === label.toLocaleLowerCase());
+  if (position >= 0) return lines[position + 1]?.trim();
+  return label === "Manually modified" ? hplcField(content, "Manuallymodified") : undefined;
+}
+
+function hplcIdentity(title: string, content: string): HplcChunkIdentity {
+  const productName = hplcField(content, "Product name") ?? hplcField(content, "Product");
+  const sampleId = hplcField(content, "Sample name");
+  const signal = hplcField(content, "Signal");
+  const reportId = /\b[A-Z]{2,10}-\d{6,}(?:-\d{1,4})?\b/u.exec(`${title}\n${content}`)?.[0];
+  return {
+    ...(productName ? { productName } : {}),
+    ...(sampleId ? { sampleId } : {}),
+    ...(reportId ? { reportId } : {}),
+    ...(signal ? { signal } : {}),
+  };
+}
+
+export function renderHplcChunkContext(identity: HplcChunkIdentity, pageNumber?: number): string {
+  return [
+    "Document type: HPLC report",
+    identity.productName ? `Product: ${identity.productName}` : undefined,
+    identity.productCode ? `Product code: ${identity.productCode}` : undefined,
+    identity.sampleId ? `Sample ID: ${identity.sampleId}` : undefined,
+    identity.reportId ? `Report ID: ${identity.reportId}` : undefined,
+    identity.signal ? `Signal: ${identity.signal}` : undefined,
+    pageNumber ? `Source page: ${pageNumber}` : undefined,
+  ].filter((value): value is string => Boolean(value)).join("\n");
+}
+
+export function withHplcChunkContext(content: string, identity: HplcChunkIdentity, pageNumber?: number): string {
+  const context = /^Document type: HPLC report\n(?:(?:Product|Product code|Sample ID|Report ID|Signal|Source page):[^\n]*\n)*/u.exec(content)?.[0] ?? "";
+  const existing = (label: string): string | undefined => new RegExp(`^${label}:\\s*(.+)$`, "mu").exec(context)?.[1]?.trim();
+  const merged: HplcChunkIdentity = {
+    ...(identity.productName ?? existing("Product") ? { productName: identity.productName ?? existing("Product") } : {}),
+    ...(identity.productCode ?? existing("Product code") ? { productCode: identity.productCode ?? existing("Product code") } : {}),
+    ...(identity.sampleId ?? existing("Sample ID") ? { sampleId: identity.sampleId ?? existing("Sample ID") } : {}),
+    ...(identity.reportId ?? existing("Report ID") ? { reportId: identity.reportId ?? existing("Report ID") } : {}),
+    ...(identity.signal ?? existing("Signal") ? { signal: identity.signal ?? existing("Signal") } : {}),
+  };
+  const body = content.slice(context.length).trim();
+  return [renderHplcChunkContext(merged, pageNumber), body].filter(Boolean).join("\n");
+}
+
+function hplcPages(content: string): Array<{ pageNumber: number; content: string }> {
+  const pages: Array<{ pageNumber: number; content: string }> = [];
+  let pageNumber = 1;
+  let lines: string[] = [];
+  for (const rawLine of content.replace(/\r\n/gu, "\n").split("\n")) {
+    const marker = isPageMarker(rawLine.trim());
+    if (marker !== undefined) {
+      const body = lines.join("\n").trim();
+      if (body) pages.push({ pageNumber, content: body });
+      pageNumber = marker;
+      lines = [];
+      continue;
+    }
+    lines.push(rawLine);
+  }
+  const body = lines.join("\n").trim();
+  if (body) pages.push({ pageNumber, content: body });
+  return pages.length > 0 ? pages : [{ pageNumber: 1, content: content.trim() }];
+}
+
+function isHplcReport(title: string, content: string): boolean {
+  return /\bhplc\b|chromatogram|chromatography|single\s+injection\s+report|retention\s+time|\bRT\s*\[?min\]?|area\s*%/iu.test(`${title}\n${content}`);
+}
+
+interface HplcPeakRow {
+  index: number;
+  retentionTime: string;
+  width: string;
+  area: string;
+  height: string;
+  areaPercent: string;
+}
+
+function hplcPeakRows(content: string): HplcPeakRow[] {
+  const header = /RT\s*\[?min\]?\s+Name\s+Width\s*\[?min\]?\s+Area\s+Height\s+Area\s*%/iu.exec(content);
+  if (!header || header.index === undefined) return [];
+  const block = content.slice(header.index + header[0].length).split(/\bSum\b/iu, 1)[0] ?? "";
+  return [...block.matchAll(/(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)/gu)]
+    .map((match, index) => ({
+      index: index + 1,
+      retentionTime: match[1]!,
+      width: match[2]!,
+      area: match[3]!,
+      height: match[4]!,
+      areaPercent: match[5]!,
+    }));
+}
+
+function buildStructuredHplcChunks(
+  identity: HplcChunkIdentity,
+  page: { pageNumber: number; content: string },
+  tags: KnowledgeTag[],
+): KnowledgeChunk[] {
+  const fields = HPLC_STRUCTURED_FIELDS.flatMap(([key, label, aliases]) => {
+    const value = hplcField(page.content, label);
+    return value ? [{ key, label, aliases, value }] : [];
+  });
+  const signal = fields.find((field) => field.key === "signal");
+  const wavelength = signal?.value.match(/Wavelength\s*=\s*(\d+(?:\.\d+)?)\s*nm/iu)?.[1];
+  const peaks = hplcPeakRows(page.content);
+  const mainPeak = [...peaks].sort((left, right) => Number(right.areaPercent) - Number(left.areaPercent))[0];
+  const context = renderHplcChunkContext(identity, page.pageNumber);
+  const withContext = (body: string) => `${context}\n${body}`;
+  const overviewLines = [
+    "HPLC structured overview",
+    ...fields.map((field) => `${field.key}: ${field.value}`),
+    wavelength ? `wavelength: ${wavelength} nm` : undefined,
+    `peak_count: ${peaks.length}`,
+    mainPeak ? `main_peak: Peak ${mainPeak.index}; retention_time: ${mainPeak.retentionTime} min; area: ${mainPeak.area}; height: ${mainPeak.height}; area_percent: ${mainPeak.areaPercent}%` : undefined,
+  ].filter((line): line is string => Boolean(line));
+  const chunks: KnowledgeChunk[] = overviewLines.length > 1 ? [{
+    content: withContext(overviewLines.join("\n")),
+    tags,
+    kind: "hplc_report",
+    sectionKey: `overview_page_${page.pageNumber}`,
+    pageNumber: page.pageNumber,
+  }] : [];
+  for (const field of fields) {
+    chunks.push({
+      content: withContext([
+        `HPLC field: ${field.key}`,
+        `Source label: ${field.label}`,
+        `Aliases: ${field.aliases.join("; ")}`,
+        `Value: ${field.value}`,
+      ].join("\n")),
+      tags,
+      kind: "hplc_report",
+      sectionKey: `${field.key}_page_${page.pageNumber}`,
+      pageNumber: page.pageNumber,
+    });
+  }
+  if (wavelength) {
+    chunks.push({
+      content: withContext([
+        "HPLC field: wavelength",
+        "Aliases: wavelength; detection wavelength; \u6ce2\u957f; \u68c0\u6d4b\u6ce2\u957f",
+        `Value: ${wavelength} nm`,
+        `Signal: ${signal?.value ?? ""}`,
+      ].join("\n")),
+      tags,
+      kind: "hplc_report",
+      sectionKey: `wavelength_page_${page.pageNumber}`,
+      pageNumber: page.pageNumber,
+    });
+  }
+  for (const peak of peaks) {
+    chunks.push({
+      content: withContext([
+        `HPLC field: hplc_peak_${peak.index}`,
+        `Aliases: Peak ${peak.index}; peak ${peak.index}; \u7b2c${peak.index}\u5cf0`,
+        `Retention time: ${peak.retentionTime} min`,
+        `Width: ${peak.width} min`,
+        `Area: ${peak.area}`,
+        `Height: ${peak.height}`,
+        `Area percent: ${peak.areaPercent}%`,
+      ].join("\n")),
+      tags,
+      kind: "hplc_report",
+      sectionKey: `peak_${peak.index}_page_${page.pageNumber}`,
+      pageNumber: page.pageNumber,
+    });
+  }
+  return chunks;
+}
+
+function buildHplcChunks(title: string, content: string, extraDimensions: TagDimension[] = []): KnowledgeChunk[] {
+  const identity = hplcIdentity(title, content);
+  const identityTags: KnowledgeTag[] = [];
+  if (identity.productName) identityTags.push({ type: "product", value: identity.productName.toUpperCase() });
+  if (identity.productCode) identityTags.push({ type: "product", value: identity.productCode.toUpperCase() });
+  if (identity.sampleId) identityTags.push({ type: "batch", value: identity.sampleId.toUpperCase() });
+  if (identity.reportId) identityTags.push({ type: "report", value: identity.reportId.toUpperCase() });
+  const tags = mergeTags(
+    extractDocumentTags(title, content, extraDimensions),
+    identityTags,
+  );
+  return hplcPages(content).flatMap((page) => {
+    const sourceChunks = splitLongText(
+      page.content,
+      `${renderHplcChunkContext(identity, page.pageNumber)}\n`,
+    ).map((chunk, index) => ({
+      content: chunk,
+      tags,
+      kind: "hplc_report",
+      sectionKey: `source_page_${page.pageNumber}_${index + 1}`,
+      pageNumber: page.pageNumber,
+    }));
+    return [...sourceChunks, ...buildStructuredHplcChunks(identity, page, tags)];
+  });
+}
+
 /** Preserve headings, numbered clauses, and table-like rows before using a size window. */
 export function extractTags(content: string): KnowledgeChunk["tags"] {
   const tags = new Map<string, KnowledgeTag>();
@@ -440,12 +677,48 @@ function buildCoaChunks(title: string, content: string, extraDimensions: TagDime
   return chunks;
 }
 
+/**
+ * COA records prepared from a visually verified source are already normalized
+ * into one Markdown section per data point. Preserve that one-to-one shape
+ * instead of sending it through the supplier-table heuristic above.
+ */
+function buildStructuredCoaMarkdownChunks(title: string, content: string, extraDimensions: TagDimension[] = []): KnowledgeChunk[] {
+  const identity = coaIdentity(title, content);
+  const chunks: KnowledgeChunk[] = [];
+  const sections = content.trim().split(/(?=^###\s+【COA )/mu).filter(Boolean);
+  const documentTags = extractDocumentTags(title, content, extraDimensions);
+  const field = (label: string): string | undefined => new RegExp(`^- ${label}：[\\s]*(.+)$`, "mu").exec(content)?.[1]?.trim();
+  const structuredTags: KnowledgeTag[] = [
+    ["product", field("产品名称 \\(Product\\)")],
+    ["batch", field("批次号 \\(Batch No\\.\\)")],
+    ["report", field("报告编号 \\(Report No\\.\\)")],
+    ["cas", field("CAS No\\.")],
+  ].flatMap(([type, value]) => value && value !== "N/A" ? [{ type: type as KnowledgeTagType, value: value.toUpperCase() }] : []);
+  const tags = mergeTags(documentTags, structuredTags, identity.productCode ? [{ type: "product", value: identity.productCode.toUpperCase() }] : []);
+  for (const section of sections) {
+    const heading = /^###\s+([^\n]+)/u.exec(section)?.[1] ?? "";
+    const item = /- 【ITEMS】：([^\n]+)/u.exec(section)?.[1]?.trim();
+    const kind = heading.includes("表头") ? "coa_header"
+      : heading.includes("索引") ? "coa_index"
+        : "coa_test_result";
+    chunks.push({
+      content: section.trim(),
+      tags: mergeTags(tags, extractTags(section)),
+      kind,
+      sectionKey: item?.replace(/[^A-Za-z0-9]+/gu, "_").replace(/^_|_$/gu, "").toLowerCase() || kind,
+    });
+  }
+  return chunks;
+}
+
 export function buildChunks(
   title: string,
   content: string,
   extraDimensions: TagDimension[] = [],
 ): KnowledgeChunk[] {
+  if (/^###\s+【COA 表头与基本信息】/mu.test(content)) return buildStructuredCoaMarkdownChunks(title, content, extraDimensions);
   if (/certificate\s+of\s+analysis|\bcoa\b/iu.test(`${title}\n${content}`)) return buildCoaChunks(title, content, extraDimensions);
+  if (isHplcReport(title, content)) return buildHplcChunks(title, content, extraDimensions);
   if (/--\s*\d+\s+(?:of|\/)\s*\d+\s*--/iu.test(content)) return buildScannedChunks(title, content, extraDimensions);
   const rawLines = content.replace(/\r\n/g, "\n").split("\n");
   const lines: string[] = [];

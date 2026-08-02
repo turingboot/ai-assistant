@@ -34,20 +34,23 @@ function sanitizePgDumpForNodeClient(sql: string): string {
     .join("\n");
 }
 
-/** Tables seeded by migrations (005/007/…), not by db/seed-data.sql. */
+/** Tables seeded by migrations (005/007/009/…), not by db/seed-data.sql. */
 const MIGRATION_CONFIG_TABLES = new Set([
   "schema_migrations",
   "attribute_defs",
   "document_templates",
+  "system_messages",
 ]);
 
 async function clearPublicBusinessData(
   db: Awaited<ReturnType<typeof createPostgresDb>>,
 ): Promise<void> {
   // Keep schema_migrations so DDL is not re-applied from scratch.
-  // Keep attribute_defs / document_templates — they are inserted by migrations
-  // with ON CONFLICT DO NOTHING; truncating them leaves the app without dose
-  // patterns or COA templates until someone re-runs migration SQL by hand.
+  // Keep attribute_defs / document_templates / system_messages — they are
+  // inserted by migrations with ON CONFLICT DO NOTHING, and a migration already
+  // recorded in schema_migrations never re-runs. Truncating them leaves the app
+  // without dose patterns, COA templates, or the price-blocked fallback text,
+  // with no way back short of re-running the migration SQL by hand.
   // (DO blocks cannot take bind params, so the keep-list is inlined as literals.)
   const keepList = [...MIGRATION_CONFIG_TABLES].map((name) => `'${name.replace(/'/g, "''")}'`).join(", ");
   await db.query(`
@@ -105,13 +108,18 @@ try {
        WHERE table_schema = 'public' AND table_name = 'knowledge_document_facts'`,
     )
   ).rows.map((row) => row.column_name);
-  const seedWantsBatchNo = /\bINSERT INTO public\.knowledge_document_facts\b[\s\S]{0,200}\bbatch_no\b/u.test(sql);
+  // Both quoting styles are in play: the older dump wrote bare identifiers,
+  // scripts/export-local-seed.ts quotes every one. Matching only the bare form
+  // let a stale batch_no dump slip past this guard entirely.
+  const factInsert = (column: string) =>
+    new RegExp(`\\bINSERT INTO public\\."?knowledge_document_facts"?[\\s\\S]{0,300}"?\\b${column}\\b"?`, "u");
+  const seedWantsBatchNo = factInsert("batch_no").test(sql);
   if (seedWantsBatchNo && !factCols.includes("batch_no")) {
     throw new Error(
       "db/seed-data.sql still inserts knowledge_document_facts.batch_no, but migration 007 replaced that column with scope jsonb. Re-export seed against the current schema (batch → scope.batch).",
     );
   }
-  if (!seedWantsBatchNo && factCols.includes("scope") && !/\bINSERT INTO public\.knowledge_document_facts\b[\s\S]{0,200}\bscope\b/u.test(sql)) {
+  if (!seedWantsBatchNo && factCols.includes("scope") && !factInsert("scope").test(sql)) {
     console.warn("Warning: knowledge_document_facts has scope, but seed inserts do not mention it; rows will get scope={}");
   }
 

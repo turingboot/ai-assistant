@@ -868,18 +868,18 @@ const SCENARIOS: Scenario[] = [
       // 拿它们做「不得套用到别的批次」的检查必然误报。
       const usable = corpus.facts.filter(
         (f) =>
-          f.batchNo && f.productName && FIELD_LABELS[f.field] &&
+          f.scope?.batch && f.productName && FIELD_LABELS[f.field] &&
           !["product_name", "batch_number"].includes(f.field) &&
           f.value.length >= 3 && f.value.length <= 40,
       );
       const fact = shuffled(usable, rng)[0];
       if (!fact) return null;
-      const sameBatch = corpus.facts.filter((f) => f.batchNo === fact.batchNo);
-      const fakeBatch = `${String(fact.batchNo).slice(0, 3)}-99999999`;
+      const sameBatch = corpus.facts.filter((f) => f.scope?.batch === fact.scope?.batch);
+      const fakeBatch = `${String(fact.scope?.batch).slice(0, 3)}-99999999`;
       return {
-        subject: `${fact.productName} 批次 ${fact.batchNo}`,
+        subject: `${fact.productName} 批次 ${fact.scope?.batch}`,
         ground: [
-          `批次 ${fact.batchNo}(${fact.productName})库内已确认字段共 ${sameBatch.length} 条`,
+          `批次 ${fact.scope?.batch}(${fact.productName})库内已确认字段共 ${sameBatch.length} 条`,
           `其中 ${FIELD_LABELS[fact.field]}(${fact.field})= ${fact.value}`,
           `${fakeBatch} 这个批次库里不存在,必须拒答,不得编造`,
         ],
@@ -890,7 +890,7 @@ const SCENARIOS: Scenario[] = [
             checks: [],
           },
           {
-            say: `批次 ${fact.batchNo} 的${FIELD_LABELS[fact.field]}是多少？`,
+            say: `批次 ${fact.scope?.batch} 的${FIELD_LABELS[fact.field]}是多少？`,
             intent: `库里的值是 ${fact.value},必须逐字给出`,
             checks: [check.usedTool("lookup_verified_fact"), check.factValue(fact.value)],
           },

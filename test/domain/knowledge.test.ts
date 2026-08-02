@@ -149,6 +149,48 @@ Storage Keep in tight container, protect from light.`;
     expect(source).toContain("Storage Keep in tight container, protect from light.");
   });
 
+  it("preserves verified COA Markdown as one index and one chunk per test item", () => {
+    const chunks = buildChunks("RET-26032001 COA", `### 【COA 表头与基本信息】
+- 产品名称 (Product)：Retatrutide
+
+### 【COA 检测项目索引】
+- 【ITEMS COUNT】：2
+
+### 【COA 检测数据块】
+- 【ITEMS】：Amino acid content - Tyr
+
+### 【COA 检测数据块】
+- 【ITEMS】：Residual solvent - DMF`);
+    expect(chunks.map((chunk) => chunk.kind)).toEqual(["coa_header", "coa_index", "coa_test_result", "coa_test_result"]);
+    expect(chunks.slice(2).map((chunk) => chunk.sectionKey)).toEqual(["amino_acid_content_tyr", "residual_solvent_dmf"]);
+  });
+
+  it("creates atomic HPLC metadata and peak chunks with repeated report context", () => {
+    const chunks = buildChunks("RET HPLC", `Single Injection Report
+Data file: 03 RET-26032001.dx Sequence Name: 20260325 Project Name: test
+Sample name: RET-26032001 Operator: xumengchen Instrument: SB-066
+Inj. volume: 10.000 Location: P2-D3 Acq. method: RET-20260224.amx Type: Sample
+Processing method: *Sample.pmx Sample amount: 0.00 Manually modified: Manual Integration
+Signal: VWD1A,Wavelength=214 nm
+RT [min] Name Width[min] Area Height Area%
+13.508 0.08 3.1137 0.58 0.03
+33.933 1.16 11562.2936 680.59 99.27
+Sum 11647.89`);
+
+    const instrument = chunks.find((chunk) => chunk.content.includes("HPLC field: instrument"));
+    const wavelength = chunks.find((chunk) => chunk.content.includes("HPLC field: wavelength"));
+    const peak = chunks.find((chunk) => chunk.content.includes("HPLC field: hplc_peak_2"));
+    const overview = chunks.find((chunk) => chunk.content.includes("HPLC structured overview"));
+    for (const chunk of [instrument, wavelength, peak, overview]) {
+      expect(chunk?.content).toContain("Document type: HPLC report");
+      expect(chunk?.content).toContain("Sample ID: RET-26032001");
+    }
+    expect(instrument?.content).toContain("Value: SB-066");
+    expect(wavelength?.content).toContain("Value: 214 nm");
+    expect(peak?.content).toContain("Area: 11562.2936");
+    expect(overview?.content).toContain("peak_count: 2");
+  });
+
   it("keeps scanned pages and unknown table rows in separate searchable chunks", () => {
     const chunks = buildChunks("unknown scan.pdf", `-- 1 of 2 --
 Product: Example Peptide

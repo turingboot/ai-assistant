@@ -238,10 +238,29 @@ function coaTableFacts(
 }
 
 const HPLC_HEADER_LABELS = [
+  "Product name", "Product",
   "Sample name", "Data file", "Sequence Name", "Project Name", "Operator",
   "Instrument", "Injection date", "Inj. volume", "Location", "Acq. method",
-  "Type", "Processing method", "Sample amount", "Manually modified", "Signal",
+  "Type", "Processing method", "Sample amount", "Manually modified", "Manuallymodified", "Signal",
 ] as const;
+
+const HPLC_METADATA_FIELDS: Array<[string, string]> = [
+  ["sample_name", "Sample name"],
+  ["data_file", "Data file"],
+  ["sequence_name", "Sequence Name"],
+  ["project_name", "Project Name"],
+  ["operator", "Operator"],
+  ["instrument", "Instrument"],
+  ["injection_volume", "Inj. volume"],
+  ["injection_date", "Injection date"],
+  ["location", "Location"],
+  ["acquisition_method", "Acq. method"],
+  ["type", "Type"],
+  ["processing_method", "Processing method"],
+  ["sample_amount", "Sample amount"],
+  ["manually_modified", "Manually modified"],
+  ["signal", "Signal"],
+];
 
 function hplcFacts(content: string): ParsedDocumentFact[] {
   const lines = content.replace(/\r\n/gu, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
@@ -276,30 +295,81 @@ function hplcFacts(content: string): ParsedDocumentFact[] {
     }
     return undefined;
   };
+  // A product identity is valid only when the HPLC report labels it directly.
+  // The sample identifier is deliberately not treated as a product name.
+  const productName = lookup("Product name")?.value ?? lookup("Product")?.value;
   const sample = lookup("Sample name")?.value;
   const context = {
     factType: "quality_result" as const,
+    ...(productName ? { productName } : {}),
     ...(sample ? { scope: { batch: sample } } : {}),
     confidence: 0.98,
     status: "confirmed" as const,
   };
-  const fields: Array<[string, string]> = [
-    ["sample_name", "Sample name"],
-    ["data_file", "Data file"],
-    ["sequence_name", "Sequence Name"],
-    ["instrument", "Instrument"],
-    ["injection_volume", "Inj. volume"],
-    ["acquisition_method", "Acq. method"],
-    ["processing_method", "Processing method"],
-    ["injection_date", "Injection date"],
-    ["location", "Location"],
-    ["signal", "Signal"],
-  ];
-  const metadata = fields.flatMap(([field, label]) => {
-    const found = lookup(label);
-    return found ? [{ ...context, field, ...found }] : [];
+  const metadata = HPLC_METADATA_FIELDS.flatMap(([field, label]) => {
+    const found = lookup(label) ?? (field === "manually_modified" ? lookup("Manuallymodified") : undefined);
+    if (!found) return [];
+    return [{
+      ...context,
+      field,
+      ...found,
+      ...(field === "injection_volume" ? { value: `${found.value} (unit not stated in report)` } : {}),
+    }];
   });
-  return [...metadata, ...hplcPeakFacts(content, context)];
+  // Agents often preserve the report type in a requested field name (for
+  // example "HPLC instrument"). Store that explicit retrieval key alongside
+  // the report's canonical field without changing the underlying value.
+  const hplcMetadataAliases = metadata.map((fact) => ({
+    ...fact,
+    field: `hplc_${fact.field}`,
+  }));
+  const injectionDateAliases = metadata
+    .filter((fact) => fact.field === "injection_date")
+    .map((fact) => ({ ...fact, field: "manufacturing_injection_date" }));
+  const signal = metadata.find((fact) => fact.field === "signal");
+  const wavelengthMatch = signal?.value.match(/Wavelength\s*=\s*(\d+(?:\.\d+)?)\s*nm/iu);
+  const wavelength = wavelengthMatch?.[1] && signal ? {
+    ...context,
+    field: "wavelength",
+    value: `${wavelengthMatch[1]} nm`,
+    evidence: signal.evidence,
+    ...(signal.pageNumber === undefined ? {} : { pageNumber: signal.pageNumber }),
+  } : undefined;
+  const wavelengthAliases = wavelength ? [{
+    ...wavelength,
+    field: "hplc_wavelength",
+  }, {
+    ...wavelength,
+    field: "detection_wavelength",
+  }] : [];
+  const peaks = hplcPeakFacts(content, context);
+  const mainPeak = [...peaks]
+    .map((fact) => ({ fact, area: Number(/Area percent:\s*(\d+(?:\.\d+)?)/iu.exec(fact.value)?.[1] ?? "NaN") }))
+    .filter((entry) => Number.isFinite(entry.area))
+    .sort((left, right) => right.area - left.area)[0]?.fact;
+  const overviewLines = [
+    "HPLC report overview",
+    ...metadata.map((fact) => `${fact.field}: ${fact.value}`),
+    wavelength ? `wavelength: ${wavelength.value}` : undefined,
+    `peak_count: ${peaks.length}`,
+    mainPeak ? `main_peak: ${mainPeak.value}` : undefined,
+  ].filter((line): line is string => Boolean(line));
+  const overview = (metadata.length > 0 || peaks.length > 0) ? {
+    ...context,
+    field: "hplc",
+    value: overviewLines.join("\n"),
+    evidence: metadata.map((fact) => fact.evidence).join(" | "),
+    ...(metadata[0]?.pageNumber === undefined ? {} : { pageNumber: metadata[0].pageNumber }),
+  } : undefined;
+  return [
+    ...metadata,
+    ...hplcMetadataAliases,
+    ...injectionDateAliases,
+    ...(wavelength ? [wavelength] : []),
+    ...wavelengthAliases,
+    ...(overview ? [overview] : []),
+    ...peaks,
+  ];
 }
 
 /** Parse normalized HPLC peak rows when the parser has retained table rows. */
