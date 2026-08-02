@@ -52,9 +52,21 @@ async function makeApp(script: (faux: ReturnType<typeof createFauxBrainModel>) =
 }
 
 function ask(app: Awaited<ReturnType<typeof makeApp>>, message: string) {
-  return app.request(`/admin/chat/ask?q=${encodeURIComponent(message)}`, {
-    headers: { authorization: auth },
+  return app.request("/admin/api/chat", {
+    method: "POST",
+    headers: { authorization: auth, "content-type": "application/json" },
+    body: JSON.stringify({ message }),
   });
+}
+
+/**
+ * 调试对话页现在是 React SPA,`/admin/chat` 只返回外壳,记录从 JSON API 取。
+ * 这些用例断言的是**大脑行为**(走了哪个工具、说了什么、有没有编价格),
+ * 不是某个 HTML 结构,所以把整份记录摊平成文本继续按子串断言。
+ */
+async function transcriptText(app: Awaited<ReturnType<typeof makeApp>>): Promise<string> {
+  const response = await app.request("/admin/api/chat", { headers: { authorization: auth } });
+  return JSON.stringify(await response.json());
 }
 
 describe("调试对话页", () => {
@@ -66,7 +78,7 @@ describe("调试对话页", () => {
 
     await ask(app, "price list");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toMatch(/product name or SKU/i);
     expect(html).toContain("load_skill");
   });
@@ -80,7 +92,7 @@ describe("调试对话页", () => {
 
     await ask(app, "第一种的所有价格是多少");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("具体规格");
     expect(html).not.toContain("$75.00");
   });
@@ -98,7 +110,7 @@ describe("调试对话页", () => {
     await ask(app, "马克杯多少钱啊");
     await ask(app, "你们有杯子类商品吗");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("陶瓷马克杯");
     expect(html).toContain("有的，当前目录中找到");
   });
@@ -132,7 +144,7 @@ describe("调试对话页", () => {
     await ask(app, "有哪些组合？");
     await ask(app, "the second one, price for 1 unit");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("88.00 USD");
     expect(html).toContain("99.00 USD");
   });
@@ -162,7 +174,7 @@ describe("调试对话页", () => {
     await ask(app, "what specifications are available?");
     await ask(app, "the second one, price for 1 unit");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("BPC-5 - BPC-157 (5mg x 10 vials)");
     expect(html).toContain("BPC-10 - BPC-157 (10mg x 10 vials)");
     expect(html).toContain("55.00 USD");
@@ -187,7 +199,7 @@ describe("调试对话页", () => {
     await ask(app, "Is there a volume discount?");
     await ask(app, "I need 100 units, how much?");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("I found GHK-CU (100mg x 10 vials). What quantity");
     expect(html).toContain("For GHK-CU (100mg x 10 vials), the unit price for 100 units is 55.00 USD");
   });
@@ -223,7 +235,7 @@ describe("调试对话页", () => {
     await ask(app, "量大有优惠吗");
     await ask(app, "我要100个多少钱");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("100 件的单价是 90.00 USD，总价是 9000.00 USD");
     expect(html).toContain("get_quote");
   });
@@ -256,7 +268,7 @@ describe("调试对话页", () => {
     await ask(app, "我不知道产品编码");
     await ask(app, "第二种");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("10mg x 10 vials");
     expect(html).toContain("https://example.com/ret-02-report.pdf");
     expect(html).not.toContain("氨基酸含量未记录");
@@ -289,7 +301,7 @@ Processing method:
     await ask(app, "Single Injection Report 的 Processing method 是什么？");
     await ask(app, "Retatrutide");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("*Sample.pmx");
     expect(html).toContain("RET-26032001");
   });
@@ -297,25 +309,6 @@ Processing method:
   it("未鉴权访问被拒", async () => {
     const app = await makeApp((f) => f.setScript([f.text("hi")]));
     expect((await app.request("/admin/chat")).status).toBe(401);
-  });
-
-  it("空对话时显示提示", async () => {
-    const app = await makeApp((f) => f.setScript([f.text("hi")]));
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain("还没有对话");
-  });
-
-  it("调试对话表单会锁定重复提交", async () => {
-    const app = await makeApp((f) => f.setScript([f.text("hi")]));
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain('id="chat-form"');
-    expect(html).toContain("chatSubmitting");
-    expect(html).toContain("event.preventDefault()");
-    expect(html).not.toContain('chatMessage.value = ""');
-    expect(html).toContain("chatMessage.readOnly = true");
-    expect(html).toContain("chatSubmit.disabled = true");
-    expect(html).toContain('chatSubmit.textContent = "发送中..."');
-    expect(html).toContain("chatLog.scrollTop = chatLog.scrollHeight");
   });
 
   it("发一条消息后,客户与机器人的话都显示出来", async () => {
@@ -326,9 +319,9 @@ Processing method:
       ]),
     );
 
-    expect((await ask(app, "马克杯 100 个多少钱")).status).toBe(302);
+    expect((await ask(app, "马克杯 100 个多少钱")).status).toBe(200);
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("马克杯 100 个多少钱");
     expect(html).toContain("100");
   });
@@ -342,13 +335,13 @@ Processing method:
     );
     await ask(app, "马克杯有哪些产品资料？");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("search_products");
   });
 
   it("显示当前模型标识", async () => {
     const app = await makeApp((f) => f.setScript([f.text("hi")]));
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("deepseek/deepseek-chat");
   });
 
@@ -362,7 +355,7 @@ Processing method:
 
     await ask(app, "支持无理由退货吗");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("不支持");
     expect(html).toContain("retrieve_knowledge");
   });
@@ -380,7 +373,7 @@ Processing method:
 
     await ask(app, "售后外箱如有破损，请在签收后 24 小时内拍照");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("请在签收后 24 小时内拍照并联系客服处理。");
   });
 
@@ -394,7 +387,7 @@ Processing method:
 
     await ask(app, "Retatrutide的氨基酸含量多少");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("CUSTOM_FALLBACK_REPLY");
     expect(html).not.toContain("4813.5");
   });
@@ -415,7 +408,7 @@ Processing method:
 
     await ask(app, "Retatrutide 的 COA 纯度是多少？");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("NO_REPORT_DATA_FALLBACK");
     expect(html).not.toContain("99.3%");
   });
@@ -437,7 +430,7 @@ Processing method:
 
     await ask(app, "Retatrutide的氨基酸含量多少");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("UPDATED_FALLBACK_REPLY");
   });
 
@@ -454,9 +447,9 @@ Processing method:
       ]),
     );
 
-    expect((await ask(app, "MUG-350 this one")).status).toBe(302);
+    expect((await ask(app, "MUG-350 this one")).status).toBe(200);
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("MUG-350");
     expect(html).toContain("MUG-350");
   });
@@ -466,7 +459,7 @@ Processing method:
     await ask(app, "你好");
     await ask(app, "再问一句");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("你好");
     expect(html).toContain("再问一句");
     expect(html).toContain("第一轮");
@@ -489,7 +482,7 @@ Processing method:
     await upsertFaq(db, { id: faqId, question: "支持退换货吗", answer: "暂不支持退换货。" });
     await ask(app, "支持退换货吗");
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
+    const html = await transcriptText(app);
     expect(html).toContain("支持，签收后 7 天内可申请。");
     expect(html).toContain("暂不支持退换货。");
   });
@@ -497,10 +490,9 @@ Processing method:
   it("清空后对话记录消失", async () => {
     const app = await makeApp((f) => f.setScript([f.text("hi")]));
     await ask(app, "你好");
-    await app.request("/admin/chat/reset", { method: "post", headers: { authorization: auth } });
+    await app.request("/admin/api/chat/reset", { method: "post", headers: { authorization: auth } });
 
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).toContain("还没有对话");
+    expect(await transcriptText(app)).toContain('"transcript":[]');
   });
 
   it("模型不可用时显示错误信息,而不是白屏或 500 崩掉", async () => {
@@ -521,8 +513,10 @@ Processing method:
       graph: async () => ({ messageId: "x" }),
     });
 
-    const res = await runtime.app.request("/admin/chat/ask?q=" + encodeURIComponent("你好"), {
-      headers: { authorization: auth },
+    const res = await runtime.app.request("/admin/api/chat", {
+      method: "POST",
+      headers: { authorization: auth, "content-type": "application/json" },
+      body: JSON.stringify({ message: "你好" }),
     });
     expect(res.status).toBe(500);
     const html = await res.text();
@@ -555,19 +549,13 @@ Processing method:
       graph: async () => ({ messageId: "x" }),
     });
 
-    const res = await runtime.app.request("/admin/chat/ask?q=" + encodeURIComponent("你好"), {
-      headers: { authorization: auth },
+    const res = await runtime.app.request("/admin/api/chat", {
+      method: "POST",
+      headers: { authorization: auth, "content-type": "application/json" },
+      body: JSON.stringify({ message: "你好" }),
     });
     expect(res.status).toBe(500);
     expect(await res.text()).toContain("fetch failed (ETIMEDOUT)");
   });
 
-  it("HTML 转义,防止消息内容破坏页面", async () => {
-    const app = await makeApp((f) => f.setScript([f.text("ok")]));
-    await ask(app, "<script>alert(1)</script>");
-
-    const html = await (await app.request("/admin/chat", { headers: { authorization: auth } })).text();
-    expect(html).not.toContain("<script>alert(1)</script>");
-    expect(html).toContain("&lt;script&gt;");
-  });
 });

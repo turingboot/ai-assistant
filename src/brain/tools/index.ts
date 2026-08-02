@@ -63,6 +63,43 @@ function normalizedQualityField(value: string): string {
     .replace(/^_+|_+$/gu, "");
 }
 
+const QUALITY_FIELD_ALIASES: ReadonlyArray<{ pattern: RegExp; fields: readonly string[] }> = [
+  { pattern: /氨基酸|amino\s*acid/iu, fields: ["amino_acid_content"] },
+  { pattern: /外观|appearance/iu, fields: ["appearance"] },
+  { pattern: /溶解|solubility/iu, fields: ["solubility"] },
+  { pattern: /澄清|颜色|clarity|color/iu, fields: ["solution_clarity_and_color"] },
+  { pattern: /鉴别|identification/iu, fields: ["identification"] },
+  { pattern: /质谱|mass\s*spectrum/iu, fields: ["mass_spectrum"] },
+  { pattern: /有关物质|related\s*substances|impurit/iu, fields: ["related_substances_hplc", "related_substances_hplc_largest_peak_detected", "related_substances_hplc_total_peaks_detected", "related_substances_hplc_any_individual_impurity", "related_substances_hplc_total_impurities"] },
+  { pattern: /纯度|purity/iu, fields: ["purity_hplc", "purity"] },
+  { pattern: /\bpH\b|酸碱/iu, fields: ["ph"] },
+  { pattern: /三氟乙酸|醋酸|乙酸|acid\s*group|trifluoroacetate|acetate/iu, fields: ["acid_group_ions"] },
+  { pattern: /水分|water\s*content/iu, fields: ["water_content_kf"] },
+  { pattern: /钠|sodium/iu, fields: ["sodium_ion"] },
+  { pattern: /肽含量|peptide/iu, fields: ["peptide_content"] },
+  { pattern: /寡聚|oligomer/iu, fields: ["oligomer"] },
+  { pattern: /残留溶剂|residual\s*solvent|二氯甲烷|乙腈|甲基叔丁基醚|\bDMF\b|methylene|acetonitrile|methyl\s*tert/iu, fields: ["residual_solvent"] },
+  { pattern: /内毒素|endotoxin/iu, fields: ["bacterial_endotoxins"] },
+  { pattern: /微生物|microbial|细菌|霉菌|酵母|aerobic|mould|yeast|enterobacteria|pseudomonas|staphylococcus|e\.?coli|tamc|tymc/iu, fields: ["microbial_limits"] },
+  { pattern: /含量测定|assay/iu, fields: ["assay"] },
+  { pattern: /产品名称|产品名|product\s*name|^product$/iu, fields: ["product_name"] },
+  { pattern: /CAS/iu, fields: ["cas_number"] },
+  { pattern: /分子式|molecular\s*formula/iu, fields: ["molecular_formula"] },
+  { pattern: /序列|sequence/iu, fields: ["sequence", "sequence_name"] },
+  { pattern: /产品编号|product\s*no|product\s*code/iu, fields: ["product_code"] },
+  { pattern: /储存|贮存|保存|storage/iu, fields: ["storage"] },
+  { pattern: /批次|batch/iu, fields: ["batch_number"] },
+  { pattern: /报告编号|report\s*no|report\s*number/iu, fields: ["report_number"] },
+  { pattern: /数量|quantity/iu, fields: ["quantity"] },
+  { pattern: /生产|mfg|manufactur/iu, fields: ["manufacturing_date"] },
+  { pattern: /复测|retest/iu, fields: ["retest_date"] },
+  { pattern: /结论|conclusion/iu, fields: ["conclusion"] },
+  { pattern: /仪器|设备|instrument|equipment|device/iu, fields: ["instrument", "hplc_instrument"] },
+  { pattern: /检测波长|波长|detection\s*wavelength|wavelength/iu, fields: ["detection_wavelength", "hplc_wavelength", "wavelength"] },
+  { pattern: /进样体积|进样量|injection\s*volume|inj\.?\s*volume/iu, fields: ["injection_volume", "hplc_injection_volume"] },
+  { pattern: /进样日期|注射日期|injection\s*date/iu, fields: ["injection_date", "hplc_injection_date"] },
+];
+
 function describeTier(minQty: number, maxQty: number | null): string {
   return maxQty === null ? `${minQty}+ units` : `${minQty}–${maxQty} units`;
 }
@@ -103,18 +140,27 @@ function qualityResultText(value: string): string {
 
 function resolveFactFields(requested: string, available: readonly string[]): string[] {
   const normalized = normalizedQualityField(requested);
-  if (!normalized) return [];
-  if (available.includes(normalized)) return [normalized];
+  const candidates = new Set<string>();
+  if (normalized) candidates.add(normalized);
+  for (const alias of QUALITY_FIELD_ALIASES) {
+    if (alias.pattern.test(requested)) alias.fields.forEach((field) => candidates.add(field));
+  }
+  if (candidates.size === 0) return [];
+  for (const candidate of candidates) if (available.includes(candidate)) return [candidate];
   // A section query (for example "Amino acid content") deliberately returns
   // every normalized child item instead of forcing the model to guess one.
-  const sectionMatches = [...new Set(available)].filter((field) => field.startsWith(`${normalized}_`));
+  const sectionMatches = [...new Set([...candidates].flatMap((candidate) =>
+    available.filter((field) => field.startsWith(`${candidate}_`)),
+  ))];
   if (sectionMatches.length > 0) return sectionMatches;
-  const requestedTokens = normalized.split("_").filter(Boolean);
-  const matches = [...new Set(available)].filter((field) => {
-    const tokens = field.split("_").filter(Boolean);
-    if (tokens.length < requestedTokens.length) return false;
-    return requestedTokens.every((token, index) => tokens[index]!.startsWith(token));
-  });
+  const matches = [...new Set([...candidates].flatMap((candidate) => {
+    const requestedTokens = candidate.split("_").filter(Boolean);
+    return available.filter((field) => {
+      const tokens = field.split("_").filter(Boolean);
+      if (tokens.length < requestedTokens.length) return false;
+      return requestedTokens.every((token, index) => tokens[index]!.startsWith(token));
+    });
+  }))];
   return matches.length === 1 ? matches : [];
 }
 
@@ -263,8 +309,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (params.field) {
           requestedFields = resolveFactFields(params.field, [...qualityResults, ...reportFacts].map((fact) => fact.field));
           if (requestedFields.length === 0) {
-            const availableFields = [...new Set([...qualityResults, ...reportFacts].map((fact) => fact.field))].sort();
-            return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: the customer's wording "${params.field}" is not a report field name. Available confirmed fields: ${availableFields.join(", ") || "(none)"}. Infer only an exact semantic equivalent in the customer's language, then call lookup_verified_fact again with that listed field name. Do not answer with a nearby field. If no exact equivalent exists, ask the customer to clarify.]`);
+            return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no verified value for "${params.field}" exists in the active report records for this product/batch. Other retained records, if any, do not prove this requested COA field. Tell the customer only that the currently available report does not state this field. Do not name, offer, or infer unrelated HPLC fields, and do not describe another report as the requested COA.]`);
           }
         }
         const resultFacts = requestedFields ? qualityResults.filter((fact) => requestedFields.includes(fact.field)) : [];

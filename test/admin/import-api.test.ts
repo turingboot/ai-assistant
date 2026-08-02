@@ -32,4 +32,19 @@ describe("knowledge import API", () => {
     expect(list.status).toBe(200);
     await expect(list.json()).resolves.toMatchObject({ documents: [expect.objectContaining({ title: "shipping policy", status: "active" })] });
   });
+
+  it("redirects the retired product knowledge page and no longer accepts uploads there", async () => {
+    const app = await createAdminApp({ db, password });
+
+    const page = await app.request("/admin/products/knowledge", { headers: { authorization }, redirect: "manual" });
+    expect(page.status).toBe(302);
+    expect(page.headers.get("location")).toBe("/admin/import");
+
+    const upload = await app.request("/admin/products/knowledge", {
+      method: "POST",
+      headers: { authorization },
+      body: new FormData(),
+    });
+    expect(upload.status).toBe(404);
+  });
 });

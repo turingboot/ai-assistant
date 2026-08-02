@@ -154,7 +154,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   };
 
   app.use("/admin/*", async (c, next) => {
-    if (c.req.path === "/admin/login" || c.req.path.startsWith("/admin/ui/assets/")) return next();
+    if (c.req.path === "/admin/login" || c.req.path.startsWith("/admin/ui/assets/") || c.req.path.startsWith("/admin/chat/assets/")) return next();
     const session = getCookie(c, "admin_session");
     if (session && sessions.has(session)) return next();
 
@@ -189,7 +189,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       sameSite: "Lax",
       secure: new URL(c.req.url).protocol === "https:",
     });
-    return c.redirect(chat ? "/admin/ui" : "/admin/products", 303);
+    return c.redirect(chat ? "/admin/chat" : "/admin/products", 303);
   });
   app.post("/admin/logout", (c) => {
     const session = getCookie(c, "admin_session");
@@ -199,8 +199,8 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   });
 
   // 方便直接输域名进来:/ 与 /admin 都落到产品页
-  app.get("/", (c) => c.redirect(chat ? "/admin/ui" : "/admin/products", 302));
-  app.get("/admin", (c) => c.redirect(chat ? "/admin/ui" : "/admin/products", 302));
+  app.get("/", (c) => c.redirect(chat ? "/admin/chat" : "/admin/products", 302));
+  app.get("/admin", (c) => c.redirect(chat ? "/admin/chat" : "/admin/products", 302));
 
   // The React admin is built from project-owned shadcn-compatible components.
   // Legacy server-rendered routes remain available while their workflows move over.
@@ -211,7 +211,15 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       rewriteRequestPath: (path) => path.replace(/^\/admin\/ui/, "/admin-ui"),
     }),
   );
-  app.get("/admin/ui", (c) => chat ? renderReactAdmin(c) : c.redirect("/admin/products", 302));
+  app.use(
+    "/admin/chat/assets/*",
+    serveStatic({
+      root: "./public",
+      rewriteRequestPath: (path) => path.replace(/^\/admin\/chat/, "/admin-ui"),
+    }),
+  );
+  app.get("/admin/chat", (c) => chat ? renderReactAdmin(c) : c.redirect("/admin/products", 302));
+  app.get("/admin/ui", (c) => c.redirect(chat ? "/admin/chat" : "/admin/products", 302));
   app.get("/admin/products", (c) => renderReactAdmin(c));
   app.get("/admin/import", (c) => renderReactAdmin(c));
   app.get("/admin/products/price-review", (c) => renderReactAdmin(c));
@@ -1045,6 +1053,11 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     return c.redirect(importPageUrl(String(body.q ?? ""), Number(body.page ?? "1"), "deleted"), 303);
   });
 
+  // Retire the legacy server-rendered upload paths while preserving old links.
+  app.get("/admin/products/knowledge", (c) => c.redirect("/admin/import", 302));
+  app.get("/admin/knowledge", (c) => c.redirect("/admin/import", 302));
+
+  /*
   for (const [scope, route, title] of [
     ["product", "/admin/products/knowledge", "产品资料"],
     ["general", "/admin/knowledge", "知识资料列表"],
@@ -1174,6 +1187,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       return c.redirect(`${route}/review?id=${Number(body.documentId)}`, 302);
     });
   }
+  */
 
   app.get("/admin/products/import", (c) => c.redirect("/admin/import", 302));
 

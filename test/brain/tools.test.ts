@@ -207,6 +207,48 @@ describe("get_quote — 价格唯一来源(FR1 / AC3)", () => {
     expect(out).not.toContain("90.00");
   });
 
+  it("treats a short SKU as an exact identifier instead of a prefix", async () => {
+    await upsertProduct(db, {
+      code: "RT5",
+      name: "Retatrutide",
+      spec: "5mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 10000, currency: "USD", moq: null }],
+    });
+    await upsertProduct(db, {
+      code: "RT50",
+      name: "Retatrutide",
+      spec: "50mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 28500, currency: "USD", moq: null }],
+    });
+
+    const out = await call("get_quote", { query: "RT5" });
+    expect(out).toContain("RT5");
+    expect(out).toContain("100.00");
+    expect(out).not.toContain("RT50");
+    expect(out).not.toContain("285.00");
+  });
+
+  it("resolves a named product and stated strength to its single SKU", async () => {
+    await upsertProduct(db, {
+      code: "RT40",
+      name: "Retatrutide",
+      spec: "40mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 25000, currency: "USD", moq: null }],
+    });
+    await upsertProduct(db, {
+      code: "RT50",
+      name: "Retatrutide",
+      spec: "50mg*10vials",
+      priceRules: [{ minQty: 1, maxQty: null, unitPriceMinor: 28500, currency: "USD", moq: null }],
+    });
+
+    const out = await call("get_quote", { query: "Retatrutide 50mg多少钱" });
+    expect(out).toContain("RT50");
+    expect(out).toContain("285.00");
+    expect(out).not.toContain("RT40");
+    expect(out).not.toContain("250.00");
+  });
+
   it("quotes a code containing spaces and slashes from a full customer sentence", async () => {
     await upsertProduct(db, {
       code: "AA10 35/15",
@@ -374,6 +416,81 @@ describe("confirmed document fact tools", () => {
     const out = await call("lookup_verified_fact", { kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "cas_number" });
     expect(out).toContain("2381089-83-2");
     expect(out).toContain("RET-26032001");
+  });
+
+  it("treats a COA Product No. as a quality-report field rather than a catalog SKU", async () => {
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "Product No.",
+    });
+
+    expect(out).toContain("product_code: RET");
+    expect(out).toContain("Product No.: RET");
+  });
+
+  it("returns a COA peptide sequence instead of an HPLC Sequence Name", async () => {
+    const content = `### 【COA 表头与基本信息】
+- 产品名称 (Product)：Tirzepatide
+- 产品编号 (Product No.)：N/A
+- CAS No.：2023788-19-2
+- 分子式 (Molecular Formula)：C225H348N48O68
+- Sequence: Tyr-Aib-Glu-Gly-Thr-Phe
+- 批次号 (Batch No.)：TRD-26040101
+- 检验结论 (Conclusion)：Conforms`;
+    const documentId = await importKnowledgeDocument(db, { scope: "general", title: "TRD COA", content });
+    await saveDocumentAnalysis(db, documentId, "TRD COA.pdf", analyzeDocument("TRD COA", content));
+
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Tirzepatide", batch_no: "TRD-26040101", field: "Sequence",
+    });
+
+    expect(out).toContain("sequence: Tyr-Aib-Glu-Gly-Thr-Phe");
+  });
+
+  it("returns the structured Storage row when the customer asks with its report label", async () => {
+    const content = `Certificate of Analysis
+Product Retatrutide CAS No.: 2381089-83-2
+Product No.: RET
+Batch No.: RET-26032001
+
+ITEMS SPECIFICATIONS RESULTS
+Storage 2-8 C N/A
+Purity(HPLC) NLT 98.0% 99.3%`;
+    const documentId = await importKnowledgeDocument(db, { scope: "general", title: "RET storage COA", content });
+    await saveDocumentAnalysis(db, documentId, "RET storage COA.pdf", analyzeDocument("RET storage COA", content));
+
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report", product: "Retatrutide", batch_no: "RET-26032001", field: "Storage",
+    });
+
+    expect(out).toContain("storage");
+    expect(out).toContain("Specification: 2-8 C");
+    expect(out).not.toContain("99.3%");
+  });
+
+  it("does not present retained HPLC fields as COA evidence when Storage is unavailable", async () => {
+    const hplc = `Single Injection Report
+Product name:
+Retatrutide
+Sample name:
+RET-26032001
+Instrument:
+SB-066
+Inj. volume:
+10.000`;
+    const documentId = await importKnowledgeDocument(db, { scope: "general", title: "RET HPLC only", content: hplc });
+    await saveDocumentAnalysis(db, documentId, "RET HPLC only.pdf", analyzeDocument("RET HPLC only", hplc));
+
+    const out = await call("lookup_verified_fact", {
+      kind: "quality_report",
+      product: "Retatrutide",
+      batch_no: "RET-26032001",
+      field: "Storage",
+    });
+
+    expect(out).toContain("NO_VERIFIED_EVIDENCE");
+    expect(out).toContain("does not state this field");
+    expect(out).not.toContain("Available confirmed fields");
+    expect(out).not.toContain("injection_volume");
   });
 
   it("does not substitute a report for another batch", async () => {
