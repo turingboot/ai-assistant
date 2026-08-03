@@ -135,7 +135,7 @@ export async function retrieveKnowledge(db: SqlClient, searchTerms: readonly str
         const searchable = `${hplcField ?? ""} ${aliases}`;
         const fieldTokens = new Set(tokenizeForSearch(searchable));
         const matchedAliasTokens = new Set(searchTerms.flatMap(tokenizeForSearch)
-          .filter((token) => fieldTokens.has(token)));
+          .filter((token) => token.length >= 2 && fieldTokens.has(token)));
         const matchCount = [...matchedAliasTokens].length;
         const normalizedQuery = normalizeText(searchTerms.join(" "));
         const isPeakQuestion = /mainpeak|peakcount|peaknumber|retentiontime|area|height|areapercent|\u4e3b\u5cf0|\u5cf0\u6570|\u5cf0\u6570\u91cf|\u4fdd\u7559\u65f6\u95f4|\u5cf0\u9762\u79ef|\u5cf0\u9ad8/u.test(normalizedQuery);
