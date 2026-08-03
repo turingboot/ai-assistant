@@ -48,3 +48,5 @@ Recent subjects are short and outcome-focused, often prefixed with a scope or ta
 ## Security & Configuration
 
 Copy `.env.example` to `.env` — it is the single configuration source for local runs, Docker compose interpolation, and the container's `env_file`. Never commit API keys, WhatsApp tokens, app secrets, customer data, database dumps, or logs. Model credentials are resolved by pi's `ModelRuntime`, not read from `process.env` in application code. Preserve webhook signature verification and the documented always-200 response after a valid signature; changing these invariants requires targeted tests and an architecture note.
+
+哈哈哈
