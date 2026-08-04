@@ -134,6 +134,21 @@ describe("extractQuotedAmounts — 覆盖 get_quote 的每种输出形态", () =
   });
 });
 
+describe("calculated totals", () => {
+  it("allows a labelled total that is a whole-number multiple of a verified unit price", () => {
+    const allowed = extractQuotedAmounts(["Product: MUG\n1-99 units: 12.00 CNY"]);
+    expect(lintOutboundPrices("5 units at 12.00 CNY each, total 60.00 CNY.", allowed, {
+      allowCalculatedTotals: true,
+    }).ok).toBe(true);
+  });
+
+  it("still blocks an invented unit price after a quote", () => {
+    expect(lintOutboundPrices("Special unit price: 6.00 CNY each.", ["12.00"], {
+      allowCalculatedTotals: true,
+    }).ok).toBe(false);
+  });
+});
+
 describe("shipping-policy amount authorization", () => {
   it("allows only an amount explicitly carried by the matched shipping FAQ", () => {
     const toolOutput = [

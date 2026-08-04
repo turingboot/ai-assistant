@@ -344,6 +344,8 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
     const out = await call("search_products", { query: "宇宙飞船" });
     expect(out).toContain("INTERNAL product-search result");
     expect(out).toContain("Do not mention searching");
+    expect(out).toContain("Do not escalate");
+    expect(out).not.toContain("colleague");
     expect(out).not.toContain("宇宙飞船");
   });
 
@@ -401,7 +403,7 @@ describe("scanned report retrieval", () => {
 
     expect(out).toContain("scanned HPLC report");
     expect(out).toContain("Do not invent test items");
-    expect((await listEscalations(db, "pending")).some((entry) => entry.reason.includes("RET-26032001 HPLC.pdf"))).toBe(true);
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 });
 

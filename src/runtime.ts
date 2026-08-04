@@ -30,10 +30,10 @@ import {
   recordInbound,
   recordOutbound,
 } from "./domain/postgres/conversations.js";
-import { createEscalation } from "./domain/postgres/escalations.js";
 import { indexActiveFaqs } from "./domain/postgres/faqs.js";
 import { getProductByCode, indexActiveProducts, indexProduct } from "./domain/postgres/products.js";
 import { getSetting, getSettingNumber } from "./domain/postgres/settings.js";
+import { recordEscalation } from "./domain/postgres/escalations.js";
 import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
 import { PgVectorSemanticIndex, type AsyncSemanticIndex } from "./domain/postgres/semanticIndex.js";
 import { syncCurrentPricesToProducts } from "./domain/postgres/priceVersions.js";
@@ -189,7 +189,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const before = brain.session.agent.state.messages.length;
           await brain.session.prompt(text);
 
-          const outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+          let outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+          if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
+            await brain.session.followUp("MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
+            outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+          }
           const messages = brain.session.agent.state.messages;
           let reply = outcome.text;
           if (!reply) {
@@ -208,23 +212,24 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                     errorMessage: entry.errorMessage,
                   };
                 }),
-            }, "模型回复不可用,已转人工");
-            await createEscalation(db, { waId, reason: `系统转人工: ${reason}` });
-            return "";
+            }, "模型回复不可用");
+            return safeTemporaryClarification(text);
           }
 
           const allToolOutputs = toolOutputsSince(messages, before);
           const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
           const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
-          const lint = lintOutboundPrices(reply, allowedAmounts);
+          const lint = lintOutboundPrices(reply, allowedAmounts, { allowCalculatedTotals: quoted.length > 0 });
           if (!lint.ok) {
-            const blockedReply = reply;
-            const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts);
+            const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts, quoted.length > 0);
             reply = recovered.text;
             if (recovered.usedFallback) {
               log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retries; sent safe clarification");
-              await createEscalation(db, { waId, reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`, snapshot: blockedReply });
             }
+          }
+          if (isExplicitOrderRequest(text) && !hasToolCallSince(messages, before, "escalate_to_human")) {
+            await recordEscalation(db, { waId, reason: `客户明确要求下单: ${text}` });
+            reply = finalizeOrderReply(reply);
           }
           // Language selection belongs to the Pi Agent prompt. Do not use a
           // keyword classifier here: it cannot reliably distinguish English,
@@ -376,25 +381,26 @@ function createDebugChat(deps: {
       try {
         const before = brain.session.agent.state.messages.length;
         await brain.session.prompt(text);
-        const outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+        let outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+        if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
+          await brain.session.followUp("MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
+          outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+        }
         if (outcome.errorMessage) throw new Error(outcome.errorMessage);
         const messages = brain.session.agent.state.messages;
         let reply = outcome.text || "(模型没有返回文本)";
         const allToolOutputs = toolOutputsSince(messages, before);
         const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
         const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
-        const lint = lintOutboundPrices(reply, allowedAmounts);
+        const lint = lintOutboundPrices(reply, allowedAmounts, { allowCalculatedTotals: quoted.length > 0 });
         if (!lint.ok) {
-          const blockedReply = reply;
-          const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts);
+          const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts, quoted.length > 0);
           reply = recovered.text;
-          if (recovered.usedFallback) {
-            await createEscalation(deps.db, {
-              waId: sessionId,
-              reason: `系统拦截:回复中出现未经报价工具确认的金额 ${lint.suspicious.join("、")}`,
-              snapshot: blockedReply,
-            });
-          }
+        }
+        if (isExplicitOrderRequest(text) && !hasToolCallSince(messages, before, "escalate_to_human")) {
+          await recordEscalation(deps.db, { waId: sessionId, reason: `客户明确要求下单: ${text}` });
+          reply = finalizeOrderReply(reply);
+          tools.push("escalate_to_human");
         }
         return { reply, tools, ms: Date.now() - started };
       } finally {
@@ -450,6 +456,7 @@ async function recoverBlockedPriceReply(
   brain: Awaited<ReturnType<typeof createBrainSession>>,
   customerText: string,
   allowedAmounts: readonly string[],
+  allowCalculatedTotals = false,
 ): Promise<{ text: string; usedFallback: boolean }> {
   const instructions = [
     "Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. If several SKUs or specifications match a product already named by the customer, show only the tool-supported specifications and ask which exact specification they want; do not ask which product they mean. Preserve only supported facts and never mention this correction.",
@@ -465,7 +472,7 @@ async function recoverBlockedPriceReply(
       continue;
     }
     const candidate = lastAssistantOutcome(brain.session.agent.state.messages.slice(attemptStart)).text;
-    if (candidate && lintOutboundPrices(candidate, allowedAmounts).ok) {
+    if (candidate && lintOutboundPrices(candidate, allowedAmounts, { allowCalculatedTotals }).ok) {
       return { text: candidate, usedFallback: false };
     }
   }
@@ -484,6 +491,33 @@ function safeSpecificationClarification(customerText: string): string {
       return "Este producto tiene varias especificaciones. ¿Cuál desea consultar para que pueda confirmar el precio exacto?";
     default:
       return "This product has multiple specifications. Which exact specification would you like me to check for an accurate price?";
+  }
+}
+
+function hasToolCallSince(messages: readonly unknown[], fromIndex: number, toolName: string): boolean {
+  return messages.slice(fromIndex).some((raw) => {
+    const message = raw as { role?: string; toolName?: string };
+    return message.role === "toolResult" && message.toolName === toolName;
+  });
+}
+
+function isExplicitOrderRequest(text: string): boolean {
+  return /(?:下单|订购|购买|提交订单|确认订单|place\s+(?:an?\s+)?order|submit\s+(?:an?\s+)?order|confirm\s+(?:the\s+)?order|want\s+to\s+(?:buy|order))/iu.test(text);
+}
+
+function finalizeOrderReply(reply: string): string {
+  const withoutReconfirmation = reply.replace(/(?:[。！？.!?]\s*)?(?:需要我|要不要|是否需要|确认后我).*?(?:下单|转给同事|跟进).*?[？?]?\s*$/u, "").trim();
+  return `${withoutReconfirmation}${withoutReconfirmation ? "\n\n" : ""}好的，已记录您的下单请求，同事会跟进确认。`;
+}
+
+function safeTemporaryClarification(customerText: string): string {
+  switch (detectCustomerLanguage(customerText)) {
+    case "zh":
+      return "抱歉，这条信息我暂时无法准确确认。您可以补充产品名称或规格，我再帮您核对一下。";
+    case "es":
+      return "Lo siento, todavía no puedo confirmar esta información con precisión. Comparta el nombre o la especificación del producto para que pueda revisarlo de nuevo.";
+    default:
+      return "Sorry, I cannot confirm this information accurately yet. Please share the product name or specification and I can check again.";
   }
 }
 

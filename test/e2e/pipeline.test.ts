@@ -215,6 +215,38 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
     expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
+  it("商品命中、无关问题和明确下单分别走正常回复、委婉澄清和人工转接", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("get_quote", { product_code: "SKU-001" }),
+        faux.text("SKU-001 for 150 units is 9.00 CNY each, total 1350.00 CNY."),
+        faux.toolCall("load_skill", { name: "knowledge-rag" }),
+        faux.toolCall("retrieve_knowledge", { query: "Can you repair my spaceship?" }),
+        faux.text("I do not have an accurate matching answer yet. Could you share the product name or specification?"),
+        faux.toolCall("load_skill", { name: "handoff" }),
+        faux.toolCall("escalate_to_human", { reason: "Customer explicitly wants to place an order for SKU-001" }),
+        faux.text("A colleague will follow up about your order."),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800001104", "What is the price for SKU-001, 150 units?"));
+    await h.runtime.dispatcher.drain();
+    expect(h.sent[0]!.text).toContain("9.00 CNY");
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
+
+    await h.post(inbound("8613800001104", "Can you repair my spaceship?"));
+    await h.runtime.dispatcher.drain();
+    expect(h.sent[1]!.text).toContain("accurate matching answer");
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
+
+    await h.post(inbound("8613800001104", "I want to place an order for SKU-001."));
+    await h.runtime.dispatcher.drain();
+    expect(h.sent[2]!.text).toContain("follow up about your order");
+    expect(await listEscalations(db, "pending")).toHaveLength(1);
+  });
+
   it("客户消息进来,规则价被算出并发回", async () => {
     const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
@@ -346,7 +378,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     // (不含任何金额),同时升起转人工工单——不是「什么都不发」。
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).not.toMatch(/\d+\.\d{2}/);
-    expect(await listEscalations(db, "pending")).toHaveLength(1);
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
   it("FAQ 含价格时仍须经 get_quote，agent 不得直接复述 FAQ 金额", async () => {
@@ -385,9 +417,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
 
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).toContain("具体规格");
-    const rows = await listEscalations(db, "pending");
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.reason).toContain("6.00");
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
   it("模型转述工具给的价格 → 正常放行", async () => {
@@ -413,13 +443,13 @@ describe("整链路:转人工", () => {
     const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([
-        faux.toolCall("escalate_to_human", { reason: "客户要求特殊折扣" }),
+        faux.toolCall("escalate_to_human", { reason: "客户明确要下单" }),
         faux.text("我帮您转接同事。"),
       ]);
       return faux;
     });
 
-    await h.post(inbound("8613800006666", "能便宜点吗"));
+    await h.post(inbound("8613800006666", "我要下单 SKU-001，订 150 个"));
     await h.runtime.dispatcher.drain();
 
     const rows = await listEscalations(db, "pending");
@@ -437,9 +467,8 @@ describe("整链路:转人工", () => {
     await h.post(inbound("8613800009999", "请问运费怎么算"));
     await h.runtime.dispatcher.drain();
 
-    expect(h.sent).toHaveLength(0);
-    const rows = await listEscalations(db, "pending");
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.reason).toContain("模型请求失败");
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("暂时无法准确确认");
+    expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 });
