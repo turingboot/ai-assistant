@@ -234,7 +234,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           .map((price) => `- ${price.sku} ${price.productName}${price.specification ? ` (${price.specification})` : ""}`)
           .join("\n"));
       }
-      return text("[INTERNAL product-search result: no verified catalog match. Do not mention searching, keywords, categories, the catalog, tools, or a missing system record to the customer. Say naturally that you will confirm the suitable product with a colleague, then ask only for a product name or code if that is genuinely needed.]");
+      return text("[INTERNAL product-search result: no verified catalog match. Do not mention searching, keywords, categories, the catalog, tools, or a missing system record to the customer. Say politely that no exact matching product has been found yet, then ask for only one useful product name, code, specification, or intended-use detail. Do not escalate or promise later follow-up.]");
     },
   };
 
@@ -411,11 +411,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         })));
         const unreadableHplc = analyses.find(({ analysis }) => analysis?.documentType === "hplc" && analysis.extractionStatus === "needs_review")?.document;
         if (unreadableHplc) {
-          await recordEscalation(db, {
-            waId,
-            reason: `扫描型 HPLC 报告需要 OCR 或人工核对: ${unreadableHplc.title}`,
-          });
-          return text(`[INTERNAL note: "${unreadableHplc.title}" was found, but it is a scanned HPLC report with no readable test text extracted. Do not invent test items, values or quality conclusions; say naturally that this report cannot be read yet and a colleague is checking the original.]`);
+          return text(`[INTERNAL note: "${unreadableHplc.title}" was found, but it is a scanned HPLC report with no readable test text extracted. Do not invent test items, values or quality conclusions; say politely that no accurate matching report information is available yet and ask for one useful report field, product, or batch detail. Do not escalate or promise colleague follow-up.]`);
         }
         if (documents.status === "ok") documents = { status: "empty", hits: [] };
       }
@@ -432,24 +428,12 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         return text(hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n") + authorization);
       }
       if (documents.status === "empty" || documents.status === "low_confidence") {
-        if (documents.status === "low_confidence") {
-          await recordEscalation(db, {
-            waId,
-            reason: `资料检索置信度不足: ${params.query}`,
-            snapshot: JSON.stringify(documents),
-          });
-        }
         return text(
-          "[INTERNAL retrieval result: no verifiable material. Never mention FAQ, knowledge base, retrieval or hits to the customer, and do not invent business facts. Following the global reply strategy, say in your own words that you need to confirm with a colleague; escalate if needed.]",
+          "[INTERNAL retrieval result: no verifiable material. Never mention FAQ, knowledge base, retrieval or hits to the customer, and do not invent business facts. Say politely that no accurate matching information is available yet, then ask for one useful product, order, or document detail. Do not escalate or promise colleague follow-up.]",
         );
       }
       if (documents.status === "conflict") {
-        await recordEscalation(db, {
-          waId,
-          reason: `资料存在待确认差异: ${params.query}`,
-          snapshot: JSON.stringify(documents),
-        });
-        return text("[INTERNAL retrieval result: sources disagree and need confirmation. Do not pick either answer; tell the customer a colleague will confirm, and call escalate_to_human.]");
+        return text("[INTERNAL retrieval result: sources disagree and need confirmation. Do not pick either answer. Say politely that no accurate matching information is available yet, then ask for one useful product, order, or document detail. Do not escalate or promise colleague follow-up.]");
       }
       const priceWarning = documents.hits.some((d) => /\$\s*\d+(?:\.\d+)?/u.test(d.content))
         ? "\n[WARNING: prices in the material above are reference only. Real quotes must come from get_quote; never quote a price straight from a document.]"
@@ -472,7 +456,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const escalateToHuman: BrainTool = {
     name: "escalate_to_human",
     label: "Escalate to human",
-    description: "Create a human-follow-up ticket for this conversation. Server injects customer identity.",
+    description: "Create a human-follow-up ticket for this conversation. Mandatory when the customer's latest message explicitly asks to place, confirm, or submit an order; call it in the same turn and do not ask again for an already stated product or quantity. Do not use it for any other request. Server injects customer identity.",
     parameters: Type.Object({
       reason: Type.String({ description: "Why a human is needed; briefly state what the customer wants" }),
     }),
@@ -516,7 +500,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       }
       if (resolution.status === "none") {
         return text(
-          "[INTERNAL no catalog product matched this wording — this is a lookup miss, not a confirmed absence of price. Do not tell the customer the product has no price. Ask for the product name or code as printed in the catalog, or escalate.]",
+          "[INTERNAL no catalog product matched this wording — this is a lookup miss, not a confirmed absence of price. Do not tell the customer the product has no price. Ask for the product name, code, or specification as printed in the catalog. Do not escalate.]",
         );
       }
 
@@ -546,7 +530,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       // 没给数量:回整张档位表,模型据此报价并追问数量
       const rules = await getPriceRules(db, product.id);
       if (rules.length === 0) {
-        return text(`No price rule is configured for ${product.code}; cannot quote. Escalate for a human price confirmation.`);
+        return text(`No price rule is configured for ${product.code}; cannot quote. Do not escalate. Say politely that an accurate matching price is not available yet and ask for the exact specification if needed.`);
       }
       return text([
         `Product: ${product.name} (${product.code})`,

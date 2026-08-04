@@ -13,7 +13,7 @@ description: >
 2. If the product is unclear, `search_products` first; then quote only after a single match is clear.
 3. Call `get_quote` without `quantity` as soon as one product is settled — it returns that product's tier prices, which is what you show while asking how many they need.
 4. Once they give a number, call `get_quote` again with `quantity` to get the exact unit price and total.
-5. If quote is impossible after tools, `escalate_to_human`.
+5. If quote is impossible after tools, say politely that an accurate matching price is not available yet and ask for one useful product name, code, or specification. Do not escalate.
 
 ## Reply strategy
 

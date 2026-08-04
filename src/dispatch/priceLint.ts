@@ -17,6 +17,11 @@ const PRICE_PATTERN =
 
 export type LintResult = { ok: true } | { ok: false; suspicious: string[] };
 
+export interface PriceLintOptions {
+  /** Allow a clearly labelled total derived from a verified unit price. */
+  allowCalculatedTotals?: boolean;
+}
+
 /** "1,350.00" → 1350;便于与工具给的金额做数值比较 */
 function toNumber(raw: string): number {
   return Number(raw.replace(/,/g, ""));
@@ -26,7 +31,7 @@ function toNumber(raw: string): number {
  * @param text 准备发给客户的回复
  * @param allowedAmounts 本轮 get_quote 返回过的金额字符串(单价与总价)
  */
-export function lintOutboundPrices(text: string, allowedAmounts: readonly string[]): LintResult {
+export function lintOutboundPrices(text: string, allowedAmounts: readonly string[], options: PriceLintOptions = {}): LintResult {
   if (!text.trim()) return { ok: true };
 
   const allowed = new Set(allowedAmounts.map(toNumber).filter((n) => Number.isFinite(n)));
@@ -37,10 +42,21 @@ export function lintOutboundPrices(text: string, allowedAmounts: readonly string
     if (raw === undefined) continue;
     const value = toNumber(raw);
     if (!Number.isFinite(value)) continue;
-    if (!allowed.has(value)) suspicious.push(raw);
+    if (allowed.has(value)) continue;
+    if (options.allowCalculatedTotals && isCalculatedTotal(text, match.index ?? 0, value, allowed)) continue;
+    suspicious.push(raw);
   }
 
   return suspicious.length > 0 ? { ok: false, suspicious } : { ok: true };
+}
+
+function isCalculatedTotal(text: string, index: number, value: number, allowed: ReadonlySet<number>): boolean {
+  const before = text.slice(Math.max(0, index - 32), index);
+  const after = text.slice(index, index + 32);
+  const labelledTotal = /(?:total|subtotal|grand\s+total|sum|总价|合计|总额|总共|共计|应付)/iu.test(`${before}${after}`);
+  const equation = /[=＝]\s*$/u.test(before);
+  if (!labelledTotal && !equation) return false;
+  return [...allowed].some((unit) => unit > 0 && value > unit && Number.isInteger(value / unit));
 }
 
 /**
