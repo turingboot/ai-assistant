@@ -27,6 +27,11 @@ describe("loadConfig", () => {
     expect(config.model).toBe("qwen3-32b");
   });
 
+  it("parses an optional fallback model with the same provider/model syntax", () => {
+    const config = loadConfig({ ...minimalEnv, FALLBACK_MODEL: "deepseek/deepseek-v4-pro" });
+    expect(config.fallbackModel).toEqual({ modelProvider: "deepseek", model: "deepseek-v4-pro" });
+  });
+
   it("parses PORT as a number and rejects non-numeric values", () => {
     expect(loadConfig({ ...minimalEnv, PORT: "8080" }).port).toBe(8080);
     expect(() => loadConfig({ ...minimalEnv, PORT: "not-a-port" })).toThrow(/PORT/);
