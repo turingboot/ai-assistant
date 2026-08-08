@@ -29,6 +29,8 @@ export interface AppConfig {
   modelProvider: string;
   /** 模型 id,如 qwen3-32b */
   model: string;
+  /** Optional provider/model used only after the primary model fails. */
+  fallbackModel: { modelProvider: string; model: string } | undefined;
   databaseUrl: string | undefined;
   shopName: string;
   adminPassword: string | undefined;
@@ -147,6 +149,7 @@ export function loadConfig(env: Env): AppConfig {
     port,
     logLevel: env.LOG_LEVEL ?? "info",
     ...parseModel(required(env, "MODEL")),
+    fallbackModel: env.FALLBACK_MODEL ? parseModel(env.FALLBACK_MODEL) : undefined,
     databaseUrl: env.DATABASE_URL,
     shopName: env.SHOP_NAME ?? "本店",
     adminPassword: env.ADMIN_PASSWORD,

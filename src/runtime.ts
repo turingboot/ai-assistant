@@ -63,6 +63,7 @@ export interface RuntimeOptions {
   db: Database;
   shopName: string;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
+  fallbackModelFor?(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
   settingsOverride?: Partial<DispatcherSettings>;
   adminPassword?: string;
@@ -85,6 +86,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     db,
     shopName,
     modelFor,
+    fallbackModelFor,
     graph,
     settingsOverride,
     adminPassword,
@@ -151,8 +153,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const dispatcher = createDispatcher({
     settings,
     brainFor: async (waId) => {
-      const createCustomerBrain = async () => {
-        const { model, modelRuntime } = modelFor(waId);
+      const createCustomerBrain = async (useFallback = false) => {
+        const { model, modelRuntime } = useFallback && fallbackModelFor
+          ? fallbackModelFor(waId)
+          : modelFor(waId);
         // Read per rebuild, not once per process: a back-office change must
         // reach the next session without a restart (FR4).
         const replayLimit = clampContextMessageLimit(
@@ -174,8 +178,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       };
       let current = await createCustomerBrain();
       let brain = current.session;
+      let restorePrimaryBeforeNextTurn = false;
       return {
         async prompt(text: string): Promise<string> {
+          if (restorePrimaryBeforeNextTurn) {
+            brain.dispose();
+            current = await createCustomerBrain();
+            brain = current.session;
+            restorePrimaryBeforeNextTurn = false;
+          }
           // Recycle the session once live conversation has grown well past the
           // replay window, so accumulated tool chains do not ride along forever.
           // The threshold is derived from the replay window and is always
@@ -186,10 +197,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             current = await createCustomerBrain();
             brain = current.session;
           }
-          const before = brain.session.agent.state.messages.length;
-          await brain.session.prompt(text);
-
-          let outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+          let before = brain.session.agent.state.messages.length;
+          let outcome = await promptForOutcome(brain, text, before);
+          let usedFallbackThisTurn = false;
+          if (!outcome.text && outcome.errorMessage && fallbackModelFor) {
+            log.warn({ waId, reason: outcome.errorMessage }, "primary model failed; retrying with fallback model");
+            brain.dispose();
+            current = await createCustomerBrain(true);
+            brain = current.session;
+            usedFallbackThisTurn = true;
+            before = brain.session.agent.state.messages.length;
+            outcome = await promptForOutcome(brain, text, before);
+          }
           if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
             await brain.session.followUp("MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
             outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
@@ -213,6 +232,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                   };
                 }),
             }, "模型回复不可用");
+            if (usedFallbackThisTurn) {
+              restorePrimaryBeforeNextTurn = true;
+            }
             return safeTemporaryClarification(text);
           }
 
@@ -234,6 +256,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           // Language selection belongs to the Pi Agent prompt. Do not use a
           // keyword classifier here: it cannot reliably distinguish English,
           // Spanish, Portuguese, French, or other Latin-script languages.
+          if (usedFallbackThisTurn) {
+            restorePrimaryBeforeNextTurn = true;
+          }
           return reply;
         },
         async followUp(text: string): Promise<void> {
@@ -275,6 +300,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const debugChat = createDebugChat({
       db,
       modelFor,
+      ...(fallbackModelFor ? { fallbackModelFor } : {}),
       getSystemPrompt: currentSystemPrompt,
       ...(semanticSearch ? { semanticSearch } : {}),
     });
@@ -349,15 +375,19 @@ function createDebugChat(deps: {
   db: Database;
   getSystemPrompt(): Promise<string>;
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
+  fallbackModelFor?(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
   const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
 
-  async function sessionFor(sessionId: string) {
-    const existing = sessions.get(sessionId);
+  async function sessionFor(sessionId: string, useFallback: boolean) {
+    const key = `${sessionId}:${useFallback}`;
+    const existing = sessions.get(key);
     if (existing) return existing;
 
-    const { model, modelRuntime } = deps.modelFor(sessionId);
+    const { model, modelRuntime } = useFallback && deps.fallbackModelFor
+      ? deps.fallbackModelFor(sessionId)
+      : deps.modelFor(sessionId);
     const brain = await createBrainSession({
       waId: sessionId,
       model,
@@ -365,14 +395,15 @@ function createDebugChat(deps: {
       systemPrompt: await deps.getSystemPrompt(),
       tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
     });
-    sessions.set(sessionId, brain);
+    sessions.set(key, brain);
     return brain;
   }
 
   return {
     async send(sessionId, text) {
       const started = Date.now();
-      const brain = await sessionFor(sessionId);
+      let brain = await sessionFor(sessionId, false);
+      let usedFallbackThisTurn = false;
       const tools: string[] = [];
       const unsubscribe = brain.session.subscribe((event: { type: string; toolName?: string }) => {
         if (event.type === "tool_execution_start" && event.toolName) tools.push(event.toolName);
@@ -380,8 +411,26 @@ function createDebugChat(deps: {
 
       try {
         const before = brain.session.agent.state.messages.length;
-        await brain.session.prompt(text);
-        let outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+        let outcome: { text: string; errorMessage?: string; retried: boolean };
+        try {
+          await brain.session.prompt(text);
+          outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
+        } catch (primaryError) {
+          // pi may throw when the provider returns 503 after exhausting retries,
+          // rather than recording an error-state assistant message. Treat the
+          // exception as a failed outcome so the fallback path still executes.
+          outcome = { text: "", errorMessage: primaryError instanceof Error ? primaryError.message : String(primaryError), retried: false };
+        }
+        // Fallback: if primary model failed and a fallback is configured, switch once.
+        if (!outcome.text && outcome.errorMessage && deps.fallbackModelFor) {
+          brain.dispose();
+          sessions.delete(`${sessionId}:false`);
+          brain = await sessionFor(sessionId, true);
+          usedFallbackThisTurn = true;
+          const fbBefore = brain.session.agent.state.messages.length;
+          await brain.session.prompt(text);
+          outcome = await lastAssistantOutcomeWithEmptyRetry(brain, fbBefore);
+        }
         if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
           await brain.session.followUp("MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
           outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
@@ -405,11 +454,17 @@ function createDebugChat(deps: {
         return { reply, tools, ms: Date.now() - started };
       } finally {
         unsubscribe();
+        if (usedFallbackThisTurn) {
+          brain.dispose();
+          sessions.delete(`${sessionId}:true`);
+        }
       }
     },
     reset(sessionId) {
-      sessions.get(sessionId)?.dispose();
-      sessions.delete(sessionId);
+      sessions.get(`${sessionId}:false`)?.dispose();
+      sessions.get(`${sessionId}:true`)?.dispose();
+      sessions.delete(`${sessionId}:false`);
+      sessions.delete(`${sessionId}:true`);
     },
     resetAll() {
       for (const session of sessions.values()) session.dispose();
@@ -578,4 +633,21 @@ async function lastAssistantOutcomeWithEmptyRetry(
   await brain.session.followUp("Your immediately prior assistant turn produced no customer-visible text. Output only the final customer service reply for the customer's latest message, using exactly the same language as that latest customer message. Do not mention this recovery instruction.");
   const second = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
   return { ...second, retried: true };
+}
+
+async function promptForOutcome(
+  brain: Awaited<ReturnType<typeof createBrainSession>>,
+  text: string,
+  fromIndex: number,
+): Promise<{ text: string; errorMessage?: string; retried: boolean }> {
+  try {
+    await brain.session.prompt(text);
+    return await lastAssistantOutcomeWithEmptyRetry(brain, fromIndex);
+  } catch (error) {
+    return {
+      text: "",
+      errorMessage: error instanceof Error ? error.message : String(error),
+      retried: false,
+    };
+  }
 }

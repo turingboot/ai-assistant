@@ -46,10 +46,14 @@ interface Harness {
   post(body: unknown, opts?: { signature?: string }): Promise<Response>;
 }
 
-async function makeHarness(scriptFor: (waId: string) => ReturnType<typeof createFauxBrainModel>): Promise<Harness> {
+async function makeHarness(
+  scriptFor: (waId: string) => ReturnType<typeof createFauxBrainModel>,
+  fallbackScriptFor?: (waId: string) => ReturnType<typeof createFauxBrainModel>,
+): Promise<Harness> {
   const sent: Array<{ waId: string; text: string }> = [];
   const typing: string[] = [];
   const fauxes = new Map<string, ReturnType<typeof createFauxBrainModel>>();
+  const fallbackFauxes = new Map<string, ReturnType<typeof createFauxBrainModel>>();
 
   const config = loadConfig({
     WHATSAPP_VERIFY_TOKEN: "vt",
@@ -74,6 +78,16 @@ async function makeHarness(scriptFor: (waId: string) => ReturnType<typeof create
       }
       return { model: faux.model, modelRuntime: faux.modelRuntime };
     },
+    ...(fallbackScriptFor ? {
+      fallbackModelFor: (waId) => {
+        let faux = fallbackFauxes.get(waId);
+        if (!faux) {
+          faux = fallbackScriptFor(waId);
+          fallbackFauxes.set(waId, faux);
+        }
+        return { model: faux.model, modelRuntime: faux.modelRuntime };
+      },
+    } : {}),
     graph: async (payload) => {
       if (payload.status === "read") {
         typing.push(String(payload.message_id));
@@ -470,5 +484,48 @@ describe("整链路:转人工", () => {
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).toContain("暂时无法准确确认");
     expect(await listEscalations(db, "pending")).toHaveLength(0);
+  });
+
+  it("主模型出错后,FALLBACK_MODEL 会继续接管", async () => {
+    const h = await makeHarness(
+      () => {
+        const faux = createFauxBrainModel();
+        faux.setScript([faux.error("primary model failed")]);
+        return faux;
+      },
+      () => {
+        const faux = createFauxBrainModel();
+        faux.setScript([faux.text("fallback model reply")]);
+        return faux;
+      },
+    );
+
+    await h.post(inbound("8613800009998", "请给我一个回复"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toBe("fallback model reply");
+  });
+
+  it("备用模型只接管当前一轮,下一轮重新尝试主模型", async () => {
+    const h = await makeHarness(
+      () => {
+        const faux = createFauxBrainModel();
+        faux.setScript([faux.error("primary model failed"), faux.text("primary recovered")]);
+        return faux;
+      },
+      () => {
+        const faux = createFauxBrainModel();
+        faux.setScript([faux.text("fallback one-shot")]);
+        return faux;
+      },
+    );
+
+    await h.post(inbound("8613800009997", "第一条消息"));
+    await h.runtime.dispatcher.drain();
+    await h.post(inbound("8613800009997", "第二条消息"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent.map((message) => message.text)).toEqual(["fallback one-shot", "primary recovered"]);
   });
 });

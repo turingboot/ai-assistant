@@ -29,8 +29,8 @@ export interface ResolvedModel {
  * 创建全进程共享的 ModelRuntime 并取出目标模型。
  * 凭证与模型目录只解析一次,调用方应复用返回的 modelRuntime。
  */
-export async function resolveModel(spec: ModelSpec): Promise<ResolvedModel> {
-  const modelRuntime = await ModelRuntime.create();
+export async function resolveModel(spec: ModelSpec, existingRuntime?: ModelRuntime): Promise<ResolvedModel> {
+  const modelRuntime = existingRuntime ?? await ModelRuntime.create();
   registerOpenAiCompatProvider(modelRuntime, spec);
   const model = modelRuntime.getModel(spec.modelProvider, spec.model);
   if (!model) {

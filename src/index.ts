@@ -25,6 +25,9 @@ log.info("postgresql connected");
 
 // 全进程共享一个 ModelRuntime:凭证与模型目录只解析一次
 const { model, modelRuntime, label: modelLabel } = await resolveModel(config);
+const fallback = config.fallbackModel
+  ? await resolveModel({ ...config.fallbackModel, openaiCompat: config.openaiCompat }, modelRuntime)
+  : undefined;
 
 if (!config.whatsapp.accessToken || !config.whatsapp.phoneNumberId) {
   log.warn("WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID 未配置,将无法发送消息");
@@ -35,6 +38,7 @@ const { app } = await createRuntime({
   db,
   shopName: config.shopName,
   modelFor: () => ({ model, modelRuntime }),
+  ...(fallback ? { fallbackModelFor: () => ({ model: fallback.model, modelRuntime }) } : {}),
   ...(config.adminPassword ? { adminPassword: config.adminPassword } : {}),
   modelLabel,
   graph: createGraphClient({
