@@ -6,6 +6,16 @@ type Table = { name: string };
 type Column = { name: string; dataType: string };
 type ForeignKey = { tableName: string; foreignTableName: string };
 
+// These tables are created and populated by migrations. The runtime seed
+// loader deliberately keeps them during FORCE_SEED resets, so exporting them
+// here would make the subsequent import fail with duplicate-key errors.
+const MIGRATION_CONFIG_TABLES = new Set([
+  "schema_migrations",
+  "attribute_defs",
+  "document_templates",
+  "system_messages",
+]);
+
 function quoteIdent(value: string): string {
   return '"' + value.replaceAll('"', '""') + '"';
 }
@@ -71,6 +81,7 @@ try {
   ];
   let totalRows = 0;
   for (const table of orderedTables) {
+    if (MIGRATION_CONFIG_TABLES.has(table.name)) continue;
     const columns = (await db.query<Column>(
       `SELECT column_name AS name, data_type AS "dataType"
          FROM information_schema.columns
