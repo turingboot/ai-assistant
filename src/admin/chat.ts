@@ -38,7 +38,7 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
   const transcript: ChatTurn[] = [];
   let processing = false;
 
-  const apiState = () => ({ transcript, modelLabel });
+  const apiState = () => ({ transcript, modelLabel, processing });
 
   app.get("/admin/api/chat", (c) => c.json(apiState()));
   app.post("/admin/api/chat", async (c) => {
@@ -57,8 +57,10 @@ export function createChatRoutes(backend: ChatBackend, modelLabel: string): Hono
     try {
       const { reply, tools, ms } = await backend.send(SESSION_ID, message);
       transcript.push({ role: "bot", text: reply || "模型没有返回文本", tools, ms });
+      processing = false;
       return c.json(apiState());
     } catch (error) {
+      processing = false;
       return c.json({ error: errorMessage(error), ...apiState() }, 500);
     } finally {
       processing = false;

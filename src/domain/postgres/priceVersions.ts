@@ -5,6 +5,7 @@
  * only SQL I/O is specific to this adapter.
  */
 import type { Database, SqlClient } from "../../db/postgres.js";
+import { inheritProductDescriptionByName } from "./products.js";
 import {
   normalizePriceVersionSku,
   formatPriceValidationIssue,
@@ -260,6 +261,7 @@ export async function publishPriceVersion(
            test_report_url = EXCLUDED.test_report_url, updated_at = EXCLUDED.updated_at`,
         [item.sku, item.productName, item.specification, item.testReportUrl, now],
       );
+      await inheritProductDescriptionByName(client, item.productName);
       await client.query(
         "INSERT INTO product_aliases (product_id, alias) SELECT id, $1 FROM products WHERE code = $2 ON CONFLICT DO NOTHING",
         [item.productName, item.sku],
@@ -310,6 +312,7 @@ export async function syncCurrentPricesToProducts(db: Database): Promise<number>
            test_report_url = EXCLUDED.test_report_url, updated_at = EXCLUDED.updated_at`,
         [item.sku, item.productName, item.specification, item.testReportUrl, now],
       );
+      await inheritProductDescriptionByName(client, item.productName);
       await client.query(
         "INSERT INTO product_aliases (product_id, alias) SELECT id, $1 FROM products WHERE code = $2 ON CONFLICT DO NOTHING",
         [item.productName, item.sku],

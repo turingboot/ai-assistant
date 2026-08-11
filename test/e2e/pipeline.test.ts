@@ -528,4 +528,27 @@ describe("整链路:转人工", () => {
 
     expect(h.sent.map((message) => message.text)).toEqual(["fallback one-shot", "primary recovered"]);
   });
+
+  it("fallback failure still restores primary model for the next turn", async () => {
+    const h = await makeHarness(
+      () => {
+        const faux = createFauxBrainModel();
+        faux.setScript([faux.error("primary model failed"), faux.text("primary recovered after fallback failure")]);
+        return faux;
+      },
+      () => {
+        const faux = createFauxBrainModel();
+        faux.setScript([faux.error("fallback model failed")]);
+        return faux;
+      },
+    );
+
+    await h.post(inbound("8613800009996", "first message"));
+    await h.runtime.dispatcher.drain();
+    await h.post(inbound("8613800009996", "second message"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1]!.text).toBe("primary recovered after fallback failure");
+  });
 });

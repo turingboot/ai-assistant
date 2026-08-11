@@ -9,6 +9,8 @@ import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createApp } from "./app.js";
 import { createAdminApp } from "./admin/server.js";
+import { ProductDescriptionService } from "./admin/productDescriptions.js";
+import { createTavilySearchClient } from "./admin/tavily.js";
 import type { ChatBackend } from "./admin/chat.js";
 import type { AppConfig } from "./config.js";
 import { createLogger } from "./log.js";
@@ -206,6 +208,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             current = await createCustomerBrain(true);
             brain = current.session;
             usedFallbackThisTurn = true;
+            // A fallback is strictly one-turn only, including when the
+            // fallback provider itself throws. The next turn must rebuild the
+            // primary model session and probe it again.
+            restorePrimaryBeforeNextTurn = true;
             before = brain.session.agent.state.messages.length;
             outcome = await promptForOutcome(brain, text, before);
           }
@@ -297,6 +303,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   });
 
   if (adminPassword) {
+    const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+    const productDescriptions = tavilyKey
+      ? new ProductDescriptionService({
+        db,
+        search: createTavilySearchClient(tavilyKey),
+        modelFor: () => modelFor("admin-product-descriptions"),
+        ...(fallbackModelFor ? { fallbackModelFor: () => fallbackModelFor("admin-product-descriptions") } : {}),
+        onCatalogChanged: async () => {
+          dispatcher.resetSessions();
+          debugChat.resetAll();
+          if (semanticSearch) await indexActiveProducts(db, semanticSearch.provider, semanticSearch.index);
+        },
+      })
+      : undefined;
     const debugChat = createDebugChat({
       db,
       modelFor,
@@ -304,6 +324,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       getSystemPrompt: currentSystemPrompt,
       ...(semanticSearch ? { semanticSearch } : {}),
     });
+    if (productDescriptions) await productDescriptions.resumePending();
     app.route(
       "/",
       await createAdminApp({
@@ -347,6 +368,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             }
           }
         },
+        ...(productDescriptions ? { productDescriptions } : {}),
         onKnowledgeChanged: () => {
           // Knowledge is queried from PostgreSQL on every tool call. Keeping
           // the pi session preserves customer context across FAQ hot updates.
