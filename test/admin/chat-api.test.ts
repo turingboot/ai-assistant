@@ -21,6 +21,7 @@ describe("debug chat API", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       modelLabel: "test/model",
+      processing: false,
       transcript: [
         { role: "customer", text: "请报价" },
         { role: "bot", text: "报价已确认", tools: ["get_quote"], ms: 18 },

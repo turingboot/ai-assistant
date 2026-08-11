@@ -46,6 +46,7 @@ import { errorBox, escapeHtml, layout, okBox } from "./views.js";
 import { createChatRoutes, type ChatBackend } from "./chat.js";
 import { discardPricePdfDraft, importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
 import { formatPriceValidationIssue, getPriceVersionDiff, getPriceVersionValidationIssues, normalizePriceVersionSku, publishPriceVersion, refreshPriceVersionValidation } from "../domain/postgres/priceVersions.js";
+import type { ProductDescriptionService } from "./productDescriptions.js";
 
 /**
  * 后台列表每页行数。表格区高度锁在一屏内(admin-ui 的 .table-workspace),
@@ -66,6 +67,7 @@ export interface AdminOptions {
   onConversationReset?(waId: string): void | Promise<void>;
   /** Catalog writes must invalidate conversational context, not just source-code hot reload. */
   onCatalogChanged?(changedCodes?: readonly string[]): void | Promise<void>;
+  productDescriptions?: ProductDescriptionService;
   /** Knowledge changes are read from the database per lookup, so customer sessions stay intact. */
   onKnowledgeChanged?(): void;
   knowledgeIndex?: {
@@ -141,7 +143,7 @@ function multilineHtml(value: unknown): string {
 }
 
 export async function createAdminApp(options: AdminOptions): Promise<Hono> {
-  const { db, password, username = "admin", chat, modelLabel = "未配置", onSettingsUpdated, onCatalogChanged } = options;
+  const { db, password, username = "admin", chat, modelLabel = "未配置", onSettingsUpdated, onCatalogChanged, productDescriptions } = options;
   await backfillDocumentAnalyses(db);
   await backfillKnowledgeDocumentTags(db);
   const app = new Hono();
@@ -172,7 +174,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     return c.text("Unauthorized", 401);
   });
 
-  const reactAdminPage = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>客服运营后台</title><link rel="stylesheet" href="/admin/ui/assets/index.css"><script type="module" src="/admin/ui/assets/main.js"></script></head><body><div id="root"></div></body></html>`;
+  const reactAdminPage = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>客服运营后台</title><link rel="stylesheet" href="/admin/ui/assets/index.css?v=20260811-1856"><script type="module" src="/admin/ui/assets/main.js?v=20260811-1856"></script></head><body><div id="root"></div></body></html>`;
   const renderReactAdmin = (c: { html(value: string): Response | Promise<Response> }) => c.html(reactAdminPage);
   app.get("/admin/login", (c) => renderReactAdmin(c));
   app.post("/admin/login", async (c) => {
@@ -238,6 +240,32 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     const products = await Promise.all((await listProducts(db, { query, limit: pageSize, offset: (page - 1) * pageSize }))
       .map(async (product) => ({ ...product, priceRules: await getPriceRules(db, product.id) })));
     return c.json({ products, total, page, pageSize });
+  });
+
+  app.get("/admin/api/product-descriptions/preview", async (c) => {
+    if (!productDescriptions) return c.json({ error: "Tavily is not configured" }, 503);
+    return c.json(await productDescriptions.preview());
+  });
+  app.post("/admin/api/product-descriptions/tasks", async (c) => {
+    if (!productDescriptions) return c.json({ error: "Tavily is not configured" }, 503);
+    return c.json({ taskId: await productDescriptions.createAndRun() }, 202);
+  });
+  app.get("/admin/api/product-descriptions/tasks/latest", async (c) => {
+    if (!productDescriptions) return c.json({ error: "Tavily is not configured" }, 503);
+    return c.json(await productDescriptions.getLatestTask());
+  });
+  app.get("/admin/api/product-descriptions/tasks/:id", async (c) => {
+    if (!productDescriptions) return c.json({ error: "Tavily is not configured" }, 503);
+    return c.json(await productDescriptions.getTask(Number(c.req.param("id"))));
+  });
+  app.post("/admin/api/product-descriptions/tasks/:id/undo", async (c) => {
+    if (!productDescriptions) return c.json({ error: "Tavily is not configured" }, 503);
+    return c.json(await productDescriptions.undo(Number(c.req.param("id"))));
+  });
+  app.post("/admin/api/product-descriptions/preview-merge", async (c) => {
+    if (!productDescriptions) return c.json({ error: "Tavily is not configured" }, 503);
+    const body = await c.req.json<{ name?: unknown; description?: unknown; extra?: unknown }>();
+    return c.json({ description: await productDescriptions.previewMerge(String(body.name ?? ""), String(body.description ?? ""), String(body.extra ?? "")) });
   });
 
   app.post("/admin/api/products", async (c) => {

@@ -20,6 +20,10 @@ interface ProductRow {
   updated_at: string;
 }
 
+export function normalizeProductName(value: string): string {
+  return value.normalize("NFC").trim().replace(/\s+/gu, " ");
+}
+
 /** 单一来源:漏掉一列的后果是 toProduct 静默拿到 undefined,编译器抓不到。 */
 const PRODUCT_COLUMNS = "id, code, name, description, spec, image_url, test_report_url, attrs, updated_at";
 
@@ -95,14 +99,21 @@ export async function upsertProductWithin(client: SqlClient, input: ProductInput
   };
   const code = input.code.trim();
   const name = input.name.trim();
+  const normalizedName = normalizeProductName(name);
+  const existingDescriptions = (await client.query<{ name: string; description: string }>(
+    "SELECT name, description FROM products WHERE description IS NOT NULL AND btrim(description) <> ''",
+  )).rows.filter((row) => normalizeProductName(row.name) === normalizedName);
+  const uniqueDescriptions = [...new Set(existingDescriptions.map((row) => row.description.trim()))];
+  const storedDescription = input.description?.trim() || (uniqueDescriptions.length === 1 ? uniqueDescriptions[0] : null);
   const previous = (await client.query<{ name: string }>("SELECT name FROM products WHERE code = $1", [code])).rows[0];
   const product = (await client.query<{ id: string }>(`INSERT INTO products
       (code, name, description, spec, image_url, test_report_url, attrs, created_at, updated_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
-      ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
+      ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name,
+        description = COALESCE(NULLIF(EXCLUDED.description, ''), products.description),
         spec = EXCLUDED.spec, image_url = EXCLUDED.image_url, test_report_url = EXCLUDED.test_report_url,
         attrs = EXCLUDED.attrs, updated_at = EXCLUDED.updated_at
-      RETURNING id`, [code, name, input.description ?? null, input.spec ?? null, input.imageUrl ?? null, input.testReportUrl ?? null, JSON.stringify(input.attrs ?? {}), now])).rows[0]!;
+      RETURNING id`, [code, name, storedDescription, input.spec ?? null, input.imageUrl ?? null, input.testReportUrl ?? null, JSON.stringify(input.attrs ?? {}), now])).rows[0]!;
   const productId = Number(product.id);
   await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, name]);
   if (previous?.name) await client.query("INSERT INTO product_aliases (product_id, alias) VALUES ($1, $2) ON CONFLICT DO NOTHING", [productId, previous.name]);
@@ -369,11 +380,29 @@ export async function listProducts(db: SqlClient, options: { query?: string; lim
 }
 
 export async function syncProductDescriptionByName(db: SqlClient, name: string, description: string | null): Promise<number> {
-  const trimmedName = name.trim();
-  if (!trimmedName) return 0;
+  const normalizedName = normalizeProductName(name);
+  if (!normalizedName) return 0;
+  const ids = (await db.query<{ id: string; name: string }>("SELECT id, name FROM products")).rows
+    .filter((row) => normalizeProductName(row.name) === normalizedName).map((row) => row.id);
+  if (!ids.length) return 0;
+  const result = await db.query("UPDATE products SET description = $1, updated_at = $2 WHERE id = ANY($3::bigint[])", [description, Date.now(), ids]);
+  return result.rowCount ?? 0;
+}
+
+/** Fill only empty descriptions when a normalized name has one authoritative value. */
+export async function inheritProductDescriptionByName(db: SqlClient, name: string): Promise<number> {
+  const normalizedName = normalizeProductName(name);
+  if (!normalizedName) return 0;
+  const rows = (await db.query<{ id: string; name: string; description: string | null }>(
+    "SELECT id, name, description FROM products",
+  )).rows.filter((row) => normalizeProductName(row.name) === normalizedName);
+  const descriptions = [...new Set(rows.flatMap((row) => row.description?.trim() ? [row.description.trim()] : []))];
+  if (descriptions.length !== 1) return 0;
+  const ids = rows.filter((row) => !row.description?.trim()).map((row) => row.id);
+  if (!ids.length) return 0;
   const result = await db.query(
-    "UPDATE products SET description = $1, updated_at = $2 WHERE name = $3",
-    [description, Date.now(), trimmedName],
+    "UPDATE products SET description = $1, updated_at = $2 WHERE id = ANY($3::bigint[])",
+    [descriptions[0], Date.now(), ids],
   );
   return result.rowCount ?? 0;
 }

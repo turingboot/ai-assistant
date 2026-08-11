@@ -8,6 +8,7 @@
   Loader2,
   MessageSquareText,
   Package,
+  Sparkles,
   Pencil,
   Plus,
   RefreshCcw,
@@ -19,6 +20,7 @@
   Sun,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -38,7 +40,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./comp
 import "./styles.css";
 
 interface ChatTurn { role: "customer" | "bot"; text: string; tools?: string[]; ms?: number; }
-interface ChatState { transcript: ChatTurn[]; modelLabel: string; }
+interface ChatState { transcript: ChatTurn[]; modelLabel: string; processing: boolean; }
 interface PriceRule { minQty: number; maxQty: number | null; unitPriceMinor: number; currency: string; moq: number | null; }
 interface Product { id: number; code: string; name: string; description: string | null; spec: string | null; imageUrl: string | null; testReportUrl: string | null; attrs: Record<string, string>; updatedAt: number; priceRules: PriceRule[]; }
 interface Faq { id: number; question: string; answer: string; status: "active" | "disabled"; productCode: string | null; updatedAt?: number; }
@@ -111,7 +113,7 @@ function StatusBadge({ tone = "muted", children }: { tone?: "good" | "warn" | "b
   return <UiBadge variant={variant}>{children}</UiBadge>;
 }
 
-function TruncatedTooltip({ value, className }: { value: string; className?: string }): React.JSX.Element {
+function TruncatedTooltip({ value, className, tooltipClassName }: { value: string; className?: string; tooltipClassName?: string }): React.JSX.Element {
   const textRef = useRef<HTMLSpanElement>(null);
   const [isTruncated, setIsTruncated] = useState(false);
 
@@ -126,12 +128,13 @@ function TruncatedTooltip({ value, className }: { value: string; className?: str
   }, [value]);
 
   const text = <span ref={textRef} className={className}>{value}</span>;
-  return <Tooltip><TooltipTrigger asChild>{text}</TooltipTrigger>{isTruncated && <TooltipContent>{value}</TooltipContent>}</Tooltip>;
+  return <Tooltip><TooltipTrigger asChild>{text}</TooltipTrigger>{isTruncated && <TooltipContent className={tooltipClassName}>{value}</TooltipContent>}</Tooltip>;
 }
 
 type Theme = "dark" | "light";
 
 const THEME_KEY = "admin-theme";
+const DISMISSED_DESCRIPTION_TASK_KEY = "admin-dismissed-description-task";
 
 /** 首选项存本地;没存过就跟随系统,而不是硬性假设运营喜欢深色。 */
 function initialTheme(): Theme {
@@ -201,7 +204,7 @@ function pageSlice<T>(rows: T[], page: number): T[] {
 
 function ChatPage(): React.JSX.Element {
   const [faqs, setFaqs] = useState<Faq[]>([]);
-  const [state, setState] = useState<ChatState>({ transcript: [], modelLabel: "加载中" });
+  const [state, setState] = useState<ChatState>({ transcript: [], modelLabel: "加载中", processing: false });
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
@@ -212,9 +215,17 @@ function ChatPage(): React.JSX.Element {
     void request<{ faqs: Faq[] }>("/admin/api/faqs").then((data) => setFaqs(data.faqs.filter((faq) => faq.status === "active").slice(0, 6))).catch(() => undefined);
   }, []);
   useEffect(() => {
+    if (!state.processing) return;
+    const timer = window.setInterval(() => {
+      void request<ChatState>("/admin/api/chat").then(setState).catch((e: Error) => setError(e.message));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [state.processing]);
+  const processing = sending || state.processing;
+  useEffect(() => {
     const log = end.current?.parentElement;
     if (log) log.scrollTop = log.scrollHeight;
-  }, [state.transcript, sending]);
+  }, [state.transcript, processing]);
   useEffect(() => {
     const textarea = composer.current;
     if (!textarea) return;
@@ -222,7 +233,7 @@ function ChatPage(): React.JSX.Element {
     textarea.style.height = `${Math.min(textarea.scrollHeight, 132)}px`;
   }, [message]);
   async function submitMessage(): Promise<void> {
-    if (!message.trim() || sending) return;
+    if (!message.trim() || processing) return;
     setSending(true);
     setError("");
     const text = message;
@@ -250,12 +261,12 @@ function ChatPage(): React.JSX.Element {
               <UiBadge variant="outline">{state.modelLabel}</UiBadge>
               <UiBadge variant="success">知识库已连接</UiBadge>
             </div>
-          <Button variant="outline" onClick={() => void request<ChatState>("/admin/api/chat/reset", { method: "POST" }).then(setState)}><Trash2 />清空会话</Button>
+          <Button variant="outline" disabled={processing} onClick={() => void request<ChatState>("/admin/api/chat/reset", { method: "POST" }).then(setState)}><Trash2 />清空会话</Button>
           </div>
         </div>
         <Card className="panel chat-panel">
           <CardContent className="chat-log" role="log" aria-live="polite">
-            {state.transcript.length === 0 && !sending && <div className="empty-state"><div className="empty-state-mark"><Bot /></div><strong>开始一段新会话</strong><span>输入客户消息，AI 会结合当前知识库生成回复。</span></div>}
+            {state.transcript.length === 0 && !processing && <div className="empty-state"><div className="empty-state-mark"><Bot /></div><strong>开始一段新会话</strong><span>输入客户消息，AI 会结合当前知识库生成回复。</span></div>}
             {state.transcript.map((turn, index) => (
               <article className={`chat-turn ${turn.role}`} key={index}>
                 {turn.role === "bot" && <div className="chat-avatar" aria-hidden="true"><Bot /></div>}
@@ -266,14 +277,14 @@ function ChatPage(): React.JSX.Element {
                 </div>
               </article>
             ))}
-            {sending && <article className="chat-turn bot chat-pending"><div className="chat-avatar" aria-hidden="true"><Bot /></div><div className="turn-content"><div className="turn-label">客服助手正在生成</div><div className="turn-bubble pending"><div className="typing-indicator" aria-label="正在生成回复"><span /><span /><span /></div><div className="pending-skeletons"><Skeleton className="h-3 w-44" /><Skeleton className="h-3 w-32" /></div></div></div></article>}
+            {processing && <article className="chat-turn bot chat-pending"><div className="chat-avatar" aria-hidden="true"><Bot /></div><div className="turn-content"><div className="turn-label">客服助手正在生成</div><div className="turn-bubble pending"><div className="typing-indicator" aria-label="正在生成回复"><span /><span /><span /></div><div className="pending-skeletons"><Skeleton className="h-3 w-44" /><Skeleton className="h-3 w-32" /></div></div></div></article>}
             <div ref={end} />
           </CardContent>
           <form className="chat-composer" onSubmit={send}>
-            <Textarea ref={composer} value={message} onChange={(e) => setMessage(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submitMessage(); } }} placeholder="以客户身份输入一条消息..." disabled={sending} autoFocus rows={1} />
-            <Button type="submit" aria-label="发送消息" disabled={sending || !message.trim()}><SendHorizontal /><span>发送</span></Button>
+            <Textarea ref={composer} value={message} onChange={(e) => setMessage(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submitMessage(); } }} placeholder="以客户身份输入一条消息..." disabled={processing} autoFocus rows={1} />
+            <Button type="submit" aria-label="发送消息" disabled={processing || !message.trim()}><SendHorizontal /><span>发送</span></Button>
           </form>
-          {faqs.length > 0 && <div className="chat-faqs"><span>快捷提问</span><div>{faqs.map((faq) => <Button key={faq.id} type="button" variant="ghost" onClick={() => setMessage(faq.question)}>{faq.question}</Button>)}</div></div>}
+          {faqs.length > 0 && <div className="chat-faqs"><span>快捷提问</span><div>{faqs.map((faq) => <Button key={faq.id} type="button" variant="ghost" disabled={processing} onClick={() => setMessage(faq.question)}>{faq.question}</Button>)}</div></div>}
           {error && <div className="chat-error"><ErrorLine value={error} /></div>}
         </Card>
       </main>
@@ -308,7 +319,7 @@ function ProductRow({ product, onEdit, onDelete }: { product: Product; onEdit: (
       </TableCell>
       <TableCell className="col-desc">
         {product.description
-          ? <span className="product-description" title={product.description}>{product.description}</span>
+          ? <TruncatedTooltip value={product.description} className="product-description" tooltipClassName="product-description-tooltip" />
           : <span className="muted-value">—</span>}
       </TableCell>
       <TableCell className="col-price">
@@ -341,6 +352,10 @@ function ProductRow({ product, onEdit, onDelete }: { product: Product; onEdit: (
   );
 }
 
+interface DescriptionTaskItem { status: string; product_name: string; exception_reason?: string | null; }
+interface DescriptionTaskState { task?: { id?: number; status?: string; current_product_name?: string | null; } | null; items?: DescriptionTaskItem[]; }
+interface DescriptionPreview { total: number; existing: number; inherit: number; search: number; conflicts: number; }
+
 function ProductsPage(): React.JSX.Element {
   const [products, setProducts] = useState<Product[]>([]);
   const [query, setQuery] = useState("");
@@ -348,11 +363,87 @@ function ProductsPage(): React.JSX.Element {
   const [total, setTotal] = useState(0);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [editing, setEditing] = useState<Product | null>(null);
+  const [descriptionTask, setDescriptionTask] = useState<DescriptionTaskState | null>(null);
+  const [descriptionPreview, setDescriptionPreview] = useState<DescriptionPreview | null>(null);
+  const [descriptionConfirmOpen, setDescriptionConfirmOpen] = useState(false);
+  const [descriptionExceptionsOpen, setDescriptionExceptionsOpen] = useState(false);
+  const [undoOpen, setUndoOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const showLegacyEditor = false as boolean;
   const load = () => request<{ products: Product[]; total: number; pageSize?: number }>(`/admin/api/products?q=${encodeURIComponent(query)}&page=${page}`).then((data) => { setProducts(data.products); setTotal(data.total); setPageSize(data.pageSize ?? PAGE_SIZE); }).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); }, [query, page]);
+  useEffect(() => {
+    void request<DescriptionTaskState>("/admin/api/product-descriptions/tasks/latest").then((task) => {
+      const dismissedTaskId = window.sessionStorage.getItem(DISMISSED_DESCRIPTION_TASK_KEY);
+      const taskIsFinished = task.task?.status === "completed" || task.task?.status === "undone";
+      if (task.task && (!taskIsFinished || dismissedTaskId !== String(task.task.id))) setDescriptionTask(task);
+    }).catch((e: Error) => setError(e.message));
+  }, []);
+
+  const taskRunning = descriptionTask?.task?.status === "queued" || descriptionTask?.task?.status === "running";
+  const taskItems = descriptionTask?.items ?? [];
+  const processedCount = taskItems.length;
+  const generatedCount = taskItems.filter((item) => item.status === "generated").length;
+  const inheritedCount = taskItems.filter((item) => item.status === "inherited").length;
+  const skippedCount = taskItems.filter((item) => item.status === "skipped").length;
+  const exceptionItems = taskItems.filter((item) => item.status === "exception" || item.status === "conflict");
+  const statusTotal = descriptionPreview?.total ?? processedCount;
+  const progress = statusTotal > 0 ? Math.min(100, Math.round((processedCount / statusTotal) * 100)) : 0;
+
+  useEffect(() => {
+    const taskId = descriptionTask?.task?.id;
+    if (!taskRunning || !taskId) return;
+    let cancelled = false;
+    const poll = async (): Promise<void> => {
+      try {
+        const task = await request<DescriptionTaskState>(`/admin/api/product-descriptions/tasks/${taskId}`);
+        if (cancelled) return;
+        setDescriptionTask(task);
+        if (task.task?.status === "completed" || task.task?.status === "undone") void load();
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "无法读取补全进度");
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [descriptionTask?.task?.id, taskRunning]);
+
+  async function startDescriptionTask(): Promise<void> {
+    setError("");
+    setDescriptionConfirmOpen(false);
+    setDescriptionExceptionsOpen(false);
+    try {
+      const { taskId } = await request<{ taskId: number }>("/admin/api/product-descriptions/tasks", { method: "POST" });
+      window.sessionStorage.removeItem(DISMISSED_DESCRIPTION_TASK_KEY);
+      setDescriptionTask(await request<DescriptionTaskState>(`/admin/api/product-descriptions/tasks/${taskId}`));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "描述补全失败");
+    }
+  }
+
+  async function openManualDescriptionEdit(productName: string): Promise<void> {
+    try {
+      const data = await request<{ products: Product[] }>(`/admin/api/products?q=${encodeURIComponent(productName)}&page=1`);
+      const match = data.products.find((product) => product.name === productName) ?? data.products[0];
+      if (match) setEditing(match);
+      else { setPage(1); setQuery(productName); }
+      setDescriptionExceptionsOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "无法打开产品编辑");
+    }
+  }
+  async function openDescriptionPreview(): Promise<void> {
+    setError("");
+    try {
+      setDescriptionPreview(await request<DescriptionPreview>("/admin/api/product-descriptions/preview"));
+      setDescriptionConfirmOpen(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "无法读取补全统计");
+    }
+  }
+
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setError("");
@@ -365,57 +456,76 @@ function ProductsPage(): React.JSX.Element {
       setError(e instanceof Error ? e.message : "保存失败");
     }
   }
+
   const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", attrs: {}, updatedAt: 0, priceRules: [] } : null);
   return (
     <Shell>
       <main className="workspace products-workspace table-workspace">
-        <div className="workspace-heading products-heading"><div><h1>产品与价格</h1><p>管理 AI 客服可引用的产品信息与报价规则。</p></div><div className="products-heading-actions"><div className="search-field products-page-search"><Search /><Input value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} placeholder="搜索产品名称、编码或规格" aria-label="搜索产品" /></div><Button onClick={() => setCreating(true)}><Plus />新增产品</Button></div></div>
+        <div className="workspace-heading products-heading"><div><h1>产品与价格</h1><p>管理 AI 客服可引用的产品信息与报价规则。</p></div><div className="products-heading-actions"><div className="search-field products-page-search"><Search /><Input value={query} onChange={(event) => { setPage(1); setQuery(event.target.value); }} placeholder="搜索产品名称、编码或规格" aria-label="搜索产品" /></div><Button variant="outline" onClick={() => void openDescriptionPreview()} disabled={taskRunning}><Sparkles />{taskRunning ? "补全处理中" : "补全缺失描述"}</Button><Button onClick={() => setCreating(true)}><Plus />新增产品</Button></div></div>
+        {descriptionTask && <Card className="description-task-card"><CardContent><div className="description-task-header"><div><strong>描述补全</strong><span className="muted-value">{taskRunning ? `正在处理${descriptionTask.task?.current_product_name ? `：${descriptionTask.task.current_product_name}` : ""}` : "本次任务已完成"}</span></div><UiBadge className="description-task-status" variant={taskRunning ? "secondary" : "default"}>{taskRunning ? `${progress}%` : "已完成"}</UiBadge></div>{taskRunning && <Progress value={progress} className="description-task-progress" />}<div className="description-task-metrics"><span>已处理 <strong>{processedCount}</strong>{statusTotal ? ` / ${statusTotal}` : ""}</span><span>生成 <strong>{generatedCount}</strong></span><span>继承 <strong>{inheritedCount}</strong></span><span>跳过 <strong>{skippedCount}</strong></span><span>异常 <strong>{exceptionItems.length}</strong></span></div>{!taskRunning && <div className="description-task-actions"><Button type="button" variant="outline" onClick={() => setDescriptionExceptionsOpen(true)} disabled={exceptionItems.length === 0}>查看异常</Button><Button type="button" variant="outline" onClick={() => setUndoOpen(true)} disabled={!descriptionTask.task?.id}>撤销本次自动写入</Button><Button type="button" variant="ghost" onClick={() => { if (descriptionTask.task?.id) window.sessionStorage.setItem(DISMISSED_DESCRIPTION_TASK_KEY, String(descriptionTask.task.id)); setDescriptionTask(null); }}><X />关闭提示</Button></div>}</CardContent></Card>}
         <ErrorLine value={error} />
         <Card className="panel products-panel table-panel">
           <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" /></CardHeader>
-          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead className="col-product">产品</TableHead><TableHead className="col-spec">规格 / 属性</TableHead><TableHead className="col-desc">描述</TableHead><TableHead className="col-price">价格档位</TableHead><TableHead className="col-links">资源</TableHead><TableHead className="col-status">状态</TableHead><TableHead className="col-updated">更新时间</TableHead><TableHead className="col-actions">操作</TableHead></TableRow></TableHeader><TableBody>
-            {products.map((product) => <ProductRow key={product.id} product={product} onEdit={() => setEditing(product)} onDelete={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }} />)}
-          </TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}</CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} /></Card>
-        {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}>
-          <form className="admin-form" onSubmit={save}>
-            <label>产品编码<Input name="code" required defaultValue={current.code} /></label>
-            <label>产品名称<Input name="name" required defaultValue={current.name} /></label>
-            <label>描述<Input name="description" defaultValue={current.description ?? ""} /></label>
-            <label>规格<Input name="spec" defaultValue={current.spec ?? ""} /></label>
-            <label>图片链接<Input name="imageUrl" defaultValue={current.imageUrl ?? ""} /></label>
-            <label>检测报告链接<Input name="testReportUrl" defaultValue={current.testReportUrl ?? ""} /></label>
-            <label className="wide">价格档位<Textarea name="rules" required defaultValue={current.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label>
-            <div className="form-actions"><Button type="submit">保存</Button></div>
-          </form>
-        </EditorCard> : null) : null}
+          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead className="col-product">产品</TableHead><TableHead className="col-spec">规格 / 属性</TableHead><TableHead className="col-desc">描述</TableHead><TableHead className="col-price">价格档位</TableHead><TableHead className="col-links">资源</TableHead><TableHead className="col-status">状态</TableHead><TableHead className="col-updated">更新时间</TableHead><TableHead className="col-actions">操作</TableHead></TableRow></TableHeader><TableBody>{products.map((product) => <ProductRow key={product.id} product={product} onEdit={() => setEditing(product)} onDelete={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }} />)}</TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}</CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} /></Card>
+        {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}><form className="admin-form" onSubmit={save}><label>产品编码<Input name="code" required defaultValue={current.code} /></label><label>产品名称<Input name="name" required defaultValue={current.name} /></label><label className="wide">描述<Textarea name="description" defaultValue={current.description ?? ""} /></label><label>规格<Input name="spec" defaultValue={current.spec ?? ""} /></label><label>图片链接<Input name="imageUrl" defaultValue={current.imageUrl ?? ""} /></label><label>检测报告链接<Input name="testReportUrl" defaultValue={current.testReportUrl ?? ""} /></label><label className="wide">价格档位<Textarea name="rules" required defaultValue={current.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label><div className="form-actions"><Button type="submit">保存</Button></div></form></EditorCard> : null) : null}
         <ProductDialog product={current} onClose={() => { setEditing(null); setCreating(false); }} onSave={save} />
+        <AlertDialog open={descriptionConfirmOpen} onOpenChange={setDescriptionConfirmOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>补全缺失描述</AlertDialogTitle><AlertDialogDescription>系统将按产品名称统一生成描述，并同步到同名规格。</AlertDialogDescription></AlertDialogHeader>{descriptionPreview && <div className="description-preview-grid"><div><strong>{descriptionPreview.existing}</strong><span>已有描述，跳过</span></div><div><strong>{descriptionPreview.inherit}</strong><span>可继承描述的 SKU</span></div><div><strong>{descriptionPreview.search}</strong><span>需要联网搜索的产品名称</span></div><div><strong>{descriptionPreview.conflicts}</strong><span>描述冲突，需人工处理</span></div></div>}<p className="dialog-note">已有描述不会被覆盖；同名新规格将优先继承已有描述。</p><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">取消</Button></AlertDialogCancel><Button type="button" onClick={() => void startDescriptionTask()}><Sparkles />开始补全</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
+        <AlertDialog open={descriptionExceptionsOpen} onOpenChange={setDescriptionExceptionsOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>描述补全异常</AlertDialogTitle><AlertDialogDescription>以下产品需要人工处理或重试。</AlertDialogDescription></AlertDialogHeader><div className="description-exception-list">{exceptionItems.length === 0 ? <p className="muted-value">没有异常</p> : exceptionItems.map((item) => <div key={`${item.product_name}-${item.status}`}><div className="description-exception-content"><strong>{item.product_name}</strong><span>{item.status === "conflict" ? "同名产品描述冲突" : item.exception_reason ?? "生成失败"}</span></div><div className="description-exception-actions"><Button type="button" variant="outline" onClick={() => void startDescriptionTask()}>重试</Button><Button type="button" variant="ghost" onClick={() => void openManualDescriptionEdit(item.product_name)}>手工编辑</Button></div></div>)}</div><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">关闭</Button></AlertDialogCancel></AlertDialogFooter></AlertDialogContent></AlertDialog>
+        <AlertDialog open={undoOpen} onOpenChange={setUndoOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>撤销本次自动写入？</AlertDialogTitle><AlertDialogDescription>不会覆盖之后已经被管理员手工修改的描述。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">取消</Button></AlertDialogCancel><Button type="button" onClick={() => { if (!descriptionTask?.task?.id) return; void request(`/admin/api/product-descriptions/tasks/${descriptionTask.task.id}/undo`, { method: "POST" }).then(() => { setUndoOpen(false); setDescriptionTask(null); return load(); }).catch((e: Error) => setError(e.message)); }}>确认撤销</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
       </main>
     </Shell>
   );
 }
-
 function EditorCard({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
   return <Card className="panel editor-card"><CardHeader><CardTitle>{title}</CardTitle><Button variant="ghost" onClick={onClose}>关闭</Button></CardHeader><CardContent>{children}</CardContent></Card>;
 }
 
 function ProductDialog({ product, onClose, onSave }: { product: Product | null; onClose: () => void; onSave: (event: FormEvent<HTMLFormElement>) => Promise<void> }): React.JSX.Element {
+  const [description, setDescription] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [productName, setProductName] = useState("");
+
+  useEffect(() => {
+    setDescription(product?.description ?? "");
+    setAiError("");
+    setAiBusy(false);
+    setProductName(product?.name ?? "");
+  }, [product?.id, product?.name, product?.description]);
+
+  async function supplementDescription(event: React.MouseEvent<HTMLButtonElement>): Promise<void> {
+    const form = event.currentTarget.closest("form");
+    const name = (form?.elements.namedItem("name") as HTMLInputElement | null)?.value.trim() ?? "";
+    const spec = (form?.elements.namedItem("spec") as HTMLInputElement | null)?.value.trim() ?? "";
+    if (!name) return;
+    setAiBusy(true);
+    setAiError("");
+    try {
+      const result = await request<{ description: string }>("/admin/api/product-descriptions/preview-merge", { method: "POST", ...json({ name, description, extra: spec }) });
+      setDescription(result.description);
+    } catch (error) {
+      setAiError(error instanceof Error ? error.message : "未找到可靠资料，请人工补充。");
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
   return <Dialog open={product !== null} onOpenChange={(open) => !open && onClose()}>
     <DialogContent className="product-dialog max-w-3xl">
-      <DialogHeader><DialogTitle>{product?.id ? "编辑产品" : "新增产品"}</DialogTitle><DialogDescription>保存后立即更新产品与报价规则。</DialogDescription></DialogHeader>
-      {product && <form className="admin-form" onSubmit={onSave}>
+      <DialogHeader><DialogTitle>{product?.id ? "编辑产品" : "新增产品"}</DialogTitle><DialogDescription>保存后立即更新产品与报价规则。AI 补充只会回填文本，不会自动保存。</DialogDescription></DialogHeader>
+      {product && <form className="admin-form" onSubmit={(event) => { void onSave(event); }}>
         <label>产品编码<Input name="code" required defaultValue={product.code} /></label>
-        <label>产品名称<Input name="name" required defaultValue={product.name} /></label>
-        <label>描述<Input name="description" defaultValue={product.description ?? ""} /></label>
+        <label>产品名称<Input name="name" required value={productName} onChange={(event) => setProductName(event.target.value)} /></label>
         <label>规格<Input name="spec" defaultValue={product.spec ?? ""} /></label>
         <label>图片链接<Input name="imageUrl" defaultValue={product.imageUrl ?? ""} /></label>
-        <label>测试报告链接<Input name="testReportUrl" defaultValue={product.testReportUrl ?? ""} /></label>
+        <label>检测报告链接<Input name="testReportUrl" defaultValue={product.testReportUrl ?? ""} /></label>
+        <label className="wide product-description-field"><div className="product-description-toolbar"><span>产品描述</span><Button type="button" variant="outline" onClick={(event) => void supplementDescription(event)} disabled={aiBusy || !productName.trim()} aria-label="AI 补充产品描述">{aiBusy ? <Loader2 className="spin" /> : <Sparkles />}{aiBusy ? "正在补充" : "AI 补充"}</Button></div><Textarea name="description" value={description} onChange={(event) => setDescription(event.target.value)} rows={9} className="product-description-textarea" placeholder="输入产品描述，或使用 AI 补充后再人工检查。" />{!productName.trim() && <span className="field-hint">请先填写产品名称</span>}{aiError && <Alert className="product-description-alert"><AlertDescription>{aiError}</AlertDescription></Alert>}</label>
         <label className="wide">价格档位<Textarea name="rules" required defaultValue={product.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label>
         <DialogFooter className="wide"><Button type="button" variant="outline" onClick={onClose}>取消</Button><Button type="submit">保存产品</Button></DialogFooter>
       </form>}
     </DialogContent>
   </Dialog>;
 }
-
 function ImportPage(): React.JSX.Element {
   const [documents, setDocuments] = useState<ImportDocument[]>([]);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);

@@ -1,4 +1,4 @@
-@import "tailwindcss";
+﻿@import "tailwindcss";
 
 :root {
   --background: #17181c;
@@ -388,7 +388,7 @@ td a { color: var(--accent-text); text-decoration: underline; text-underline-off
 .price-pdf-dialog-footer { position: sticky; bottom: 0; margin: 0 -24px; border-top: 1px solid var(--border); padding: 16px 24px; background: var(--popover); }
 .price-pdf-dialog textarea[name="productName"] { min-height: 150px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; line-height: 1.55; }
 .price-pdf-dialog textarea[name="specification"] { min-height: 96px; }
-.product-dialog { max-height: min(760px, calc(100vh - 32px)); overflow-y: auto; }
+.product-dialog { max-height: calc(100vh - 28px); overflow: hidden; }
 .escalations-heading { align-items: center; }
 .escalations-heading-meta { display: grid; justify-items: end; gap: 5px; }
 .escalations-heading-meta > span { color: var(--muted-foreground); font-size: 12px; }
@@ -574,7 +574,7 @@ td a { color: var(--accent-text); text-decoration: underline; text-underline-off
 .product-attr-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .attr-chip { display: inline-flex; align-items: baseline; gap: 4px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-subtle); color: var(--text-soft); font-size: 11px; }
 .attr-chip em { color: var(--muted-foreground); font-style: normal; }
-.product-description { display: -webkit-box; max-width: 260px; overflow: hidden; color: var(--muted-foreground); font-size: 12px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.product-description { display: block; max-width: 260px; overflow: hidden; color: var(--muted-foreground); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .product-links-cell { display: flex; gap: 8px; font-size: 12px; }
 .product-links-cell a { color: var(--accent-text); text-decoration: none; }
 .product-links-cell a:hover { text-decoration: underline; }
@@ -626,3 +626,40 @@ td a { color: var(--accent-text); text-decoration: underline; text-underline-off
 .products-table-wrap .col-updated { width: 135px; }
 .products-table-wrap .col-actions { width: 165px; }
 .products-table-wrap .col-status .badge, .products-table-wrap .col-status > div { white-space: nowrap; }
+
+.description-task-card { margin-bottom: 14px; border-color: color-mix(in srgb, var(--primary) 24%, var(--border)); }
+.description-task-card > div { display: grid; gap: 12px; padding-block: 24px; }
+.description-task-header, .description-task-actions, .product-description-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.description-task-header > div { display: grid; gap: 4px; }
+.description-task-status { min-width: 66px; min-height: 30px; justify-content: center; padding-inline: 12px; font-size: 13px; }
+.description-task-metrics { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted-foreground); font-size: 12px; }
+.description-task-metrics strong { color: var(--foreground); }
+.description-task-progress { margin-top: 2px; }
+.description-task-actions { justify-content: flex-start; }
+.description-preview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.description-preview-grid > div { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--secondary); }
+.description-preview-grid strong { font-size: 20px; color: var(--foreground); }
+.description-preview-grid span, .dialog-note, .field-hint { color: var(--muted-foreground); font-size: 12px; }
+.dialog-note { margin: 0; }
+.description-exception-list { display: grid; max-height: 320px; overflow: auto; gap: 8px; }
+.description-exception-list > div { display: grid; gap: 3px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.description-exception-list span { color: var(--muted-foreground); font-size: 12px; }
+.product-description-field { align-content: start; }
+.product-description-toolbar { color: var(--text-soft); font-size: 13px; font-weight: 500; }
+.product-description-textarea { height: clamp(132px, 22vh, 180px) !important; min-height: 132px !important; line-height: 1.55; resize: vertical; overflow-y: auto; }
+.product-description-alert { margin: 0; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 800px) {
+  .description-preview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.description-exception-content { display: grid; gap: 3px; } .description-exception-actions { display: flex; gap: 6px; margin-top: 6px; }
+
+.product-dialog .admin-form { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 14px; }
+.product-dialog .admin-form label { gap: 6px; }
+.product-dialog .admin-form input { padding: 9px 12px; }
+.product-dialog .admin-form textarea[name="rules"] { min-height: 92px; max-height: 118px; overflow-y: auto; }
+.product-dialog .wide { grid-column: 1 / -1; }
+.product-dialog [name="testReportUrl"] { font-size: 12px; }
+.product-description { cursor: help; }
+.product-description-tooltip { max-width: min(560px, calc(100vw - 48px)); max-height: min(420px, calc(100vh - 120px)); overflow: auto; white-space: pre-line; }
