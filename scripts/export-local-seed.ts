@@ -16,6 +16,11 @@ function quoteValue(value: unknown): string {
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
   if (value instanceof Date) return "'" + value.toISOString() + "'";
   if (Buffer.isBuffer(value)) return "'\\x" + value.toString("hex") + "'";
+  // node-postgres returns PostgreSQL array columns as JavaScript arrays.
+  // JSON.stringify(value) produces ["a","b"], which PostgreSQL rejects
+  // for text[]/varchar[] columns. Emit a typed ARRAY constructor instead;
+  // the target column supplies the element type (including for empty arrays).
+  if (Array.isArray(value)) return `ARRAY[${value.map(quoteValue).join(", ")}]`;
   // pg hands json/jsonb back as parsed objects and arrays. String() would turn
   // those into "[object Object]" — valid SQL text that fails to re-import as
   // json, and the original value is gone by the time the load fails.
