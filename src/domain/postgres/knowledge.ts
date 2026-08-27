@@ -9,6 +9,7 @@ export type { IndexQueueEntry, KnowledgeDocument, KnowledgeHit, KnowledgeScope, 
 import { tokenizeForSearch } from "../faqSearch.js";
 import type { EmbeddingProvider } from "../embeddings.js";
 import type { AsyncSemanticIndex } from "./semanticIndex.js";
+import type { StoredDocumentAnalysis } from "../documentFacts.js";
 
 export async function importKnowledgeDocument(db: PostgresDatabase, input: { scope: KnowledgeScope; title: string; content: string }): Promise<number> {
   const title = input.title.trim();
@@ -93,6 +94,119 @@ export async function listKnowledgeDocuments(db: SqlClient, scope: KnowledgeScop
   const rows = (await db.query<{ id: string; scope: KnowledgeScope; title: string; content: string; status: "active" | "disabled"; updated_at: string }>(
     "SELECT id, scope, title, content, status, updated_at FROM knowledge_documents WHERE scope = $1 ORDER BY updated_at DESC, id DESC", [scope])).rows;
   return rows.map((row) => ({ id: Number(row.id), scope: row.scope, title: row.title, content: row.content, status: row.status, updatedAt: Number(row.updated_at) }));
+}
+
+export interface KnowledgeDocumentListItem extends Omit<KnowledgeDocument, "content"> {
+  sizeBytes: number;
+  analysis: Pick<StoredDocumentAnalysis, "documentType" | "extractionStatus" | "summary"> | null;
+  queue: IndexQueueEntry | null;
+}
+
+export type KnowledgeAdminStatus = "" | "active" | "disabled" | "needs_review" | "failed" | "indexing";
+export type KnowledgeAdminSort = "title" | "updatedAt" | "status";
+
+interface KnowledgeDocumentListRow {
+  id: string;
+  scope: KnowledgeScope;
+  title: string;
+  status: "active" | "disabled";
+  updated_at: string;
+  size_bytes: string;
+  document_type: string | null;
+  extraction_status: StoredDocumentAnalysis["extractionStatus"] | null;
+  summary: string | null;
+  retry_count: number | null;
+  max_retries: number | null;
+  last_error: string | null;
+  queue_status: string | null;
+}
+
+function knowledgeStatusSql(status: KnowledgeAdminStatus): string {
+  if (status === "active" || status === "disabled") return `AND d.status = '${status}'`;
+  if (status === "needs_review") return "AND a.extraction_status = 'needs_review'";
+  if (status === "failed") return "AND (a.extraction_status = 'failed' OR q.status = 'failed')";
+  if (status === "indexing") return "AND q.status IN ('pending', 'indexing')";
+  return "";
+}
+
+export async function countKnowledgeDocuments(
+  db: SqlClient,
+  options: { scope: KnowledgeScope; query?: string; status?: KnowledgeAdminStatus },
+): Promise<number> {
+  const query = options.query?.trim() ?? "";
+  const row = (await db.query<{ count: string }>(`SELECT COUNT(*)::text AS count
+    FROM knowledge_documents d
+    LEFT JOIN knowledge_document_analysis a ON a.document_id = d.id
+    LEFT JOIN knowledge_index_queue q ON q.document_id = d.id
+    WHERE d.scope = $1 AND ($2 = '' OR d.title ILIKE $3 OR d.content ILIKE $3)
+    ${knowledgeStatusSql(options.status ?? "")}`,
+  [options.scope, query, `%${query}%`])).rows[0]!;
+  return Number(row.count);
+}
+
+export async function listKnowledgeDocumentSummaries(db: SqlClient, options: {
+  scope: KnowledgeScope;
+  query?: string;
+  status?: KnowledgeAdminStatus;
+  sort?: KnowledgeAdminSort;
+  order?: "asc" | "desc";
+  limit: number;
+  offset: number;
+}): Promise<KnowledgeDocumentListItem[]> {
+  const query = options.query?.trim() ?? "";
+  const sortColumn = options.sort === "title" ? "LOWER(d.title)" : options.sort === "status" ? "d.status" : "d.updated_at";
+  const order = options.order === "asc" ? "ASC" : "DESC";
+  const rows = (await db.query<KnowledgeDocumentListRow>(`SELECT d.id, d.scope, d.title, d.status, d.updated_at,
+      octet_length(d.content)::text AS size_bytes, a.document_type, a.extraction_status, a.summary,
+      q.retry_count, q.max_retries, q.last_error, q.status AS queue_status
+    FROM knowledge_documents d
+    LEFT JOIN knowledge_document_analysis a ON a.document_id = d.id
+    LEFT JOIN knowledge_index_queue q ON q.document_id = d.id
+    WHERE d.scope = $1 AND ($2 = '' OR d.title ILIKE $3 OR d.content ILIKE $3)
+    ${knowledgeStatusSql(options.status ?? "")}
+    ORDER BY ${sortColumn} ${order}, d.id ${order} LIMIT $4 OFFSET $5`,
+  [options.scope, query, `%${query}%`, options.limit, options.offset])).rows;
+  return rows.map((row) => ({
+    id: Number(row.id),
+    scope: row.scope,
+    title: row.title,
+    status: row.status,
+    updatedAt: Number(row.updated_at),
+    sizeBytes: Number(row.size_bytes),
+    analysis: row.document_type && row.extraction_status
+      ? { documentType: row.document_type, extractionStatus: row.extraction_status, summary: row.summary ?? "" }
+      : null,
+    queue: row.queue_status
+      ? {
+          documentId: Number(row.id),
+          title: row.title,
+          retryCount: row.retry_count ?? 0,
+          maxRetries: row.max_retries ?? 0,
+          lastError: row.last_error,
+          status: row.queue_status,
+        }
+      : null,
+  }));
+}
+
+export async function getKnowledgeDocument(db: SqlClient, id: number): Promise<KnowledgeDocument | undefined> {
+  const row = (await db.query<{ id: string; scope: KnowledgeScope; title: string; content: string; status: "active" | "disabled"; updated_at: string }>(
+    "SELECT id, scope, title, content, status, updated_at FROM knowledge_documents WHERE id = $1",
+    [id],
+  )).rows[0];
+  return row ? { id: Number(row.id), scope: row.scope, title: row.title, content: row.content, status: row.status, updatedAt: Number(row.updated_at) } : undefined;
+}
+
+export async function updateKnowledgeDocument(
+  db: SqlClient,
+  id: number,
+  input: { title?: string; status?: "active" | "disabled" },
+): Promise<void> {
+  const title = input.title?.trim();
+  await db.query(`UPDATE knowledge_documents SET
+    title = CASE WHEN $1::text IS NULL THEN title ELSE $1 END,
+    status = CASE WHEN $2::text IS NULL THEN status ELSE $2 END,
+    updated_at = $3 WHERE id = $4`, [title || null, input.status ?? null, Date.now(), id]);
 }
 
 export async function setKnowledgeDocumentStatus(db: SqlClient, id: number, status: "active" | "disabled"): Promise<void> {

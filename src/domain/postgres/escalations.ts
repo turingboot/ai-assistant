@@ -44,6 +44,50 @@ export async function listEscalations(db: SqlClient, status?: Escalation["status
   return result.rows.map(toEscalation);
 }
 
+export async function getEscalationById(db: SqlClient, id: number): Promise<Escalation | undefined> {
+  const row = (await db.query<EscalationRow>(`SELECT id, wa_id, reason, snapshot, status, created_at, handled_at
+    FROM escalations WHERE id = $1`, [id])).rows[0];
+  return row ? toEscalation(row) : undefined;
+}
+
+export async function countEscalations(
+  db: SqlClient,
+  options: { query?: string; status?: "" | Escalation["status"] } = {},
+): Promise<number> {
+  const query = options.query?.trim() ?? "";
+  const status = options.status ?? "";
+  const row = (await db.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM escalations
+    WHERE ($1 = '' OR wa_id ILIKE $2 OR reason ILIKE $2 OR snapshot ILIKE $2)
+      AND ($3 = '' OR status = $3)`, [query, `%${query}%`, status])).rows[0]!;
+  return Number(row.count);
+}
+
+export async function listEscalationsPage(db: SqlClient, options: {
+  query?: string;
+  status?: "" | Escalation["status"];
+  sort?: "createdAt" | "status";
+  order?: "asc" | "desc";
+  limit: number;
+  offset: number;
+}): Promise<Escalation[]> {
+  const query = options.query?.trim() ?? "";
+  const status = options.status ?? "";
+  const sortColumn = options.sort === "status" ? "status" : "created_at";
+  // A queue defaults to oldest first so the longest-waiting customer is visible.
+  const order = options.order === "desc" ? "DESC" : "ASC";
+  const rows = (await db.query<EscalationRow>(`SELECT id, wa_id, reason, snapshot, status, created_at, handled_at
+    FROM escalations
+    WHERE ($1 = '' OR wa_id ILIKE $2 OR reason ILIKE $2 OR snapshot ILIKE $2)
+      AND ($3 = '' OR status = $3)
+    ORDER BY ${sortColumn} ${order}, id ${order} LIMIT $4 OFFSET $5`,
+  [query, `%${query}%`, status, options.limit, options.offset])).rows;
+  return rows.map(toEscalation);
+}
+
+export async function setEscalationStatus(db: SqlClient, id: number, status: Escalation["status"]): Promise<void> {
+  await db.query("UPDATE escalations SET status = $1, handled_at = $2 WHERE id = $3", [status, status === "handled" ? Date.now() : null, id]);
+}
+
 export async function markEscalationHandled(db: SqlClient, id: number): Promise<void> {
-  await db.query("UPDATE escalations SET status = 'handled', handled_at = $1 WHERE id = $2", [Date.now(), id]);
+  await setEscalationStatus(db, id, "handled");
 }

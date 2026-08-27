@@ -128,6 +128,77 @@ interface PriceVersionItemRow {
   testReportUrl: string | null;
 }
 
+export interface AdminPriceVersion {
+  id: number;
+  status: PriceVersionStatus;
+  parserType: string;
+  validationErrors: string;
+}
+
+export interface AdminPriceVersionItem {
+  id: number;
+  sku: string;
+  productName: string;
+  specification: string;
+  priceUsdMinor: number;
+  price20: number | null;
+  price50: number | null;
+  report: string | null;
+  sourcePage: number;
+  sourceRowIndex: number;
+}
+
+export async function getAdminPriceVersion(db: SqlClient, id: number): Promise<AdminPriceVersion | undefined> {
+  return (await db.query<AdminPriceVersion>(`SELECT id, status, parser_type AS "parserType",
+    validation_errors AS "validationErrors" FROM price_versions WHERE id = $1`, [id])).rows[0];
+}
+
+export async function getAdminPriceVersionItem(
+  db: SqlClient,
+  versionId: number,
+  id: number,
+): Promise<AdminPriceVersionItem | undefined> {
+  return (await db.query<AdminPriceVersionItem>(`SELECT id, sku, product_name AS "productName", specification,
+    price_usd_minor AS "priceUsdMinor", price_tier_20_minor AS price20, price_tier_50_minor AS price50,
+    test_report_url AS report, source_page AS "sourcePage", source_row_index AS "sourceRowIndex"
+    FROM price_version_items WHERE price_version_id = $1 AND id = $2`, [versionId, id])).rows[0];
+}
+
+export async function listAdminPriceVersionItems(db: SqlClient, versionId: number, options: {
+  query?: string;
+  status?: "" | "with_report" | "missing_report";
+  sort?: "sku" | "productName" | "sourcePage" | "price";
+  order?: "asc" | "desc";
+  limit: number;
+  offset: number;
+}): Promise<{ rows: AdminPriceVersionItem[]; total: number }> {
+  const query = options.query?.trim() ?? "";
+  const statusSql = options.status === "with_report"
+    ? "AND test_report_url IS NOT NULL AND btrim(test_report_url) <> ''"
+    : options.status === "missing_report"
+      ? "AND (test_report_url IS NULL OR btrim(test_report_url) = '')"
+      : "";
+  const sortColumn = options.sort === "productName" ? "LOWER(product_name)"
+    : options.sort === "sourcePage" ? "source_page"
+      : options.sort === "price" ? "price_usd_minor"
+        : "sku";
+  const order = options.order === "desc" ? "DESC" : "ASC";
+  const where = `price_version_id = $1
+    AND ($2 = '' OR sku ILIKE $3 OR product_name ILIKE $3 OR specification ILIKE $3)
+    ${statusSql}`;
+  const total = Number((await db.query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM price_version_items WHERE ${where}`,
+    [versionId, query, `%${query}%`],
+  )).rows[0]!.count);
+  const rows = (await db.query<AdminPriceVersionItem>(`SELECT id, sku, product_name AS "productName", specification,
+    price_usd_minor AS "priceUsdMinor", price_tier_20_minor AS price20, price_tier_50_minor AS price50,
+    test_report_url AS report, source_page AS "sourcePage", source_row_index AS "sourceRowIndex"
+    FROM price_version_items WHERE ${where}
+    ORDER BY ${sortColumn} ${order}, id ${order} LIMIT $4 OFFSET $5`,
+  [versionId, query, `%${query}%`, options.limit, options.offset])).rows;
+  return { rows, total };
+}
+
 async function saveIssues(db: SqlClient, versionId: number, issues: PriceValidationIssue[]): Promise<void> {
   await db.query("UPDATE price_versions SET status = $1, validation_errors = $2 WHERE id = $3",
     [issues.length ? "needs_review" : "draft", JSON.stringify(issues), versionId]);

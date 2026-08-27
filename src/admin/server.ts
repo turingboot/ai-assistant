@@ -10,6 +10,7 @@ import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Database } from "../db/database.js";
 import { formatMinor, type PriceRule } from "../domain/quote.js";
 import { listAttributeDefs } from "../domain/postgres/attributes.js";
@@ -17,42 +18,46 @@ import { retrievalStats } from "../domain/retrievalMetrics.js";
 import {
   countProducts,
   getPriceRules,
+  getPriceRulesForProducts,
   getProductByCode,
   listProducts,
   syncProductDescriptionByName,
   upsertProduct,
+  type ProductAdminSort,
+  type ProductAdminStatus,
 } from "../domain/postgres/products.js";
-import { countFaqs, deleteFaq, indexFaq, listFaqs, listFaqsWithStatus, setFaqStatus, upsertFaq } from "../domain/postgres/faqs.js";
+import { countFaqs, deleteFaq, getFaqById, indexFaq, listFaqs, listFaqsWithStatus, setFaqStatus, upsertFaq, type FaqAdminSort, type FaqAdminStatus } from "../domain/postgres/faqs.js";
 import {
   importKnowledgeDocument,
   backfillKnowledgeDocumentTags,
+  countKnowledgeDocuments,
   deleteKnowledgeDocument,
+  getKnowledgeDocument,
+  listKnowledgeDocumentSummaries,
   listKnowledgeDocuments,
   setKnowledgeDocumentStatus,
+  updateKnowledgeDocument,
+  type KnowledgeAdminSort,
+  type KnowledgeAdminStatus,
   type KnowledgeScope,
   type IndexQueueEntry,
 } from "../domain/postgres/knowledge.js";
 import type { AsyncSemanticIndex } from "../domain/postgres/semanticIndex.js";
-import { listEscalations, markEscalationHandled } from "../domain/postgres/escalations.js";
+import { countEscalations, getEscalationById, listEscalations, listEscalationsPage, markEscalationHandled, setEscalationStatus } from "../domain/postgres/escalations.js";
 import { clearConversationHistory, CONTEXT_MESSAGE_LIMIT_MIN, CONTEXT_MESSAGE_LIMIT_MAX } from "../domain/postgres/conversations.js";
 import { getAllSettings, setSetting, type SettingKey } from "../domain/postgres/settings.js";
 import { importProductRows, parseWorkbook } from "./import.js";
 import { extractKnowledgeDocumentText, extractPdfLinks, extractPricesFromRows, extractPricesFromText, isExplicitPriceTable, type KnowledgeSourceType } from "./documentImport.js";
 import { deleteDocumentLink, listDocumentLinksForReview, saveDocumentLinks, updateDocumentLink } from "../domain/postgres/documentLinks.js";
-import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch, updatePriceReviewCandidate, deletePriceReviewCandidate } from "../domain/postgres/priceReview.js";
+import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch, getPriceReviewBatchPage, getPriceReviewCandidate, updatePriceReviewCandidate, deletePriceReviewCandidate } from "../domain/postgres/priceReview.js";
 import type { ExtractedPrice } from "../domain/priceReview.js";
 import { analyzeDocument, backfillDocumentAnalyses, confirmDocumentFacts, getDocumentAnalysis, listDocumentFactsForReview, saveDocumentAnalysis } from "../domain/postgres/documentFacts.js";
 import { errorBox, escapeHtml, layout, okBox } from "./views.js";
 import { createChatRoutes, type ChatBackend } from "./chat.js";
 import { discardPricePdfDraft, importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
-import { formatPriceValidationIssue, getPriceVersionDiff, getPriceVersionValidationIssues, normalizePriceVersionSku, publishPriceVersion, refreshPriceVersionValidation } from "../domain/postgres/priceVersions.js";
+import { formatPriceValidationIssue, getAdminPriceVersion, getAdminPriceVersionItem, getPriceVersionDiff, getPriceVersionValidationIssues, listAdminPriceVersionItems, normalizePriceVersionSku, publishPriceVersion, refreshPriceVersionValidation } from "../domain/postgres/priceVersions.js";
 import type { ProductDescriptionService } from "./productDescriptions.js";
-
-/**
- * 后台列表每页行数。表格区高度锁在一屏内(admin-ui 的 .table-workspace),
- * 页大小与之配套:前端读响应里的 pageSize,改这里即可,不用同步改两处。
- */
-const ADMIN_PAGE_SIZE = 10;
+import { pageMetadata, parseAdminListQuery } from "./pagination.js";
 
 export interface AdminOptions {
   db: Database;
@@ -174,7 +179,10 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     return c.text("Unauthorized", 401);
   });
 
-  const reactAdminPage = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>客服运营后台</title><link rel="stylesheet" href="/admin/ui/assets/index.css?v=20260811-1856"><script type="module" src="/admin/ui/assets/main.js?v=20260811-1856"></script></head><body><div id="root"></div></body></html>`;
+  // Serve Vite's generated HTML so content-hashed asset names always match the
+  // deployed bundle. The previous hand-maintained cache token routinely left
+  // browsers on an older admin UI after a deploy.
+  const reactAdminPage = readFileSync(new URL("../../public/admin-ui/index.html", import.meta.url), "utf8");
   const renderReactAdmin = (c: { html(value: string): Response | Promise<Response> }) => c.html(reactAdminPage);
   app.get("/admin/login", (c) => renderReactAdmin(c));
   app.post("/admin/login", async (c) => {
@@ -233,13 +241,27 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/settings", (c) => renderReactAdmin(c));
 
   app.get("/admin/api/products", async (c) => {
-    const query = c.req.query("q") ?? "";
-    const page = Math.max(1, Number(c.req.query("page") ?? "1") || 1);
-    const pageSize = ADMIN_PAGE_SIZE;
-    const total = await countProducts(db, query);
-    const products = await Promise.all((await listProducts(db, { query, limit: pageSize, offset: (page - 1) * pageSize }))
-      .map(async (product) => ({ ...product, priceRules: await getPriceRules(db, product.id) })));
-    return c.json({ products, total, page, pageSize });
+    const list = parseAdminListQuery((key) => c.req.query(key), { sort: "code", order: "asc" });
+    const status: ProductAdminStatus = list.status === "configured" || list.status === "incomplete" ? list.status : "";
+    const sort: ProductAdminSort = list.sort === "name" || list.sort === "updatedAt" ? list.sort : "code";
+    const total = await countProducts(db, list.query, status);
+    const pageProducts = await listProducts(db, {
+      query: list.query,
+      status,
+      sort,
+      order: list.order,
+      limit: list.pageSize,
+      offset: list.offset,
+    });
+    const priceRules = await getPriceRulesForProducts(db, pageProducts.map((product) => product.id));
+    const products = pageProducts.map((product) => ({ ...product, priceRules: priceRules.get(product.id) ?? [] }));
+    return c.json({ products, items: products, ...pageMetadata(total, list) });
+  });
+
+  app.get("/admin/api/products/:code", async (c) => {
+    const product = await getProductByCode(db, c.req.param("code"));
+    if (!product) return c.json({ error: "未找到该产品" }, 404);
+    return c.json({ product: { ...product, priceRules: await getPriceRules(db, product.id) } });
   });
 
   app.get("/admin/api/product-descriptions/preview", async (c) => {
@@ -268,26 +290,52 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     return c.json({ description: await productDescriptions.previewMerge(String(body.name ?? ""), String(body.description ?? ""), String(body.extra ?? "")) });
   });
 
-  app.post("/admin/api/products", async (c) => {
-    const body = await c.req.json<{ code?: unknown; name?: unknown; description?: unknown; spec?: unknown; imageUrl?: unknown; testReportUrl?: unknown; attrs?: unknown; rules?: unknown }>();
-    const parsed = parseRulesText(String(body.rules ?? ""));
-    if (!parsed.ok) return c.json({ errors: parsed.errors }, 400);
-    const name = String(body.name ?? "").trim();
-    // 只收已配置的维度,且值一律按字符串存 —— 前端传了别的键就丢掉,免得
-    // attrs 变成什么都能塞的杂物袋。
+  type AdminProductBody = { code?: unknown; name?: unknown; description?: unknown; spec?: unknown; imageUrl?: unknown; testReportUrl?: unknown; attrs?: unknown; rules?: unknown };
+  const saveAdminProduct = async (body: AdminProductBody, fixedCode?: string): Promise<{ productId?: number; errors?: string[]; notFound?: boolean }> => {
+    const current = fixedCode ? await getProductByCode(db, fixedCode) : undefined;
+    if (fixedCode && !current) return { notFound: true };
+    const currentRules = current ? await getPriceRules(db, current.id) : [];
+    const parsed = body.rules === undefined
+      ? { ok: true as const, rules: currentRules }
+      : parseRulesText(String(body.rules ?? ""));
+    if (!parsed.ok) return { errors: parsed.errors };
+    const name = String(body.name ?? current?.name ?? "").trim();
     const specKeys = new Set((await listAttributeDefs(db, "spec")).map((def) => def.key));
-    const attrs: Record<string, string> = {};
-    for (const [key, value] of Object.entries((body.attrs ?? {}) as Record<string, unknown>)) {
-      if (!specKeys.has(key)) continue;
-      const text = String(value ?? "").trim();
-      if (text) attrs[key] = text;
+    const attrs: Record<string, string> = body.attrs === undefined ? { ...(current?.attrs ?? {}) } : {};
+    if (body.attrs !== undefined) {
+      for (const [key, value] of Object.entries((body.attrs ?? {}) as Record<string, unknown>)) {
+        if (!specKeys.has(key)) continue;
+        const text = String(value ?? "").trim();
+        if (text) attrs[key] = text;
+      }
     }
-    const result = await upsertProduct(db, { code: String(body.code ?? ""), name, description: String(body.description ?? "") || null, spec: String(body.spec ?? "") || null, imageUrl: String(body.imageUrl ?? "") || null, testReportUrl: String(body.testReportUrl ?? "") || null, attrs, priceRules: parsed.rules });
-    if (!result.ok) return c.json({ errors: result.errors }, 400);
-    await syncProductDescriptionByName(db, name, String(body.description ?? "") || null);
+    const description = body.description === undefined ? current?.description ?? null : String(body.description ?? "") || null;
+    const result = await upsertProduct(db, {
+      code: fixedCode ?? String(body.code ?? ""),
+      name,
+      description,
+      spec: body.spec === undefined ? current?.spec ?? null : String(body.spec ?? "") || null,
+      imageUrl: body.imageUrl === undefined ? current?.imageUrl ?? null : String(body.imageUrl ?? "") || null,
+      testReportUrl: body.testReportUrl === undefined ? current?.testReportUrl ?? null : String(body.testReportUrl ?? "") || null,
+      attrs,
+      priceRules: parsed.rules,
+    });
+    if (!result.ok) return { errors: result.errors };
+    await syncProductDescriptionByName(db, name, description);
     const changedCodes = (await listProducts(db, { query: name })).filter((product) => product.name === name).map((product) => product.code);
     await onCatalogChanged?.(changedCodes);
-    return c.json({ productId: result.productId }, 201);
+    return { productId: result.productId };
+  };
+
+  app.post("/admin/api/products", async (c) => {
+    const result = await saveAdminProduct(await c.req.json<AdminProductBody>());
+    return result.errors ? c.json({ errors: result.errors }, 400) : c.json({ productId: result.productId }, 201);
+  });
+
+  app.patch("/admin/api/products/:code", async (c) => {
+    const result = await saveAdminProduct(await c.req.json<AdminProductBody>(), c.req.param("code"));
+    if (result.notFound) return c.json({ error: "未找到该产品" }, 404);
+    return result.errors ? c.json({ errors: result.errors }, 400) : c.json({ productId: result.productId });
   });
 
   app.delete("/admin/api/products/:code", async (c) => {
@@ -300,10 +348,17 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   });
 
   app.get("/admin/api/faqs", async (c) => {
-    const query = c.req.query("q") ?? "";
-    const page = Math.max(1, Number(c.req.query("page") ?? "1") || 1);
-    const pageSize = ADMIN_PAGE_SIZE;
-    return c.json({ faqs: await listFaqsWithStatus(db, { query, limit: pageSize, offset: (page - 1) * pageSize }), total: await countFaqs(db, query), page, pageSize });
+    const list = parseAdminListQuery((key) => c.req.query(key), { sort: "updatedAt", order: "desc" });
+    const status: FaqAdminStatus = list.status === "active" || list.status === "disabled" ? list.status : "";
+    const sort: FaqAdminSort = list.sort === "question" || list.sort === "id" ? list.sort : "updatedAt";
+    const faqs = await listFaqsWithStatus(db, { query: list.query, status, sort, order: list.order, limit: list.pageSize, offset: list.offset });
+    const total = await countFaqs(db, list.query, status);
+    return c.json({ faqs, items: faqs, ...pageMetadata(total, list) });
+  });
+
+  app.get("/admin/api/faqs/:id", async (c) => {
+    const faq = await getFaqById(db, Number(c.req.param("id")));
+    return faq ? c.json({ faq }) : c.json({ error: "未找到该 FAQ" }, 404);
   });
 
   app.post("/admin/api/faqs", async (c) => {
@@ -318,6 +373,25 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     if (options.faqIndex) await indexFaq(db, faqId, options.faqIndex.provider, options.faqIndex.semanticIndex);
     options.onKnowledgeChanged?.();
     return c.json({ faqId }, id === undefined ? 201 : 200);
+  });
+
+  app.patch("/admin/api/faqs/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    const current = await getFaqById(db, id);
+    if (!current) return c.json({ error: "未找到该 FAQ" }, 404);
+    const body = await c.req.json<{ question?: unknown; answer?: unknown; productCode?: unknown }>();
+    const question = String(body.question ?? current.question).trim();
+    const answer = String(body.answer ?? current.answer).trim();
+    if (!question || !answer) return c.json({ error: "问题与答案不能为空" }, 400);
+    await upsertFaq(db, {
+      id,
+      question,
+      answer,
+      productCode: body.productCode === undefined ? current.productCode : String(body.productCode ?? "") || null,
+    });
+    if (options.faqIndex) await indexFaq(db, id, options.faqIndex.provider, options.faqIndex.semanticIndex);
+    options.onKnowledgeChanged?.();
+    return c.json({ faqId: id });
   });
 
   app.patch("/admin/api/faqs/:id/status", async (c) => {
@@ -338,11 +412,37 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     return c.body(null, 204);
   });
 
-  app.get("/admin/api/escalations", async (c) => c.json({ escalations: await listEscalations(db) }));
+  app.get("/admin/api/escalations", async (c) => {
+    const list = parseAdminListQuery((key) => c.req.query(key), { sort: "createdAt", order: "asc" });
+    const status = list.status === "pending" || list.status === "handled" ? list.status : "";
+    const sort = list.sort === "status" ? "status" : "createdAt";
+    const escalations = await listEscalationsPage(db, {
+      query: list.query,
+      status,
+      sort,
+      order: list.order,
+      limit: list.pageSize,
+      offset: list.offset,
+    });
+    const total = await countEscalations(db, { query: list.query, status });
+    return c.json({ escalations, items: escalations, ...pageMetadata(total, list) });
+  });
+  app.get("/admin/api/escalations/:id", async (c) => {
+    const escalation = await getEscalationById(db, Number(c.req.param("id")));
+    return escalation ? c.json({ escalation }) : c.json({ error: "未找到该转接记录" }, 404);
+  });
   app.patch("/admin/api/escalations/:id", async (c) => {
     const id = Number(c.req.param("id"));
-    await markEscalationHandled(db, id);
-    return c.json({ id, status: "handled" });
+    if (!await getEscalationById(db, id)) return c.json({ error: "未找到该转接记录" }, 404);
+    let status: "pending" | "handled" = "handled";
+    try {
+      const body = await c.req.json<{ status?: unknown }>();
+      status = body.status === "pending" ? "pending" : "handled";
+    } catch {
+      // Existing clients send an empty PATCH to mean "handled".
+    }
+    await setEscalationStatus(db, id, status);
+    return c.json({ id, status });
   });
 
   // 检索可观测性:进程内滚动窗口,重启即清零 —— 要历史请接日志
@@ -373,18 +473,29 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
 
   // 浏览器会自动请求 favicon,不给就在控制台留一条 404
   app.get("/admin/api/imports", async (c) => {
-    const query = (c.req.query("q") ?? "").trim().toLowerCase();
-    const queue = (await options.knowledgeIndex?.queue.list()) ?? new Map();
-    const documents = (await listKnowledgeDocuments(db, "general")).filter((document) => {
-      if (!query) return true;
-      return `${document.title}\n${document.content}`.toLowerCase().includes(query);
+    const list = parseAdminListQuery((key) => c.req.query(key), { sort: "updatedAt", order: "desc" });
+    const allowedStatuses: KnowledgeAdminStatus[] = ["active", "disabled", "needs_review", "failed", "indexing"];
+    const status: KnowledgeAdminStatus = allowedStatuses.includes(list.status as KnowledgeAdminStatus) ? list.status as KnowledgeAdminStatus : "";
+    const sort: KnowledgeAdminSort = list.sort === "title" || list.sort === "status" ? list.sort : "updatedAt";
+    const documents = await listKnowledgeDocumentSummaries(db, {
+      scope: "general",
+      query: list.query,
+      status,
+      sort,
+      order: list.order,
+      limit: list.pageSize,
+      offset: list.offset,
     });
-    const items = await Promise.all(documents.map(async (document) => ({
-      ...document,
-      analysis: await getDocumentAnalysis(db, document.id),
-      queue: queue.get(document.id) ?? null,
-    })));
-    return c.json({ documents: items });
+    const total = await countKnowledgeDocuments(db, { scope: "general", query: list.query, status });
+    return c.json({ documents, items: documents, ...pageMetadata(total, list) });
+  });
+
+  app.get("/admin/api/imports/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    const document = await getKnowledgeDocument(db, id);
+    if (!document || document.scope !== "general") return c.json({ error: "未找到该资料" }, 404);
+    const queue = await options.knowledgeIndex?.queue.list();
+    return c.json({ document: { ...document, analysis: await getDocumentAnalysis(db, id) ?? null, queue: queue?.get(id) ?? null } });
   });
 
   app.post("/admin/api/imports", async (c) => {
@@ -429,18 +540,39 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
 
   app.patch("/admin/api/imports/:id", async (c) => {
     const id = Number(c.req.param("id"));
-    const body = await c.req.json<{ status?: unknown }>();
-    const status = body.status === "disabled" ? "disabled" : "active";
-    await setKnowledgeDocumentStatus(db, id, status);
+    const document = await getKnowledgeDocument(db, id);
+    if (!document || document.scope !== "general") return c.json({ error: "未找到该资料" }, 404);
+    const body = await c.req.json<{ status?: unknown; title?: unknown }>();
+    const status = body.status === undefined ? undefined : body.status === "disabled" ? "disabled" as const : "active" as const;
+    const title = body.title === undefined ? undefined : String(body.title).trim();
+    if (body.title !== undefined && !title) return c.json({ error: "资料标题不能为空" }, 400);
+    await updateKnowledgeDocument(db, id, { ...(status ? { status } : {}), ...(title ? { title } : {}) });
     options.onKnowledgeChanged?.();
-    return c.json({ id, status });
+    return c.json({ id, status: status ?? document.status, title: title ?? document.title });
   });
 
   app.delete("/admin/api/imports/:id", async (c) => {
     const id = Number(c.req.param("id"));
+    const document = await getKnowledgeDocument(db, id);
+    if (!document || document.scope !== "general") return c.json({ error: "未找到该资料" }, 404);
     await deleteKnowledgeDocument(db, id, options.knowledgeIndex?.semanticIndex);
     options.onKnowledgeChanged?.();
     return c.body(null, 204);
+  });
+
+  app.post("/admin/api/imports/:id/reindex", async (c) => {
+    const id = Number(c.req.param("id"));
+    const document = await getKnowledgeDocument(db, id);
+    if (!document || document.scope !== "general") return c.json({ error: "未找到该资料" }, 404);
+    if (!options.knowledgeIndex) return c.json({ error: "未配置语义索引服务" }, 503);
+    try {
+      await options.knowledgeIndex.indexDocument(id);
+      await options.knowledgeIndex.queue.clear(id);
+      return c.json({ id, indexed: true });
+    } catch (error) {
+      await options.knowledgeIndex.queue.enqueue(id, error instanceof Error ? error.message : String(error));
+      return c.json({ error: "重新索引失败，已加入重试队列" }, 503);
+    }
   });
 
   app.get("/admin/api/price-review/by-document/:documentId", async (c) => {
@@ -450,9 +582,24 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   });
 
   app.get("/admin/api/price-review/:id", async (c) => {
-    const batch = await getPriceReviewBatch(db, Number(c.req.param("id")));
-    if (!batch) return c.json({ error: "未找到该报价批次" }, 404);
-    return c.json({ batch });
+    const list = parseAdminListQuery((key) => c.req.query(key), { sort: "productCode", order: "asc" });
+    const status = list.status === "ready" || list.status === "invalid" || list.status === "needs_product" ? list.status : "";
+    const sort = list.sort === "status" || list.sort === "unitPrice" ? list.sort : "productCode";
+    const result = await getPriceReviewBatchPage(db, Number(c.req.param("id")), {
+      query: list.query,
+      status,
+      sort,
+      order: list.order,
+      limit: list.pageSize,
+      offset: list.offset,
+    });
+    if (!result) return c.json({ error: "未找到该报价批次" }, 404);
+    return c.json({ batch: result.batch, items: result.batch.candidates, ...pageMetadata(result.total, list) });
+  });
+
+  app.get("/admin/api/price-review/candidates/:id", async (c) => {
+    const candidate = await getPriceReviewCandidate(db, Number(c.req.param("id")));
+    return candidate ? c.json({ candidate }) : c.json({ error: "未找到该价格候选" }, 404);
   });
 
   app.patch("/admin/api/price-review/candidates/:id", async (c) => {
@@ -499,12 +646,27 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
 
   app.get("/admin/api/price-pdf/:id", async (c) => {
     const id = Number(c.req.param("id"));
-    const version = (await db.query<{ id: number; status: string; parserType: string; validationErrors: string }>("SELECT id, status, parser_type AS \"parserType\", validation_errors AS \"validationErrors\" FROM price_versions WHERE id = $1", [id])).rows[0];
+    const list = parseAdminListQuery((key) => c.req.query(key), { sort: "sku", order: "asc" });
+    const version = await getAdminPriceVersion(db, id);
     if (!version) return c.json({ error: "Price version not found" }, 404);
-    const rows = (await db.query<{ id: number; sku: string; productName: string; specification: string; priceUsdMinor: number; price20: number | null; price50: number | null; report: string | null; sourcePage: number; sourceRowIndex: number }>("SELECT id, sku, product_name AS \"productName\", specification, price_usd_minor AS \"priceUsdMinor\", price_tier_20_minor AS price20, price_tier_50_minor AS price50, test_report_url AS report, source_page AS \"sourcePage\", source_row_index AS \"sourceRowIndex\" FROM price_version_items WHERE price_version_id = $1 ORDER BY source_page, source_row_index, id", [id])).rows;
+    const status = list.status === "with_report" || list.status === "missing_report" ? list.status : "";
+    const sort = list.sort === "productName" || list.sort === "sourcePage" || list.sort === "price" ? list.sort : "sku";
+    const result = await listAdminPriceVersionItems(db, id, {
+      query: list.query,
+      status,
+      sort,
+      order: list.order,
+      limit: list.pageSize,
+      offset: list.offset,
+    });
     const issues = await getPriceVersionValidationIssues(db, id);
     const diffs = await getPriceVersionDiff(db, id);
-    return c.json({ version, rows, issues, diffs });
+    return c.json({ version, rows: result.rows, items: result.rows, issues, diffs, ...pageMetadata(result.total, list) });
+  });
+
+  app.get("/admin/api/price-pdf/:versionId/items/:id", async (c) => {
+    const item = await getAdminPriceVersionItem(db, Number(c.req.param("versionId")), Number(c.req.param("id")));
+    return item ? c.json({ item }) : c.json({ error: "未找到该价格明细" }, 404);
   });
 
   app.post("/admin/api/price-pdf/:id/reparse", async (c) => {
