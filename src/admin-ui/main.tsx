@@ -671,25 +671,23 @@ function ImportPage(): React.JSX.Element {
     <Shell>
       <main className="workspace import-workspace table-workspace">
         <div className="workspace-heading import-heading">
-          <div><h1>统一资料导入</h1><p>将产品资料、价格表和业务文档集中到 AI 知识库。</p></div>
-          <UiBadge variant="secondary">知识库管理</UiBadge>
+          <div><h1>资料与知识库</h1><p>上传业务资料，并管理 AI 当前可检索的文件。</p></div>
         </div>
         <ErrorLine value={error} /><Notice value={notice} />
         <Card className="panel upload-card">
           <CardHeader className="upload-card-header">
             <div><CardTitle>添加知识库资料</CardTitle><p className="upload-card-description">上传后系统会自动提取内容、识别类型并建立检索索引。</p></div>
-            <UiBadge variant="outline">支持 6 种格式</UiBadge>
           </CardHeader>
           <CardContent>
             <form className="upload-form upload-form-modern" onSubmit={upload}>
-              <label className="upload-dropzone" htmlFor="knowledge-file" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files.item(0); if (file) setSelectedFile(file); }}><div className="upload-dropzone-icon"><FileUp /></div><strong>{selectedFile?.name ?? "上传资料文件"}</strong><span>{selectedFile ? `已选择 ${formatBytes(selectedFile.size)}，点击上传并处理` : "拖放到这里，或点击选择文件"}</span><small>PDF、DOCX、TXT、MD、CSV、XLSX、XLS</small><Input id="knowledge-file" className="upload-file-input" type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required onChange={(event) => setSelectedFile(event.currentTarget.files?.item(0) ?? null)} /></label>
+              <label className="upload-dropzone" htmlFor="knowledge-file" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files.item(0); if (file) setSelectedFile(file); }}><div className="upload-dropzone-icon"><FileUp /></div><div className="upload-dropzone-copy"><strong>{selectedFile?.name ?? "选择或拖入资料文件"}</strong><span>{selectedFile ? `已选择 ${formatBytes(selectedFile.size)}，可开始上传` : "PDF、DOCX、TXT、MD、CSV、XLSX、XLS"}</span></div><Input id="knowledge-file" className="upload-file-input" type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required onChange={(event) => setSelectedFile(event.currentTarget.files?.item(0) ?? null)} /></label>
               <label className="upload-title-field">资料标题<span>可选，默认使用文件名</span><Input name="title" placeholder="例如：2025 产品知识手册" /></label>
               <div className="upload-actions"><Button type="submit" disabled={uploading}>{uploading ? <Loader2 className="spin" /> : <FileUp />} {uploading ? "处理中" : "上传并处理"}</Button>{uploading && <div className="upload-progress"><div><span>正在解析并建立索引</span><UiBadge variant="secondary">处理中</UiBadge></div><Progress value={58} /></div>}</div>
             </form>
           </CardContent>
         </Card>
         <Card className="panel documents-card table-panel">
-          <CardHeader className="documents-header"><div className="documents-list-heading"><div><CardTitle>知识库文件</CardTitle><p>{total} 份资料 · 已纳入 AI 检索范围</p></div><UiBadge variant="secondary">分页管理</UiBadge></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索文件名或识别内容" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "active", label: "已启用" }, { value: "disabled", label: "已停用" }, { value: "needs_review", label: "待审核" }, { value: "indexing", label: "索引中" }, { value: "failed", label: "失败" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "updatedAt", label: "按更新时间" }, { value: "title", label: "按文件名" }, { value: "status", label: "按状态" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} /></CardHeader>
+          <CardHeader className="documents-header"><div className="documents-list-heading"><div><CardTitle>知识库文件</CardTitle><p>共 {total} 份资料</p></div></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索文件名或识别内容" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "active", label: "已启用" }, { value: "disabled", label: "已停用" }, { value: "needs_review", label: "待审核" }, { value: "indexing", label: "索引中" }, { value: "failed", label: "失败" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "updatedAt", label: "按更新时间" }, { value: "title", label: "按文件名" }, { value: "status", label: "按状态" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} /></CardHeader>
           <CardContent className="table-wrap documents-table-wrap table-scroll">
             <Table><TableHeader><TableRow><TableHead>文件名</TableHead><TableHead>状态</TableHead><TableHead>上传时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>
               {documents.map((document) => {
