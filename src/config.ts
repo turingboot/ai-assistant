@@ -33,6 +33,7 @@ export interface AppConfig {
   fallbackModel: { modelProvider: string; model: string } | undefined;
   databaseUrl: string | undefined;
   shopName: string;
+  adminUsername: string | undefined;
   adminPassword: string | undefined;
   openaiCompat: OpenAiCompatProvider | undefined;
   embedding: {
@@ -145,6 +146,23 @@ export function loadConfig(env: Env): AppConfig {
     embedding = { apiUrl: embeddingUrl, apiKey: env.EMBEDDING_API_KEY, model: embeddingModel, dimension };
   }
 
+  const adminUsername = env.ADMIN_USERNAME?.trim();
+  const adminPassword = env.ADMIN_PASSWORD;
+  if ((adminUsername && !adminPassword) || (!adminUsername && adminPassword)) {
+    throw new Error("ADMIN_USERNAME 与 ADMIN_PASSWORD 必须同时配置");
+  }
+  if (adminUsername && adminPassword) {
+    if (adminUsername.length < 10 || ["admin", "administrator", "root"].includes(adminUsername.toLowerCase())) {
+      throw new Error("ADMIN_USERNAME 至少 10 个字符，且不能使用常见管理员用户名");
+    }
+    if (adminPassword.length < 20) {
+      throw new Error("ADMIN_PASSWORD 至少 20 个字符");
+    }
+    if (adminPassword === adminUsername) {
+      throw new Error("ADMIN_PASSWORD 不能与 ADMIN_USERNAME 相同");
+    }
+  }
+
   return {
     port,
     logLevel: env.LOG_LEVEL ?? "info",
@@ -152,7 +170,8 @@ export function loadConfig(env: Env): AppConfig {
     fallbackModel: env.FALLBACK_MODEL ? parseModel(env.FALLBACK_MODEL) : undefined,
     databaseUrl: env.DATABASE_URL,
     shopName: env.SHOP_NAME ?? "本店",
-    adminPassword: env.ADMIN_PASSWORD,
+    adminUsername,
+    adminPassword,
     openaiCompat: loadOpenAiCompatProvider(env),
     embedding,
     whatsapp: {
