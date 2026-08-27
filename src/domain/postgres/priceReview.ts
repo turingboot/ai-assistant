@@ -49,7 +49,7 @@ export async function createPriceReviewBatch(
 
 export async function getPriceReviewBatch(db: SqlClient, id: number): Promise<PriceReviewBatch | undefined> {
   const batch = (await db.query<{ id: number; filename: string; status: string; created_at: string; document_id: number | null }>(
-    "SELECT id, filename, status, created_at AS createdAt, document_id AS documentId FROM price_review_batches WHERE id = $1", [id],
+    "SELECT id, filename, status, created_at, document_id FROM price_review_batches WHERE id = $1", [id],
   )).rows[0];
   if (!batch) return undefined;
   const candidates = (await db.query<PriceReviewCandidate>(
@@ -65,6 +65,59 @@ export async function getPriceReviewBatch(db: SqlClient, id: number): Promise<Pr
     createdAt: Number(batch.created_at),
     documentId: batch.document_id,
     candidates,
+  };
+}
+
+export async function getPriceReviewCandidate(db: SqlClient, id: number): Promise<PriceReviewCandidate | undefined> {
+  return (await db.query<PriceReviewCandidate>(
+    `SELECT id, product_code AS "productCode", product_name AS "productName", min_qty AS "minQty", max_qty AS "maxQty",
+     unit_price_minor AS "unitPriceMinor", currency, moq, specification, status, reason,
+     decision, comparison, existing_price_minor AS "existingPriceMinor"
+     FROM price_review_candidates WHERE id = $1`, [id],
+  )).rows[0];
+}
+
+export async function getPriceReviewBatchPage(db: SqlClient, id: number, options: {
+  query?: string;
+  status?: "" | PriceReviewCandidate["status"];
+  sort?: "productCode" | "status" | "unitPrice";
+  order?: "asc" | "desc";
+  limit: number;
+  offset: number;
+}): Promise<{ batch: Omit<PriceReviewBatch, "candidates"> & { candidates: PriceReviewCandidate[] }; total: number } | undefined> {
+  const batch = (await db.query<{ id: number; filename: string; status: string; created_at: string; document_id: number | null }>(
+    "SELECT id, filename, status, created_at, document_id FROM price_review_batches WHERE id = $1", [id],
+  )).rows[0];
+  if (!batch) return undefined;
+  const query = options.query?.trim() ?? "";
+  const status = options.status ?? "";
+  const sortColumn = options.sort === "status" ? "status" : options.sort === "unitPrice" ? "unit_price_minor" : "product_code";
+  const order = options.order === "desc" ? "DESC" : "ASC";
+  const where = `batch_id = $1
+    AND ($2 = '' OR product_code ILIKE $3 OR product_name ILIKE $3 OR specification ILIKE $3)
+    AND ($4 = '' OR status = $4)`;
+  const total = Number((await db.query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM price_review_candidates WHERE ${where}`,
+    [id, query, `%${query}%`, status],
+  )).rows[0]!.count);
+  const candidates = (await db.query<PriceReviewCandidate>(
+    `SELECT id, product_code AS "productCode", product_name AS "productName", min_qty AS "minQty", max_qty AS "maxQty",
+     unit_price_minor AS "unitPriceMinor", currency, moq, specification, status, reason,
+     decision, comparison, existing_price_minor AS "existingPriceMinor"
+     FROM price_review_candidates WHERE ${where}
+     ORDER BY ${sortColumn} ${order}, id ${order} LIMIT $5 OFFSET $6`,
+    [id, query, `%${query}%`, status, options.limit, options.offset],
+  )).rows;
+  return {
+    total,
+    batch: {
+      id: Number(batch.id),
+      filename: batch.filename,
+      status: batch.status as PriceReviewBatch["status"],
+      createdAt: Number(batch.created_at),
+      documentId: batch.document_id,
+      candidates,
+    },
   };
 }
 

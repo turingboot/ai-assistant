@@ -13,6 +13,7 @@ import { listFaqs } from "../../src/domain/postgres/faqs.js";
 import { createEscalation, listEscalations } from "../../src/domain/postgres/escalations.js";
 import { getSetting } from "../../src/domain/postgres/settings.js";
 import { createPriceVersion, publishPriceVersion } from "../../src/domain/postgres/priceVersions.js";
+import { createPriceReviewBatch } from "../../src/domain/postgres/priceReview.js";
 import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
 import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
 import { recordInbound, recordOutbound } from "../../src/domain/postgres/conversations.js";
@@ -145,6 +146,29 @@ describe("产品与价格规则 CRUD(FR5.6)", () => {
     expect(body.products).toEqual([
       expect.objectContaining({ code: "SKU-X", name: "列表测试品", priceRules: [expect.objectContaining({ unitPriceMinor: 500 })] }),
     ]);
+  });
+
+  it("产品 REST 接口支持分页、筛选、详情与局部更新", async () => {
+    for (let index = 1; index <= 11; index += 1) {
+      await upsertProduct(db, {
+        code: `PAGE-${String(index).padStart(2, "0")}`,
+        name: `分页产品 ${index}`,
+        priceRules: index % 2 === 0 ? [{ minQty: 1, maxQty: null, unitPriceMinor: index * 100, currency: "CNY", moq: null }] : [],
+      });
+    }
+
+    const first = await apiJson<{ products: Array<{ code: string }>; total: number; pageCount: number }>("/admin/api/products?pageSize=10&status=configured&sort=code&order=asc");
+    expect(first.total).toBe(5);
+    expect(first.pageCount).toBe(1);
+    expect(first.products.map((product) => product.code)).toEqual(["PAGE-02", "PAGE-04", "PAGE-06", "PAGE-08", "PAGE-10"]);
+
+    const updated = await api("/admin/api/products/PAGE-02", {
+      method: "PATCH",
+      body: JSON.stringify({ name: "更新后的产品" }),
+    });
+    expect(updated.status).toBe(200);
+    expect(await apiJson<{ product: { name: string; priceRules: unknown[] } }>("/admin/api/products/PAGE-02"))
+      .toMatchObject({ product: { name: "更新后的产品", priceRules: [expect.anything()] } });
   });
 
   it("same-name products remain separate on the current page and share edited descriptions", async () => {
@@ -294,6 +318,32 @@ describe("PDF 价格表审核", () => {
     expect(body.diffs.every((diff) => diff.kind !== "conflict")).toBe(true);
   });
 
+  it("PDF 明细和普通价格审核候选都在数据库分页", async () => {
+    const items = Array.from({ length: 11 }, (_, index) => priceItem(`PAGE-${String(index + 1).padStart(2, "0")}`, 1000 + index));
+    const version = await createPriceVersion(db, { filename: "paged.pdf", storagePath: "paged.pdf", sha256: "paged", fileSize: 1 }, "native", items, "test");
+    const pdfPage = await apiJson<{ rows: Array<{ sku: string }>; total: number; pageCount: number }>(`/admin/api/price-pdf/${version.versionId}?page=2&pageSize=10&sort=sku&order=asc`);
+    expect(pdfPage.total).toBe(11);
+    expect(pdfPage.pageCount).toBe(2);
+    expect(pdfPage.rows.map((row) => row.sku)).toEqual(["PAGE-11"]);
+
+    const batchId = await createPriceReviewBatch(db, "paged.csv", items.map((item) => ({
+      productCode: item.sku,
+      productName: item.productName,
+      specification: item.specification,
+      minQty: 1,
+      maxQty: null,
+      unitPriceMinor: item.priceUsdMinor,
+      currency: "USD",
+      moq: null,
+    })));
+    const reviewPage = await apiJson<{ batch: { candidates: Array<{ productCode: string }>; createdAt: number; documentId: number | null }; total: number; pageCount: number }>(`/admin/api/price-review/${batchId}?page=2&pageSize=10`);
+    expect(reviewPage.total).toBe(11);
+    expect(reviewPage.pageCount).toBe(2);
+    expect(reviewPage.batch.candidates).toHaveLength(1);
+    expect(reviewPage.batch.createdAt).toBeTypeOf("number");
+    expect(reviewPage.batch.documentId).toBeNull();
+  });
+
   it("审核页取消返回统一资料导入,同名合并且改名同步同名行", async () => {
     const version = await createPriceVersion(db, { filename: "same-name.pdf", storagePath: "same-name.pdf", sha256: "same-name", fileSize: 1 }, "native", [
       { ...priceItem("SAME-1", 1000), productName: "Same name" },
@@ -352,6 +402,19 @@ describe("FAQ 管理(FR3.1)", () => {
     expect(body.faqs).toEqual([expect.objectContaining({ question: "支持定制吗", answer: "支持,起订 100 件。" })]);
   });
 
+  it("FAQ 详情和 PATCH 更新接口配套", async () => {
+    const created = await apiJson<{ faqId: number }>("/admin/api/faqs", {
+      method: "POST",
+      body: JSON.stringify({ question: "旧问题", answer: "旧答案", productCode: "SKU-1" }),
+    });
+    expect(await apiJson<{ faq: { question: string } }>(`/admin/api/faqs/${created.faqId}`))
+      .toMatchObject({ faq: { question: "旧问题" } });
+    const updated = await api(`/admin/api/faqs/${created.faqId}`, { method: "PATCH", body: JSON.stringify({ answer: "新答案" }) });
+    expect(updated.status).toBe(200);
+    expect(await apiJson<{ faq: { answer: string; productCode: string } }>(`/admin/api/faqs/${created.faqId}`))
+      .toMatchObject({ faq: { answer: "新答案", productCode: "SKU-1" } });
+  });
+
   it("删除", async () => {
     await form(await createApp(), "/admin/faqs", { question: "问", answer: "答" });
     const id = (await listFaqs(db))[0]!.id;
@@ -399,6 +462,19 @@ describe("转人工列表(FR1.4)", () => {
     await form(await createApp(), "/admin/escalations/handle", { id: String(id) });
     expect(await listEscalations(db, "pending")).toEqual([]);
     expect(await listEscalations(db, "handled")).toHaveLength(1);
+  });
+
+  it("默认按最长等待优先分页，并支持重新打开", async () => {
+    for (let index = 1; index <= 11; index += 1) await createEscalation(db, { waId: `USER-${index}`, reason: `原因 ${index}` });
+    const first = await apiJson<{ escalations: Array<{ id: number; waId: string }>; total: number; pageCount: number }>("/admin/api/escalations?status=pending&pageSize=10&sort=createdAt&order=asc");
+    expect(first.total).toBe(11);
+    expect(first.pageCount).toBe(2);
+    expect(first.escalations[0]?.waId).toBe("USER-1");
+    const id = first.escalations[0]!.id;
+    await api(`/admin/api/escalations/${id}`, { method: "PATCH", body: JSON.stringify({ status: "handled" }) });
+    await api(`/admin/api/escalations/${id}`, { method: "PATCH", body: JSON.stringify({ status: "pending" }) });
+    expect(await apiJson<{ escalation: { status: string } }>(`/admin/api/escalations/${id}`))
+      .toMatchObject({ escalation: { status: "pending" } });
   });
 });
 
@@ -507,22 +583,27 @@ describe("导入页(FR5.2 / AC10)", () => {
       await importKnowledgeDocument(db, { scope: "general", title: `资料 ${index}`, content: `可搜索内容 ${index}` });
     }
 
-    // 搜索在服务端(接口按 q 过滤标题+正文);分页已移到前端,接口一次返回全量。
-    const searched = await apiJson<{ documents: Array<{ title: string }> }>("/admin/api/imports?q=资料");
+    // 搜索与分页都在服务端，列表不再返回大段正文。
+    const searched = await apiJson<{ documents: Array<{ title: string; content?: string }>; total: number; pageCount: number }>("/admin/api/imports?q=资料&pageSize=10");
     const titles = searched.documents.map((document) => document.title);
-    expect(titles).toContain("资料 1");
-    expect(titles).toContain("资料 11");
     expect(titles).not.toContain("HPLC 待识别报告");
+    expect(searched.total).toBe(11);
+    expect(searched.pageCount).toBe(2);
+    expect(searched.documents).toHaveLength(10);
+    expect(searched.documents.every((document) => document.content === undefined)).toBe(true);
+    const second = await apiJson<{ documents: Array<{ title: string }> }>("/admin/api/imports?q=资料&page=2&pageSize=10");
+    const pagedTitles = [...titles, ...second.documents.map((document) => document.title)];
+    expect(new Set(pagedTitles)).toEqual(new Set(Array.from({ length: 11 }, (_, index) => `资料 ${index + 1}`)));
 
     // 识别状态必须是真实的解析结果,不能是前端猜的
     const all = await apiJson<{ documents: Array<{ id: number; title: string; status: string; analysis: { extractionStatus: string } | null }> }>("/admin/api/imports");
     const review = all.documents.find((document) => document.id === reviewId);
     expect(review?.analysis?.extractionStatus).toBe("needs_review");
 
-    const disable = await api(`/admin/api/imports/${reviewId}`, { method: "PATCH", body: JSON.stringify({ status: "disabled" }) });
+    const disable = await api(`/admin/api/imports/${reviewId}`, { method: "PATCH", body: JSON.stringify({ status: "disabled", title: "HPLC 人工复核报告" }) });
     expect(disable.status).toBeLessThan(400);
-    const afterDisable = await apiJson<{ documents: Array<{ id: number; status: string }> }>("/admin/api/imports");
-    expect(afterDisable.documents.find((document) => document.id === reviewId)?.status).toBe("disabled");
+    const detail = await apiJson<{ document: { id: number; title: string; status: string; content: string } }>(`/admin/api/imports/${reviewId}`);
+    expect(detail.document).toMatchObject({ id: reviewId, title: "HPLC 人工复核报告", status: "disabled", content: "图像" });
   });
 
   // 这里原有一个「旧 SQLite 库迁移 knowledge_documents scope 约束」的用例。

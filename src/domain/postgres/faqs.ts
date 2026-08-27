@@ -37,17 +37,41 @@ export async function upsertFaq(db: SqlClient, input: { id?: number; question: s
   return Number(row.id);
 }
 
-export async function listFaqsWithStatus(db: SqlClient, options: { query?: string; limit?: number; offset?: number } = {}): Promise<Array<Faq & { status: "active" | "disabled"; productCode: string | null }>> {
+export async function getFaqById(db: SqlClient, id: number): Promise<ReturnType<typeof toFaq> | undefined> {
+  const row = (await db.query<FaqRow>(
+    "SELECT id, question, answer, status, product_code FROM faqs WHERE id = $1",
+    [id],
+  )).rows[0];
+  return row ? toFaq(row) : undefined;
+}
+
+export type FaqAdminStatus = "" | "active" | "disabled";
+export type FaqAdminSort = "id" | "question" | "updatedAt";
+
+export async function listFaqsWithStatus(db: SqlClient, options: {
+  query?: string;
+  limit?: number;
+  offset?: number;
+  status?: FaqAdminStatus;
+  sort?: FaqAdminSort;
+  order?: "asc" | "desc";
+} = {}): Promise<Array<Faq & { status: "active" | "disabled"; productCode: string | null }>> {
   const query = options.query?.trim() ?? "";
+  const status = options.status ?? "";
+  const sortColumn = options.sort === "question" ? "LOWER(question)" : options.sort === "updatedAt" ? "updated_at" : "id";
+  const order = options.order === "desc" ? "DESC" : "ASC";
   const rows = (await db.query<FaqRow>(`SELECT id, question, answer, status, product_code FROM faqs
-    WHERE $1 = '' OR question ILIKE $2 OR answer ILIKE $2 OR product_code ILIKE $2 ORDER BY id
-    LIMIT $3 OFFSET $4`, [query, `%${query}%`, options.limit ?? 10000, options.offset ?? 0])).rows;
+    WHERE ($1 = '' OR question ILIKE $2 OR answer ILIKE $2 OR product_code ILIKE $2)
+      AND ($3 = '' OR status = $3)
+    ORDER BY ${sortColumn} ${order}, id ${order}
+    LIMIT $4 OFFSET $5`, [query, `%${query}%`, status, options.limit ?? 10000, options.offset ?? 0])).rows;
   return rows.map(toFaq);
 }
 
-export async function countFaqs(db: SqlClient, query = ""): Promise<number> {
+export async function countFaqs(db: SqlClient, query = "", status: FaqAdminStatus = ""): Promise<number> {
   const row = (await db.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM faqs
-    WHERE $1 = '' OR question ILIKE $2 OR answer ILIKE $2 OR product_code ILIKE $2`, [query.trim(), `%${query.trim()}%`])).rows[0]!;
+    WHERE ($1 = '' OR question ILIKE $2 OR answer ILIKE $2 OR product_code ILIKE $2)
+      AND ($3 = '' OR status = $3)`, [query.trim(), `%${query.trim()}%`, status])).rows[0]!;
   return Number(row.count);
 }
 

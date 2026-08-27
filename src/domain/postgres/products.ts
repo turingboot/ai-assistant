@@ -159,6 +159,22 @@ export async function getPriceRules(db: SqlClient, productId: number): Promise<P
   return rows.map(toPriceRule);
 }
 
+/** Fetch table-page price rules in one query instead of one query per row. */
+export async function getPriceRulesForProducts(db: SqlClient, productIds: readonly number[]): Promise<Map<number, PriceRule[]>> {
+  if (productIds.length === 0) return new Map();
+  const rows = (await db.query<PriceRuleRow & { product_id: string }>(
+    `SELECT product_id, min_qty, max_qty, unit_price_minor, currency, moq
+     FROM price_rules WHERE product_id = ANY($1::bigint[]) ORDER BY product_id, min_qty`,
+    [productIds],
+  )).rows;
+  const byProduct = new Map<number, PriceRule[]>();
+  for (const row of rows) {
+    const productId = Number(row.product_id);
+    byProduct.set(productId, [...(byProduct.get(productId) ?? []), toPriceRule(row)]);
+  }
+  return byProduct;
+}
+
 export async function quoteForProduct(db: SqlClient, code: string, qty: number): Promise<ProductQuoteResult> {
   const product = await getProductByCode(db, code);
   if (!product) return { status: "product_not_found", code };
@@ -356,21 +372,42 @@ function overlapsTier(left: PriceRule, right: PriceRule): boolean {
   return left.minQty <= rightMax && right.minQty <= leftMax;
 }
 
-export async function countProducts(db: SqlClient, query = ""): Promise<number> {
+export type ProductAdminStatus = "" | "configured" | "incomplete";
+export type ProductAdminSort = "code" | "name" | "updatedAt";
+
+function productAdminStatusSql(status: ProductAdminStatus): string {
+  if (status === "configured") return "AND EXISTS (SELECT 1 FROM price_rules pr WHERE pr.product_id = products.id)";
+  if (status === "incomplete") return "AND NOT EXISTS (SELECT 1 FROM price_rules pr WHERE pr.product_id = products.id)";
+  return "";
+}
+
+export async function countProducts(db: SqlClient, query = "", status: ProductAdminStatus = ""): Promise<number> {
   const term = `%${query.trim()}%`;
   const row = (await db.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM products
-    WHERE $1 = '' OR code ILIKE $2 OR name ILIKE $2 OR description ILIKE $2 OR spec ILIKE $2
-      OR id IN (SELECT product_id FROM product_aliases WHERE alias ILIKE $2)`,
+    WHERE ($1 = '' OR code ILIKE $2 OR name ILIKE $2 OR description ILIKE $2 OR spec ILIKE $2
+      OR id IN (SELECT product_id FROM product_aliases WHERE alias ILIKE $2))
+    ${productAdminStatusSql(status)}`,
     [query.trim(), term])).rows[0]!;
   return Number(row.count);
 }
 
-export async function listProducts(db: SqlClient, options: { query?: string; limit?: number; offset?: number } = {}): Promise<Product[]> {
+export async function listProducts(db: SqlClient, options: {
+  query?: string;
+  limit?: number;
+  offset?: number;
+  status?: ProductAdminStatus;
+  sort?: ProductAdminSort;
+  order?: "asc" | "desc";
+} = {}): Promise<Product[]> {
   const query = options.query?.trim() ?? "";
   const term = `%${query}%`;
+  const statusSql = productAdminStatusSql(options.status ?? "");
+  const sortColumn = options.sort === "name" ? "LOWER(name)" : options.sort === "updatedAt" ? "updated_at" : "code";
+  const order = options.order === "desc" ? "DESC" : "ASC";
   const sql = `SELECT ${PRODUCT_COLUMNS} FROM products
-    WHERE $1 = '' OR code ILIKE $2 OR name ILIKE $2 OR description ILIKE $2 OR spec ILIKE $2
-      OR id IN (SELECT product_id FROM product_aliases WHERE alias ILIKE $2) ORDER BY code`;
+    WHERE ($1 = '' OR code ILIKE $2 OR name ILIKE $2 OR description ILIKE $2 OR spec ILIKE $2
+      OR id IN (SELECT product_id FROM product_aliases WHERE alias ILIKE $2))
+    ${statusSql} ORDER BY ${sortColumn} ${order}, id ${order}`;
   if (options.limit === undefined) {
     const rows = (await db.query<ProductRow>(sql, [query, term])).rows;
     return rows.map(toProduct);

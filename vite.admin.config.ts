@@ -27,12 +27,6 @@ export default defineConfig({
   build: {
     outDir: "../../public/admin-ui",
     emptyOutDir: true,
-    rollupOptions: {
-      input: "index.html",
-      output: {
-        entryFileNames: "assets/main.js",
-        assetFileNames: "assets/[name][extname]",
-      },
-    },
+    rollupOptions: { input: "index.html" },
   },
 });
