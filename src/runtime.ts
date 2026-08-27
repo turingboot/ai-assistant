@@ -68,6 +68,7 @@ export interface RuntimeOptions {
   fallbackModelFor?(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
   settingsOverride?: Partial<DispatcherSettings>;
+  adminUsername?: string;
   adminPassword?: string;
   modelLabel?: string;
 }
@@ -91,6 +92,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     fallbackModelFor,
     graph,
     settingsOverride,
+    adminUsername,
     adminPassword,
     modelLabel,
   } = options;
@@ -329,6 +331,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       "/",
       await createAdminApp({
         db,
+        ...(adminUsername ? { username: adminUsername } : {}),
         password: adminPassword,
         modelLabel: modelLabel ?? `${config.modelProvider}/${config.model}`,
         onSettingsUpdated: () => {

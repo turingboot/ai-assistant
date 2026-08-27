@@ -33,7 +33,7 @@ services:
       dockerfile: Dockerfile
     image: ai-assistant:local
     restart: unless-stopped
-    # 应用运行时配置：MODEL / API keys / WhatsApp / embedding / ADMIN_PASSWORD …
+    # 应用运行时配置：MODEL / API keys / WhatsApp / embedding / ADMIN_USERNAME / ADMIN_PASSWORD …
     env_file:
       - path: .env
         required: true

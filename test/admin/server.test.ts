@@ -77,6 +77,16 @@ describe("鉴权(SPEC Q3:最小实现)", () => {
     expect((await get("/admin/products")).status).toBe(200);
   });
 
+  it("支持自定义后台用户名并拒绝默认 admin 用户名", async () => {
+    const username = "ops_7f3d19c2";
+    const instance = await createAdminApp({ db, username, password: PASSWORD });
+    const valid = `Basic ${Buffer.from(`${username}:${PASSWORD}`).toString("base64")}`;
+    const defaultAdmin = `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}`;
+
+    expect((await instance.request("/admin/products", { headers: { authorization: valid } })).status).toBe(200);
+    expect((await instance.request("/admin/products", { headers: { authorization: defaultAdmin } })).status).toBe(401);
+  });
+
   it("浏览器访问跳转到站内登录页，登录后使用会话访问后台", async () => {
     const instance = await createApp();
     const redirect = await instance.request("/admin/faqs", { headers: { accept: "text/html" } });

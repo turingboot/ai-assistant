@@ -55,6 +55,28 @@ describe("loadConfig", () => {
     expect(config.whatsapp.appSecret).toBeUndefined();
   });
 
+  it("requires a non-default admin username and strong password together", () => {
+    const config = loadConfig({
+      ...minimalEnv,
+      ADMIN_USERNAME: "ops_7f3d19c2",
+      ADMIN_PASSWORD: "A-strong-random-password-2026!",
+    });
+    expect(config.adminUsername).toBe("ops_7f3d19c2");
+    expect(config.adminPassword).toBe("A-strong-random-password-2026!");
+
+    expect(() => loadConfig({ ...minimalEnv, ADMIN_PASSWORD: "A-strong-random-password-2026!" })).toThrow(/同时配置/);
+    expect(() => loadConfig({
+      ...minimalEnv,
+      ADMIN_USERNAME: "admin",
+      ADMIN_PASSWORD: "A-strong-random-password-2026!",
+    })).toThrow(/ADMIN_USERNAME/);
+    expect(() => loadConfig({
+      ...minimalEnv,
+      ADMIN_USERNAME: "ops_7f3d19c2",
+      ADMIN_PASSWORD: "too-short",
+    })).toThrow(/ADMIN_PASSWORD/);
+  });
+
   it("enables semantic indexing only with a complete embedding configuration", () => {
     const config = loadConfig({
       ...minimalEnv,

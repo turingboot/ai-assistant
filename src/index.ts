@@ -39,7 +39,9 @@ const { app } = await createRuntime({
   shopName: config.shopName,
   modelFor: () => ({ model, modelRuntime }),
   ...(fallback ? { fallbackModelFor: () => ({ model: fallback.model, modelRuntime }) } : {}),
-  ...(config.adminPassword ? { adminPassword: config.adminPassword } : {}),
+  ...(config.adminUsername && config.adminPassword
+    ? { adminUsername: config.adminUsername, adminPassword: config.adminPassword }
+    : {}),
   modelLabel,
   graph: createGraphClient({
     accessToken: config.whatsapp.accessToken ?? "",
@@ -47,8 +49,8 @@ const { app } = await createRuntime({
   }),
 });
 
-if (!config.adminPassword) {
-  log.warn("ADMIN_PASSWORD 未配置,管理后台未挂载");
+if (!config.adminUsername || !config.adminPassword) {
+  log.warn("ADMIN_USERNAME / ADMIN_PASSWORD 未配置,管理后台未挂载");
 }
 
 serve({ fetch: app.fetch, port: config.port }, (info) => {
