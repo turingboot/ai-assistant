@@ -30,13 +30,13 @@ import { Alert, AlertDescription } from "./components/ui/alert";
 import { Badge as UiBadge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
+import { DataTable, type DataTableColumnDef } from "./components/ui/data-table";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Dialog as AlertDialog, DialogClose as AlertDialogCancel, DialogContent as AlertDialogContent, DialogDescription as AlertDialogDescription, DialogFooter as AlertDialogFooter, DialogHeader as AlertDialogHeader, DialogTitle as AlertDialogTitle } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { Progress } from "./components/ui/progress";
 import { Skeleton } from "./components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./components/ui/table";
 import { Textarea } from "./components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip";
 import "./styles.css";
@@ -216,24 +216,18 @@ function Notice({ value }: { value: string }): React.JSX.Element | null {
 
 interface SelectOption { value: string; label: string; }
 
-function TableToolbar({ value, onChange, placeholder, status = "", onStatusChange, statusOptions = [], sort = "", onSortChange, sortOptions = [], order = "asc", onOrderChange }: {
+function TableToolbar({ value, onChange, placeholder, status = "", onStatusChange, statusOptions = [] }: {
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
   status?: string;
   onStatusChange?: (value: string) => void;
   statusOptions?: SelectOption[];
-  sort?: string;
-  onSortChange?: (value: string) => void;
-  sortOptions?: SelectOption[];
-  order?: "asc" | "desc";
-  onOrderChange?: (value: "asc" | "desc") => void;
 }): React.JSX.Element {
   return <div className="table-toolbar">
     <div className="search-field"><Search /><Input value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></div>
-    {statusOptions.length > 0 && <select aria-label="状态筛选" value={status} onChange={(event) => onStatusChange?.(event.target.value)}>{statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}
-    {sortOptions.length > 0 && <select aria-label="排序字段" value={sort} onChange={(event) => onSortChange?.(event.target.value)}>{sortOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}
-    {sortOptions.length > 0 && <select aria-label="排序方向" value={order} onChange={(event) => onOrderChange?.(event.target.value as "asc" | "desc")}><option value="asc">升序</option><option value="desc">降序</option></select>}
+    {statusOptions.length > 0 && <label className="table-filter"><span>状态</span><select aria-label="状态筛选" value={status} onChange={(event) => onStatusChange?.(event.target.value)}>{statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
+    {(value || status) && <Button type="button" variant="ghost" className="table-toolbar-reset" onClick={() => { onChange(""); onStatusChange?.(""); }}><X />重置</Button>}
   </div>;
 }
 
@@ -241,9 +235,7 @@ function Pagination({ page, total, pageSize, onPageChange, onPageSizeChange }: {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   // 搜索或删除让结果集变短后当前页可能已越界,退回最后一页,而不是停在空表上。
   useEffect(() => { if (page > pageCount) onPageChange(pageCount); }, [page, pageCount]);
-  const first = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const pageNumbers = [...new Set([1, page - 1, page, page + 1, pageCount])].filter((value) => value >= 1 && value <= pageCount).sort((a, b) => a - b);
-  return <div className="pagination"><div className="pagination-summary"><span>第 {first}-{Math.min(page * pageSize, total)} 条，共 {total} 条</span><label>每页<select value={pageSize} onChange={(event) => onPageSizeChange(Number(event.target.value))}>{[10, 20, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label></div><div className="pagination-pages"><Button variant="outline" aria-label="首页" disabled={page === 1} onClick={() => onPageChange(1)}><ChevronsLeft /></Button><Button variant="outline" aria-label="上一页" disabled={page === 1} onClick={() => onPageChange(page - 1)}><ChevronLeft /></Button>{pageNumbers.map((number, index) => <span key={number} className="pagination-page-group">{index > 0 && number - pageNumbers[index - 1]! > 1 ? <span className="pagination-ellipsis">…</span> : null}<Button variant={number === page ? "default" : "outline"} aria-label={`第 ${number} 页`} onClick={() => onPageChange(number)}>{number}</Button></span>)}<Button variant="outline" aria-label="下一页" disabled={page === pageCount} onClick={() => onPageChange(page + 1)}><ChevronRight /></Button><Button variant="outline" aria-label="末页" disabled={page === pageCount} onClick={() => onPageChange(pageCount)}><ChevronsRight /></Button></div></div>;
+  return <div className="pagination"><span className="pagination-total">共 {total} 条记录</span><div className="pagination-pages"><label>每页行数<select value={pageSize} onChange={(event) => onPageSizeChange(Number(event.target.value))}>{[10, 20, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}</select></label><span className="pagination-position">第 {page} / {pageCount} 页</span><Button variant="outline" aria-label="首页" disabled={page === 1} onClick={() => onPageChange(1)}><ChevronsLeft /></Button><Button variant="outline" aria-label="上一页" disabled={page === 1} onClick={() => onPageChange(page - 1)}><ChevronLeft /></Button><Button variant="outline" aria-label="下一页" disabled={page === pageCount} onClick={() => onPageChange(page + 1)}><ChevronRight /></Button><Button variant="outline" aria-label="末页" disabled={page === pageCount} onClick={() => onPageChange(pageCount)}><ChevronsRight /></Button></div></div>;
 }
 
 /** 每页行数:表体高度锁在一屏内,超出的行走分页而不是把整页拉长。 */
@@ -344,64 +336,63 @@ function ChatPage(): React.JSX.Element {
   );
 }
 
-/**
- * 产品列表的一行。此前只展示名称/价格/状态,描述、图片、报告链接、结构化属性
- * 都拿不到,更新时间还是恒定的占位符 —— 运营看不到自己刚导入的东西长什么样。
- */
-function ProductRow({ product, onEdit, onDelete }: { product: Product; onEdit: () => void; onDelete: () => void }): React.JSX.Element {
-  const configured = product.priceRules.length > 0;
-  const attrs = Object.entries(product.attrs ?? {});
-  return (
-    <TableRow>
-      <TableCell className="col-product">
-        <div className="product-name-cell">
-          <MultilineText value={product.name} className="product-name-lines" />
-          <code>{product.code}</code>
-        </div>
-      </TableCell>
-      <TableCell className="col-spec">
-        <div className="product-attr-cell">
-          {product.spec ? <span className="product-spec">{product.spec}</span> : <span className="muted-value">未填规格</span>}
-          {attrs.length > 0 && (
-            <div className="product-attr-chips">
-              {attrs.map(([key, value]) => <span key={key} className="attr-chip"><em>{key}</em>{value}</span>)}
-            </div>
-          )}
-        </div>
-      </TableCell>
-      <TableCell className="col-desc">
-        {product.description
-          ? <TruncatedTooltip value={product.description} className="product-description" tooltipClassName="product-description-tooltip" />
-          : <span className="muted-value">—</span>}
-      </TableCell>
-      <TableCell className="col-price">
-        <div className="product-price-cell">
-          {product.priceRules.map((rule) => (
-            <span key={`${rule.minQty}-${rule.maxQty}`}>
-              <small>{rule.minQty}{rule.maxQty ? `-${rule.maxQty}` : "+"}{rule.moq ? ` · MOQ ${rule.moq}` : ""}</small>
-              <strong>{money(rule.unitPriceMinor, rule.currency)}</strong>
-            </span>
-          ))}
-          {!configured && <span className="muted-value">未配置</span>}
-        </div>
-      </TableCell>
-      <TableCell className="col-links">
-        <div className="product-links-cell">
-          {product.imageUrl && <a href={product.imageUrl} target="_blank" rel="noreferrer">图片</a>}
-          {product.testReportUrl && <a href={product.testReportUrl} target="_blank" rel="noreferrer">单据</a>}
-          {!product.imageUrl && !product.testReportUrl && <span className="muted-value">—</span>}
-        </div>
-      </TableCell>
-      <TableCell className="col-status"><StatusBadge tone={configured ? "good" : "warn"}>{configured ? "已配置" : "待配置"}</StatusBadge></TableCell>
-      <TableCell className="col-updated muted-value">{whenText(product.updatedAt)}</TableCell>
-      <TableCell className="col-actions">
-        <div className="row-actions">
-          <Button variant="outline" onClick={onEdit}><Pencil />编辑</Button>
-          <Button variant="ghost" onClick={onDelete}><Trash2 />删除</Button>
-        </div>
-      </TableCell>
-    </TableRow>
-  );
+function productTableColumns(actions: {
+  onEdit: (product: Product) => void;
+  onDelete: (product: Product) => void;
+}): DataTableColumnDef<Product>[] {
+  return [
+    {
+      id: "product",
+      header: "产品 / 编码",
+      meta: { className: "col-product", sortKey: "code" },
+      cell: ({ row }) => <div className="product-name-cell"><MultilineText value={row.original.name} className="product-name-lines" /><code>{row.original.code}</code></div>,
+    },
+    {
+      id: "spec",
+      header: "规格 / 属性",
+      meta: { className: "col-spec" },
+      cell: ({ row }) => {
+        const attrs = Object.entries(row.original.attrs ?? {});
+        return <div className="product-attr-cell">{row.original.spec ? <span className="product-spec">{row.original.spec}</span> : <span className="muted-value">未填规格</span>}{attrs.length > 0 && <div className="product-attr-chips">{attrs.map(([key, value]) => <span key={key} className="attr-chip"><em>{key}</em>{value}</span>)}</div>}</div>;
+      },
+    },
+    {
+      id: "description",
+      header: "描述",
+      meta: { className: "col-desc" },
+      cell: ({ row }) => row.original.description ? <TruncatedTooltip value={row.original.description} className="product-description" tooltipClassName="product-description-tooltip" /> : <span className="muted-value">—</span>,
+    },
+    {
+      id: "prices",
+      header: "价格档位",
+      meta: { className: "col-price" },
+      cell: ({ row }) => <div className="product-price-cell">{row.original.priceRules.map((rule) => <span key={`${rule.minQty}-${rule.maxQty}`}><small>{rule.minQty}{rule.maxQty ? `-${rule.maxQty}` : "+"}{rule.moq ? ` · MOQ ${rule.moq}` : ""}</small><strong>{money(rule.unitPriceMinor, rule.currency)}</strong></span>)}{row.original.priceRules.length === 0 && <span className="muted-value">未配置</span>}</div>,
+    },
+    {
+      id: "resources",
+      header: "资源",
+      meta: { className: "col-links" },
+      cell: ({ row }) => <div className="product-links-cell">{row.original.imageUrl && <a href={row.original.imageUrl} target="_blank" rel="noreferrer">图片</a>}{row.original.testReportUrl && <a href={row.original.testReportUrl} target="_blank" rel="noreferrer">单据</a>}{!row.original.imageUrl && !row.original.testReportUrl && <span className="muted-value">—</span>}</div>,
+    },
+    {
+      id: "status",
+      header: "状态",
+      meta: { className: "col-status" },
+      cell: ({ row }) => <StatusBadge tone={row.original.priceRules.length > 0 ? "good" : "warn"}>{row.original.priceRules.length > 0 ? "已配置" : "待配置"}</StatusBadge>,
+    },
+    {
+      id: "updatedAt",
+      header: "更新时间",
+      meta: { className: "col-updated", sortKey: "updatedAt" },
+      cell: ({ row }) => <span className="muted-value">{whenText(row.original.updatedAt)}</span>,
+    },
+    {
+      id: "actions",
+      header: "操作",
+      meta: { className: "col-actions" },
+      cell: ({ row }) => <div className="row-actions"><Button variant="outline" onClick={() => actions.onEdit(row.original)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => actions.onDelete(row.original)}><Trash2 />删除</Button></div>,
+    },
+  ];
 }
 
 interface DescriptionTaskItem { status: string; product_name: string; exception_reason?: string | null; }
@@ -517,6 +508,12 @@ function ProductsPage(): React.JSX.Element {
   }
 
   const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", attrs: {}, updatedAt: 0, priceRules: [] } : null);
+  const columns = useMemo(() => productTableColumns({
+    onEdit: setEditing,
+    onDelete: (product) => {
+      if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load);
+    },
+  }), [debouncedQuery, page, pageSize, status, sort, order]);
   return (
     <Shell>
       <main className="workspace products-workspace table-workspace">
@@ -524,8 +521,8 @@ function ProductsPage(): React.JSX.Element {
         {descriptionTask && <Card className="description-task-card"><CardContent><div className="description-task-header"><div><strong>描述补全</strong><span className="muted-value">{taskRunning ? `正在处理${descriptionTask.task?.current_product_name ? `：${descriptionTask.task.current_product_name}` : ""}` : "本次任务已完成"}</span></div><UiBadge className="description-task-status" variant={taskRunning ? "secondary" : "default"}>{taskRunning ? `${progress}%` : "已完成"}</UiBadge></div>{taskRunning && <Progress value={progress} className="description-task-progress" />}<div className="description-task-metrics"><span>已处理 <strong>{processedCount}</strong>{statusTotal ? ` / ${statusTotal}` : ""}</span><span>生成 <strong>{generatedCount}</strong></span><span>继承 <strong>{inheritedCount}</strong></span><span>跳过 <strong>{skippedCount}</strong></span><span>异常 <strong>{exceptionItems.length}</strong></span></div>{!taskRunning && <div className="description-task-actions"><Button type="button" variant="outline" onClick={() => setDescriptionExceptionsOpen(true)} disabled={exceptionItems.length === 0}>查看异常</Button><Button type="button" variant="outline" onClick={() => setUndoOpen(true)} disabled={!descriptionTask.task?.id}>撤销本次自动写入</Button><Button type="button" variant="ghost" onClick={() => { if (descriptionTask.task?.id) window.sessionStorage.setItem(DISMISSED_DESCRIPTION_TASK_KEY, String(descriptionTask.task.id)); setDescriptionTask(null); }}><X />关闭提示</Button></div>}</CardContent></Card>}
         <ErrorLine value={error} />
         <Card className="panel products-panel table-panel">
-          <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "configured", label: "已配置价格" }, { value: "incomplete", label: "待配置价格" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "code", label: "按编码" }, { value: "name", label: "按名称" }, { value: "updatedAt", label: "按更新时间" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} /></CardHeader>
-          <CardContent className="table-wrap products-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead className="col-product">产品</TableHead><TableHead className="col-spec">规格 / 属性</TableHead><TableHead className="col-desc">描述</TableHead><TableHead className="col-price">价格档位</TableHead><TableHead className="col-links">资源</TableHead><TableHead className="col-status">状态</TableHead><TableHead className="col-updated">更新时间</TableHead><TableHead className="col-actions">操作</TableHead></TableRow></TableHeader><TableBody>{products.map((product) => <ProductRow key={product.id} product={product} onEdit={() => setEditing(product)} onDelete={() => { if (confirm(`删除 ${product.code}？`)) void request(`/admin/api/products/${encodeURIComponent(product.code)}`, { method: "DELETE" }).then(load); }} />)}</TableBody></Table>{products.length === 0 && <div className="faq-empty">没有找到匹配的产品</div>}</CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} /></Card>
+          <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "configured", label: "已配置价格" }, { value: "incomplete", label: "待配置价格" }]} /></CardHeader>
+          <CardContent className="table-wrap products-table-wrap table-scroll"><DataTable columns={columns} data={products} emptyMessage="没有找到匹配的产品" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(product) => String(product.id)} /></CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} /></Card>
         {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}><form className="admin-form" onSubmit={save}><label>产品编码<Input name="code" required defaultValue={current.code} /></label><label>产品名称<Input name="name" required defaultValue={current.name} /></label><label className="wide">描述<Textarea name="description" defaultValue={current.description ?? ""} /></label><label>规格<Input name="spec" defaultValue={current.spec ?? ""} /></label><label>图片链接<Input name="imageUrl" defaultValue={current.imageUrl ?? ""} /></label><label>检测报告链接<Input name="testReportUrl" defaultValue={current.testReportUrl ?? ""} /></label><label className="wide">价格档位<Textarea name="rules" required defaultValue={current.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label><div className="form-actions"><Button type="submit">保存</Button></div></form></EditorCard> : null) : null}
         <ProductDialog product={current} onClose={() => { setEditing(null); setCreating(false); }} onSave={save} />
         <AlertDialog open={descriptionConfirmOpen} onOpenChange={setDescriptionConfirmOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>补全缺失描述</AlertDialogTitle><AlertDialogDescription>系统将按产品名称统一生成描述，并同步到同名规格。</AlertDialogDescription></AlertDialogHeader>{descriptionPreview && <div className="description-preview-grid"><div><strong>{descriptionPreview.existing}</strong><span>已有描述，跳过</span></div><div><strong>{descriptionPreview.inherit}</strong><span>可继承描述的 SKU</span></div><div><strong>{descriptionPreview.search}</strong><span>需要联网搜索的产品名称</span></div><div><strong>{descriptionPreview.conflicts}</strong><span>描述冲突，需人工处理</span></div></div>}<p className="dialog-note">已有描述不会被覆盖；同名新规格将优先继承已有描述。</p><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">取消</Button></AlertDialogCancel><Button type="button" onClick={() => void startDescriptionTask()}><Sparkles />开始补全</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
@@ -585,6 +582,62 @@ function ProductDialog({ product, onClose, onSave }: { product: Product | null; 
     </DialogContent>
   </Dialog>;
 }
+
+function importDocumentTableColumns(actions: {
+  onEdit: (document: ImportDocument) => void;
+  onToggle: (document: ImportDocument) => void;
+  onReindex: (document: ImportDocument) => void;
+  onDelete: (document: ImportDocument) => void;
+}): DataTableColumnDef<ImportDocument>[] {
+  return [
+    {
+      id: "title",
+      header: "文件名",
+      meta: { className: "col-document", sortKey: "title" },
+      cell: ({ row }) => {
+        const document = row.original;
+        const queueStatus = document.queue?.status ?? "";
+        const processing = ["queued", "processing", "pending", "indexing"].includes(queueStatus);
+        return <><div className="document-name"><div className="document-file-icon"><FileUp /></div><div><strong>{document.title}</strong><small>{document.analysis?.documentType ?? "待识别资料"} · {formatBytes(document.sizeBytes)}</small></div></div>{processing && <div className="document-progress"><Progress value={42} /><span>正在建立索引</span></div>}</>;
+      },
+    },
+    {
+      id: "status",
+      header: "状态",
+      meta: { className: "col-document-status", sortKey: "status" },
+      cell: ({ row }) => {
+        const document = row.original;
+        const queueStatus = document.queue?.status ?? "";
+        const processing = ["queued", "processing", "pending", "indexing"].includes(queueStatus);
+        const failed = queueStatus === "failed" || document.analysis?.extractionStatus === "failed";
+        const needsReview = document.analysis?.extractionStatus === "needs_review";
+        const badge = document.status === "disabled"
+          ? { label: "已停用", tone: "muted" as const }
+          : failed
+            ? { label: "失败", tone: "bad" as const }
+            : processing
+              ? { label: "处理中", tone: "warn" as const }
+              : needsReview
+                ? { label: "待审核", tone: "warn" as const }
+                : { label: "已就绪", tone: "good" as const };
+        return <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>;
+      },
+    },
+    {
+      id: "updatedAt",
+      header: "上传时间",
+      meta: { className: "col-document-updated", sortKey: "updatedAt" },
+      cell: ({ row }) => <span className="muted-value">{whenText(row.original.updatedAt)}</span>,
+    },
+    {
+      id: "actions",
+      header: "操作",
+      meta: { className: "col-document-actions" },
+      cell: ({ row }) => <div className="row-actions"><Button variant="outline" onClick={() => actions.onEdit(row.original)}><Pencil />编辑</Button><Button variant="outline" onClick={() => actions.onToggle(row.original)}>{row.original.status === "active" ? "停用" : "启用"}</Button><Button variant="outline" onClick={() => actions.onReindex(row.original)}><RefreshCcw />重建索引</Button><Button variant="ghost" onClick={() => actions.onDelete(row.original)}><Trash2 />删除</Button></div>,
+    },
+  ];
+}
+
 function ImportPage(): React.JSX.Element {
   const initial = new URLSearchParams(window.location.search);
   const [documents, setDocuments] = useState<ImportDocument[]>([]);
@@ -667,6 +720,15 @@ function ImportPage(): React.JSX.Element {
       setError(e instanceof Error ? e.message : "资料更新失败");
     }
   }
+  const columns = useMemo(() => {
+    const handleError = (error: Error) => setError(error.message);
+    return importDocumentTableColumns({
+      onEdit: setEditingDocument,
+      onToggle: (document) => void request(`/admin/api/imports/${document.id}`, { method: "PATCH", ...json({ status: document.status === "active" ? "disabled" : "active" }) }).then(load).catch(handleError),
+      onReindex: (document) => void request(`/admin/api/imports/${document.id}/reindex`, { method: "POST" }).then(load).catch(handleError),
+      onDelete: (document) => { if (confirm("删除这份资料？")) void request(`/admin/api/imports/${document.id}`, { method: "DELETE" }).then(load).catch(handleError); },
+    });
+  }, [debouncedQuery, page, pageSize, status, sort, order]);
   return (
     <Shell>
       <main className="workspace import-workspace table-workspace">
@@ -687,28 +749,9 @@ function ImportPage(): React.JSX.Element {
           </CardContent>
         </Card>
         <Card className="panel documents-card table-panel">
-          <CardHeader className="documents-header"><div className="documents-list-heading"><div><CardTitle>知识库文件</CardTitle><p>共 {total} 份资料</p></div></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索文件名或识别内容" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "active", label: "已启用" }, { value: "disabled", label: "已停用" }, { value: "needs_review", label: "待审核" }, { value: "indexing", label: "索引中" }, { value: "failed", label: "失败" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "updatedAt", label: "按更新时间" }, { value: "title", label: "按文件名" }, { value: "status", label: "按状态" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} /></CardHeader>
+          <CardHeader className="documents-header"><div className="documents-list-heading"><div><CardTitle>知识库文件</CardTitle><p>共 {total} 份资料</p></div></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索文件名或识别内容" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "active", label: "已启用" }, { value: "disabled", label: "已停用" }, { value: "needs_review", label: "待审核" }, { value: "indexing", label: "索引中" }, { value: "failed", label: "失败" }]} /></CardHeader>
           <CardContent className="table-wrap documents-table-wrap table-scroll">
-            <Table><TableHeader><TableRow><TableHead>文件名</TableHead><TableHead>状态</TableHead><TableHead>上传时间</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>
-              {documents.map((document) => {
-                const queueStatus = document.queue?.status ?? "";
-                const processing = ["queued", "processing", "pending", "indexing"].includes(queueStatus);
-                const failed = queueStatus === "failed" || document.analysis?.extractionStatus === "failed";
-                const needsReview = document.analysis?.extractionStatus === "needs_review";
-                const badge = document.status === "disabled"
-                  ? { label: "已停用", tone: "muted" as const }
-                  : failed
-                    ? { label: "失败", tone: "bad" as const }
-                    : processing
-                      ? { label: "处理中", tone: "warn" as const }
-                      : needsReview
-                        ? { label: "待审核", tone: "warn" as const }
-                        : { label: "已就绪", tone: "good" as const };
-                const handleError = (e: Error) => setError(e.message);
-                return <TableRow key={document.id}><TableCell><div className="document-name"><div className="document-file-icon"><FileUp /></div><div><strong>{document.title}</strong><small>{document.analysis?.documentType ?? "待识别资料"} · {formatBytes(document.sizeBytes)}</small></div></div>{processing && <div className="document-progress"><Progress value={42} /><span>正在建立索引</span></div>}</TableCell><TableCell><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></TableCell><TableCell className="muted-value">{new Date(document.updatedAt).toLocaleString("zh-CN")}</TableCell><TableCell className="row-actions"><Button variant="outline" onClick={() => setEditingDocument(document)}><Pencil />编辑</Button><Button variant="outline" onClick={() => void request(`/admin/api/imports/${document.id}`, { method: "PATCH", ...json({ status: document.status === "active" ? "disabled" : "active" }) }).then(load).catch(handleError)}>{document.status === "active" ? "停用" : "启用"}</Button><Button variant="outline" onClick={() => void request(`/admin/api/imports/${document.id}/reindex`, { method: "POST" }).then(load).catch(handleError)}><RefreshCcw />重建索引</Button><Button variant="ghost" onClick={() => { if (confirm("删除这份资料？")) void request(`/admin/api/imports/${document.id}`, { method: "DELETE" }).then(load).catch(handleError); }}><Trash2 />删除</Button></TableCell></TableRow>;
-              })}
-            </TableBody></Table>
-            {documents.length === 0 && <div className="faq-empty">没有找到匹配的资料</div>}
+            <DataTable columns={columns} data={documents} emptyMessage="没有找到匹配的资料" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(document) => String(document.id)} />
           </CardContent>
           <Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
         </Card>
@@ -720,6 +763,21 @@ function ImportPage(): React.JSX.Element {
       </main>
     </Shell>
   );
+}
+
+function priceReviewTableColumns(actions: {
+  onEdit: (candidate: PriceCandidate) => void;
+  onDelete: (candidate: PriceCandidate) => void;
+}): DataTableColumnDef<PriceCandidate>[] {
+  return [
+    { id: "sku", header: "SKU", meta: { className: "col-review-sku", sortKey: "productCode" }, cell: ({ row }) => <code>{row.original.productCode}</code> },
+    { id: "product", header: "产品", meta: { className: "col-review-product" }, cell: ({ row }) => row.original.productName ?? <span className="muted-value">—</span> },
+    { id: "specification", header: "规格", meta: { className: "col-review-spec" }, cell: ({ row }) => row.original.specification ?? <span className="muted-value">—</span> },
+    { id: "quantity", header: "数量", meta: { className: "col-review-quantity" }, cell: ({ row }) => <span className="tabular-value">{row.original.minQty}{row.original.maxQty ? `-${row.original.maxQty}` : "+"}</span> },
+    { id: "price", header: "单价", meta: { className: "col-review-price", sortKey: "unitPrice" }, cell: ({ row }) => <strong className="tabular-value">{money(row.original.unitPriceMinor, row.original.currency)}</strong> },
+    { id: "status", header: "状态", meta: { className: "col-review-status", sortKey: "status" }, cell: ({ row }) => <div className="status-with-note"><StatusBadge tone={row.original.status === "ready" ? "good" : row.original.status === "invalid" ? "bad" : "warn"}>{row.original.status}</StatusBadge>{row.original.reason && <small>{row.original.reason}</small>}</div> },
+    { id: "actions", header: "操作", meta: { className: "col-review-actions" }, cell: ({ row }) => <div className="row-actions"><Button variant="outline" onClick={() => actions.onEdit(row.original)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => actions.onDelete(row.original)}><Trash2 />删除</Button></div> },
+  ];
 }
 
 function PriceReviewPage(): React.JSX.Element {
@@ -768,6 +826,10 @@ function PriceReviewPage(): React.JSX.Element {
     }
   }
   const candidates = batch?.candidates ?? [];
+  const columns = useMemo(() => priceReviewTableColumns({
+    onEdit: setEditing,
+    onDelete: (candidate) => { if (confirm("删除这条候选价格？")) void request(`/admin/api/price-review/candidates/${candidate.id}`, { method: "DELETE" }).then(() => load()); },
+  }), [activeBatchId, debouncedQuery, page, pageSize, status, sort, order]);
   return (
     <Shell>
       <main className={`workspace${batch ? " table-workspace" : ""}`}>
@@ -775,12 +837,9 @@ function PriceReviewPage(): React.JSX.Element {
         <ErrorLine value={error} /><Notice value={notice} />
         {!batch && <Card className="panel"><CardContent><form className="inline-form" onSubmit={(e) => { e.preventDefault(); const id = batchId.trim(); setPage(1); if (id === activeBatchId) void load(id); else setActiveBatchId(id); }}><Input value={batchId} onChange={(e) => setBatchId(e.target.value)} placeholder="批次 ID" /><Button type="submit">加载</Button></form></CardContent></Card>}
         {batch && <Card className="panel table-panel">
-          <CardHeader><div><CardTitle>候选价格</CardTitle><p>{total} 条待审核记录</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索 SKU、产品或规格" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "invalid", label: "无效" }, { value: "needs_product", label: "缺少产品" }, { value: "ready", label: "可发布" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "productCode", label: "按 SKU" }, { value: "status", label: "按状态" }, { value: "unitPrice", label: "按价格" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} /></CardHeader>
+          <CardHeader><div><CardTitle>候选价格</CardTitle><p>{total} 条待审核记录</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索 SKU、产品或规格" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "invalid", label: "无效" }, { value: "needs_product", label: "缺少产品" }, { value: "ready", label: "可发布" }]} /></CardHeader>
           <CardContent className="table-wrap table-scroll">
-            <table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>数量</th><th>单价</th><th>状态</th><th /></tr></thead><tbody>
-              {candidates.map((row) => <tr key={row.id}><td><code>{row.productCode}</code></td><td>{row.productName ?? "-"}</td><td>{row.specification ?? "-"}</td><td>{row.minQty}{row.maxQty ? `-${row.maxQty}` : "+"}</td><td>{money(row.unitPriceMinor)} {row.currency}</td><td><StatusBadge tone={row.status === "ready" ? "good" : row.status === "invalid" ? "bad" : "warn"}>{row.status}</StatusBadge><small>{row.reason}</small></td><td className="row-actions"><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条候选价格？")) void request(`/admin/api/price-review/candidates/${row.id}`, { method: "DELETE" }).then(() => load()); }}><Trash2 />删除</Button></td></tr>)}
-            </tbody></table>
-            {candidates.length === 0 && <div className="faq-empty">该批次没有候选价格</div>}
+            <DataTable columns={columns} data={candidates} emptyMessage="该批次没有候选价格" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(candidate) => String(candidate.id)} />
           </CardContent>
           <Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
         </Card>}
@@ -819,6 +878,23 @@ function splitPriceText(value: string): string[] {
 
 function MultilineText({ value, className = "" }: { value: string; className?: string }): React.JSX.Element {
   return <div className={`multiline-text ${className}`.trim()}>{splitPriceText(value).map((line, index) => <span key={`${line}-${index}`}>{line}</span>)}</div>;
+}
+
+function pricePdfTableColumns(actions: {
+  readOnly: boolean;
+  onEdit: (row: PricePdfRow) => void;
+  onDelete: (row: PricePdfRow) => void;
+}): DataTableColumnDef<PricePdfRow>[] {
+  return [
+    { id: "sku", header: "SKU", meta: { className: "col-pdf-sku", sortKey: "sku" }, cell: ({ row }) => <code>{row.original.sku}</code> },
+    { id: "product", header: "产品", meta: { className: "col-pdf-product", sortKey: "productName" }, cell: ({ row }) => <MultilineText value={row.original.productName} className="price-product-lines" /> },
+    { id: "specification", header: "规格", meta: { className: "col-pdf-spec" }, cell: ({ row }) => <MultilineText value={row.original.specification} className="price-spec-lines" /> },
+    { id: "price", header: "基础价", meta: { className: "col-pdf-price", sortKey: "price" }, cell: ({ row }) => <strong className="tabular-value">{money(row.original.priceUsdMinor)}</strong> },
+    { id: "tiers", header: "20+ / 50+", meta: { className: "col-pdf-tiers" }, cell: ({ row }) => <span className="tabular-value">{money(row.original.price20)} / {money(row.original.price50)}</span> },
+    { id: "report", header: "报告", meta: { className: "col-pdf-report" }, cell: ({ row }) => row.original.report ? <a href={row.original.report} target="_blank" rel="noreferrer">查看报告</a> : <span className="muted-value">—</span> },
+    { id: "sourcePage", header: "页码", meta: { className: "col-pdf-page", sortKey: "sourcePage" }, cell: ({ row }) => <span className="tabular-value">{row.original.sourcePage}</span> },
+    { id: "actions", header: "操作", meta: { className: "col-pdf-actions" }, cell: ({ row }) => actions.readOnly ? <StatusBadge>只读</StatusBadge> : <div className="row-actions"><Button variant="outline" onClick={() => actions.onEdit(row.original)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => actions.onDelete(row.original)}><Trash2 />删除</Button></div> },
+  ];
 }
 
 function PricePdfReviewPage(): React.JSX.Element {
@@ -871,6 +947,11 @@ function PricePdfReviewPage(): React.JSX.Element {
       await load();
     }
   }
+  const columns = useMemo(() => pricePdfTableColumns({
+    readOnly: state?.version.status === "published",
+    onEdit: setEditing,
+    onDelete: (row) => { if (confirm("删除这条记录？")) void request(`/admin/api/price-pdf/${versionId}/items/${row.id}`, { method: "DELETE" }).then(load); },
+  }), [versionId, debouncedQuery, page, pageSize, status, sort, order, state?.version.status]);
   return (
     <Shell>
       <main className="workspace price-pdf-workspace table-workspace">
@@ -884,7 +965,7 @@ function PricePdfReviewPage(): React.JSX.Element {
         </div>
         <ErrorLine value={error} />
         {state?.issues.length ? <Alert className="price-pdf-issues mb-3 border-red-900 bg-red-950 text-red-100"><AlertDescription>{state.issues.map((issue) => `${issue.sku} ${issue.field}: ${issue.message}`).join("；")}</AlertDescription></Alert> : null}
-        {state && <Card className="panel price-pdf-panel table-panel"><CardHeader><div><CardTitle>价格明细</CardTitle><p>{state.total} 条记录</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索 SKU、产品或规格" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部报告状态" }, { value: "with_report", label: "已有报告" }, { value: "missing_report", label: "缺少报告" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "sku", label: "按 SKU" }, { value: "productName", label: "按产品名" }, { value: "sourcePage", label: "按来源页" }, { value: "price", label: "按价格" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} /></CardHeader><CardContent className="table-wrap price-pdf-table-wrap table-scroll"><table><thead><tr><th>SKU</th><th>产品</th><th>规格</th><th>Price/USD</th><th>20+ / 50+</th><th>报告</th><th>页码</th><th /></tr></thead><tbody>{state.rows.map((row) => <tr key={row.id}><td><code>{row.sku}</code></td><td><MultilineText value={row.productName} className="price-product-lines" /></td><td><MultilineText value={row.specification} className="price-spec-lines" /></td><td>{money(row.priceUsdMinor)}</td><td>{money(row.price20)} / {money(row.price50)}</td><td>{row.report ? <a href={row.report} target="_blank" rel="noreferrer">报告</a> : "-"}</td><td>{row.sourcePage}</td><td className="row-actions">{state.version.status === "published" ? <StatusBadge>只读</StatusBadge> : <><Button variant="outline" onClick={() => setEditing(row)}><Pencil />编辑</Button><Button variant="ghost" onClick={() => { if (confirm("删除这条记录？")) void request(`/admin/api/price-pdf/${versionId}/items/${row.id}`, { method: "DELETE" }).then(load); }}><Trash2 />删除</Button></>}</td></tr>)}</tbody></table>{state.rows.length === 0 && <div className="faq-empty">该版本没有解析出价格行</div>}</CardContent><Pagination page={page} total={state.total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} /></Card>}
+        {state && <Card className="panel price-pdf-panel table-panel"><CardHeader><div><CardTitle>价格明细</CardTitle><p>{state.total} 条记录</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索 SKU、产品或规格" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部报告状态" }, { value: "with_report", label: "已有报告" }, { value: "missing_report", label: "缺少报告" }]} /></CardHeader><CardContent className="table-wrap price-pdf-table-wrap table-scroll"><DataTable columns={columns} data={state.rows} emptyMessage="该版本没有解析出价格行" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(row) => String(row.id)} /></CardContent><Pagination page={page} total={state.total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} /></Card>}
         <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
           <DialogContent className="price-pdf-dialog">
             <DialogHeader className="price-pdf-dialog-header"><div><DialogTitle>{`编辑 ${editing?.sku ?? ""}`}</DialogTitle><DialogDescription>保存后会重新校验；修改产品名会同步同名产品行。</DialogDescription></div>{editing && <span className="price-pdf-source">PDF 第 {editing.sourcePage} 页</span>}</DialogHeader>
@@ -899,6 +980,20 @@ function PricePdfReviewPage(): React.JSX.Element {
       </main>
     </Shell>
   );
+}
+
+function faqTableColumns(actions: {
+  onEdit: (faq: Faq) => void;
+  onToggle: (faq: Faq) => void;
+  onDelete: (faq: Faq) => void;
+}): DataTableColumnDef<Faq>[] {
+  return [
+    { id: "question", header: "问题 / 标准答案", meta: { className: "faq-question-cell", sortKey: "question" }, cell: ({ row }) => <><strong>{row.original.question}</strong><small>{row.original.answer}</small></> },
+    { id: "category", header: "分类", meta: { className: "faq-category-cell" }, cell: ({ row }) => row.original.productCode ? <UiBadge variant="secondary">{row.original.productCode}</UiBadge> : <span className="muted-value">未分类</span> },
+    { id: "updatedAt", header: "更新时间", meta: { className: "faq-updated-cell", sortKey: "updatedAt" }, cell: ({ row }) => <span className="muted-value">{whenText(row.original.updatedAt)}</span> },
+    { id: "status", header: "状态", meta: { className: "faq-status-cell" }, cell: ({ row }) => <StatusBadge tone={row.original.status === "active" ? "good" : "muted"}>{row.original.status === "active" ? "启用" : "停用"}</StatusBadge> },
+    { id: "actions", header: "操作", meta: { className: "faq-actions-cell", headerClassName: "faq-actions-head" }, cell: ({ row }) => <div className="row-actions"><Button variant="outline" onClick={() => actions.onEdit(row.original)}><Pencil />编辑</Button><Button variant="outline" onClick={() => actions.onToggle(row.original)}>{row.original.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" aria-label="删除" title="删除" onClick={() => actions.onDelete(row.original)}><Trash2 /></Button></div> },
+  ];
 }
 
 function FaqsPage(): React.JSX.Element {
@@ -939,6 +1034,11 @@ function FaqsPage(): React.JSX.Element {
       setError(e instanceof Error ? e.message : "保存问答失败");
     }
   }
+  const columns = useMemo(() => faqTableColumns({
+    onEdit: setEditing,
+    onToggle: (faq) => void request(`/admin/api/faqs/${faq.id}/status`, { method: "PATCH", ...json({ status: faq.status === "active" ? "disabled" : "active" }) }).then(() => load()),
+    onDelete: setDeleting,
+  }), [debouncedQuery, page, pageSize, status, sort, order]);
   return (
     <Shell>
       <main className="workspace faq-workspace table-workspace">
@@ -951,21 +1051,10 @@ function FaqsPage(): React.JSX.Element {
         <ErrorLine value={error} /><Notice value={notice} />
         <Card className="panel faq-panel table-panel">
           <CardHeader className="faq-toolbar-header">
-            <div className="faq-list-heading"><div><CardTitle>知识库问答</CardTitle><p>标准答案会被 AI 客服优先检索使用</p></div><UiBadge variant="secondary">{total} 条内容</UiBadge></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索问题、答案或分类" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "active", label: "已启用" }, { value: "disabled", label: "已停用" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "updatedAt", label: "按更新时间" }, { value: "question", label: "按问题" }, { value: "id", label: "按编号" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} />
+            <div className="faq-list-heading"><div><CardTitle>知识库问答</CardTitle><p>标准答案会被 AI 客服优先检索使用</p></div><UiBadge variant="secondary">{total} 条内容</UiBadge></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索问题、答案或分类" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "active", label: "已启用" }, { value: "disabled", label: "已停用" }]} />
           </CardHeader>
           <CardContent className="table-wrap faq-table-wrap table-scroll">
-            <Table>
-              <TableHeader><TableRow><TableHead>问题</TableHead><TableHead>分类</TableHead><TableHead>状态</TableHead><TableHead className="faq-actions-head">操作</TableHead></TableRow></TableHeader>
-              <TableBody>
-                {faqs.map((faq) => <TableRow key={faq.id}>
-                  <TableCell className="faq-question-cell"><strong>{faq.question}</strong><small>{faq.answer}</small></TableCell>
-                  <TableCell>{faq.productCode ? <UiBadge variant="secondary">{faq.productCode}</UiBadge> : <span className="muted-value">未分类</span>}</TableCell>
-                  <TableCell><StatusBadge tone={faq.status === "active" ? "good" : "muted"}>{faq.status === "active" ? "启用" : "停用"}</StatusBadge></TableCell>
-                  <TableCell><div className="row-actions"><Button variant="outline" onClick={() => setEditing(faq)}><Pencil />编辑</Button><Button variant="outline" onClick={() => void request(`/admin/api/faqs/${faq.id}/status`, { method: "PATCH", ...json({ status: faq.status === "active" ? "disabled" : "active" }) }).then(() => load())}>{faq.status === "active" ? "停用" : "启用"}</Button><Button variant="ghost" onClick={() => setDeleting(faq)}><Trash2 />删除</Button></div></TableCell>
-                </TableRow>)}
-              </TableBody>
-            </Table>
-            {faqs.length === 0 && <div className="faq-empty">没有找到匹配的常见问题</div>}
+            <DataTable columns={columns} data={faqs} emptyMessage="没有找到匹配的常见问题" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(faq) => String(faq.id)} />
           </CardContent>
           <Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
         </Card>
@@ -982,6 +1071,18 @@ function FaqsPage(): React.JSX.Element {
   );
 }
 
+function escalationTableColumns(actions: {
+  onToggle: (escalation: Escalation) => void;
+}): DataTableColumnDef<Escalation>[] {
+  return [
+    { id: "user", header: "用户 / 原因", meta: { className: "col-escalation-user" }, cell: ({ row }) => <div className="escalation-user"><div className="user-avatar">{row.original.waId.slice(-2)}</div><div><strong>{row.original.waId}</strong><TruncatedTooltip value={row.original.reason} className="escalation-user-reason" /></div></div> },
+    { id: "conversation", header: "会话摘要", meta: { className: "col-escalation-summary" }, cell: ({ row }) => <div className="escalation-reason">{row.original.snapshot ? <TruncatedTooltip value={row.original.snapshot} className="truncate-tooltip" /> : <span className="muted-value">等待会话摘要</span>}</div> },
+    { id: "createdAt", header: "等待时间", meta: { className: "col-escalation-wait", sortKey: "createdAt" }, cell: ({ row }) => <div className={row.original.status === "pending" ? "wait-time" : "muted-value"}>{row.original.status === "pending" ? formatWaitTime(row.original.createdAt) : "—"}<small>{whenText(row.original.createdAt)}</small></div> },
+    { id: "status", header: "客服状态", meta: { className: "col-escalation-status", sortKey: "status" }, cell: ({ row }) => <StatusBadge tone={row.original.status === "pending" ? "info" : "good"}>{row.original.status === "pending" ? "待分配客服" : "已处理"}</StatusBadge> },
+    { id: "actions", header: "操作", meta: { className: "col-escalation-actions" }, cell: ({ row }) => row.original.status === "pending" ? <Button onClick={() => actions.onToggle(row.original)}>接管会话</Button> : <Button variant="outline" onClick={() => actions.onToggle(row.original)}>重新打开</Button> },
+  ];
+}
+
 function EscalationsPage(): React.JSX.Element {
   const initial = new URLSearchParams(window.location.search);
   const [rows, setRows] = useState<Escalation[]>([]);
@@ -996,7 +1097,22 @@ function EscalationsPage(): React.JSX.Element {
   const [error, setError] = useState("");
   const load = () => request<{ escalations: Escalation[] } & PaginatedPayload>(adminListUrl("/admin/api/escalations", { query: debouncedQuery, page, pageSize, status, sort, order })).then((data) => { setRows(data.escalations); setTotal(data.total); }).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); window.history.replaceState(null, "", adminListUrl("/admin/escalations", { query: debouncedQuery, page, pageSize, status, sort, order })); }, [debouncedQuery, page, pageSize, status, sort, order]);
-  return <Shell><main className="workspace escalations-workspace table-workspace"><div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={status === "pending" && total > 0 ? "warning" : "secondary"}>{total} 条当前结果</UiBadge></div><ErrorLine value={error} /><Card className="panel escalations-panel table-panel"><CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>默认按最早创建时间排列，优先处理等待最久的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "pending", label: "待接管" }, { value: "handled", label: "已处理" }, { value: "", label: "全部状态" }]} sort={sort} onSortChange={(value) => { setPage(1); setSort(value); }} sortOptions={[{ value: "createdAt", label: "按创建时间" }, { value: "status", label: "按状态" }]} order={order} onOrderChange={(value) => { setPage(1); setOrder(value); }} /></CardHeader><CardContent className="table-wrap escalations-table-wrap table-scroll"><Table><TableHeader><TableRow><TableHead>用户</TableHead><TableHead>会话状态</TableHead><TableHead>等待时间</TableHead><TableHead>客服状态</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody>{rows.map((row) => <TableRow key={row.id}><TableCell><div className="escalation-user"><div className="user-avatar">{row.waId.slice(-2)}</div><div><strong>{row.waId}</strong><TruncatedTooltip value={row.reason} className="escalation-user-reason" /></div></div></TableCell><TableCell><div className="escalation-reason">{row.snapshot ? <TruncatedTooltip value={row.snapshot} className="truncate-tooltip" /> : <span className="muted-value">等待会话摘要</span>}</div></TableCell><TableCell className={row.status === "pending" ? "wait-time" : "muted-value"}>{row.status === "pending" ? formatWaitTime(row.createdAt) : "—"}<small>{new Date(row.createdAt).toLocaleString("zh-CN")}</small></TableCell><TableCell><StatusBadge tone={row.status === "pending" ? "info" : "good"}>{row.status === "pending" ? "待分配客服" : "已处理"}</StatusBadge></TableCell><TableCell>{row.status === "pending" ? <Button onClick={() => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH", ...json({ status: "handled" }) }).then(load)}>接管会话</Button> : <Button variant="outline" onClick={() => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH", ...json({ status: "pending" }) }).then(load)}>重新打开</Button>}</TableCell></TableRow>)}</TableBody></Table>{rows.length === 0 && <div className="faq-empty">当前没有匹配的转接会话</div>}</CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} /></Card></main></Shell>;
+  const columns = useMemo(() => escalationTableColumns({
+    onToggle: (row) => void request(`/admin/api/escalations/${row.id}`, { method: "PATCH", ...json({ status: row.status === "pending" ? "handled" : "pending" }) }).then(load),
+  }), [debouncedQuery, page, pageSize, status, sort, order]);
+  return (
+    <Shell>
+      <main className="workspace escalations-workspace table-workspace">
+        <div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={status === "pending" && total > 0 ? "warning" : "secondary"}>{total} 条当前结果</UiBadge></div>
+        <ErrorLine value={error} />
+        <Card className="panel escalations-panel table-panel">
+          <CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>默认按最早创建时间排列，优先处理等待最久的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "pending", label: "待接管" }, { value: "handled", label: "已处理" }, { value: "", label: "全部状态" }]} /></CardHeader>
+          <CardContent className="table-wrap escalations-table-wrap table-scroll"><DataTable columns={columns} data={rows} emptyMessage="当前没有匹配的转接会话" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(row) => String(row.id)} /></CardContent>
+          <Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} />
+        </Card>
+      </main>
+    </Shell>
+  );
 }
 
 function SettingsPage(): React.JSX.Element {

@@ -33,6 +33,7 @@
     "@radix-ui/react-dialog": "^1.1.23",
     "@radix-ui/react-tooltip": "^1.2.16",
     "@tailwindcss/vite": "^4.3.3",
+    "@tanstack/react-table": "^9.2.3",
     "@tavily/core": "^0.7.7",
     "@types/pg": "^8.15.6",
     "@vitejs/plugin-react": "^6.0.5",
