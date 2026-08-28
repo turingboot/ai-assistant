@@ -11,9 +11,9 @@ export function DialogContent({ className, children, ...props }: ComponentProps<
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
-      <DialogPrimitive.Content className={cn("fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 gap-4 rounded-none border border-border bg-popover p-6 text-popover-foreground shadow-2xl", className)} {...props}>
+      <DialogPrimitive.Content className={cn("fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border border-border bg-popover p-6 text-popover-foreground shadow-2xl", className)} {...props}>
         {children}
-        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-none text-zinc-400 transition-colors hover:text-zinc-50 focus:outline-none focus:ring-2 focus:ring-blue-600" aria-label="关闭">
+        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-md text-zinc-400 transition-colors hover:text-zinc-50 focus:outline-none focus:ring-2 focus:ring-blue-600" aria-label="关闭">
           <X className="h-4 w-4" />
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
