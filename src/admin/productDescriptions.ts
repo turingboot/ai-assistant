@@ -87,8 +87,17 @@ export class ProductDescriptionService {
   }
 
   async run(taskId: number): Promise<void> {
-    await this.deps.db.query("UPDATE product_description_tasks SET status = 'running' WHERE id = $1 AND status = 'queued'", [taskId]);
+    const claimed = await this.deps.db.query(
+      "UPDATE product_description_tasks SET status = 'running' WHERE id = $1 AND status = 'queued' RETURNING id",
+      [taskId],
+    );
+    if (!claimed.rowCount) return;
+    const completedNames = new Set((await this.deps.db.query<{ normalized_name: string }>(
+      "SELECT normalized_name FROM product_description_task_items WHERE task_id = $1",
+      [taskId],
+    )).rows.map((row) => row.normalized_name));
     for (const [key, group] of this.groups(await listProducts(this.deps.db))) {
+      if (completedNames.has(key)) continue;
       await this.deps.db.query("UPDATE product_description_tasks SET current_product_name = $1 WHERE id = $2", [group[0]!.name, taskId]);
       const descriptions = [...new Set(group.flatMap((p) => p.description?.trim() ? [p.description.trim()] : []))];
       let status = "skipped"; let generated: string | null = null; let result: DescriptionResult | undefined; let reason: string | null = null;
@@ -105,7 +114,8 @@ export class ProductDescriptionService {
         else { status = "exception"; reason ??= FALLBACK; }
       }
       await this.deps.db.query(`INSERT INTO product_description_task_items (task_id, normalized_name, product_name, product_codes, status, description_before, generated_description, result_json, exception_reason, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [taskId, key, group[0]!.name, JSON.stringify(group.map((p) => p.code)), status, JSON.stringify(Object.fromEntries(group.map((p) => [p.code, p.description]))), generated, result ? JSON.stringify(result) : null, reason, Date.now()]);
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT (task_id, normalized_name) DO NOTHING`, [taskId, key, group[0]!.name, JSON.stringify(group.map((p) => p.code)), status, JSON.stringify(Object.fromEntries(group.map((p) => [p.code, p.description]))), generated, result ? JSON.stringify(result) : null, reason, Date.now()]);
     }
     await this.deps.db.query("UPDATE product_description_tasks SET status = 'completed', current_product_name = NULL, completed_at = $1 WHERE id = $2", [Date.now(), taskId]);
     await this.deps.onCatalogChanged?.();
