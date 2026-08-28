@@ -2,7 +2,7 @@ import type { HTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>): React.JSX.Element {
-  return <section className={cn("rounded-none border border-border bg-card text-card-foreground", className)} {...props} />;
+  return <section className={cn("rounded-lg border border-border bg-card text-card-foreground", className)} {...props} />;
 }
 
 export function CardHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>): React.JSX.Element {
