@@ -22,6 +22,8 @@ import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
 import { extractAuthorizedShippingPolicyAmounts, extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
 import { createSender, type GraphPayload } from "./channel/sender.js";
+import type { EvolutionClient } from "./channel/evolution.js";
+import { createChannelRouter } from "./channel/router.js";
 import {
   getLastInboundAt,
   getLastInboundWamid,
@@ -36,6 +38,7 @@ import { indexActiveFaqs } from "./domain/postgres/faqs.js";
 import { getProductByCode, indexActiveProducts, indexProduct } from "./domain/postgres/products.js";
 import { getSetting, getSettingNumber } from "./domain/postgres/settings.js";
 import { recordEscalation } from "./domain/postgres/escalations.js";
+import { listChannelInstances, upsertChannelInstanceStatus } from "./domain/postgres/channels.js";
 import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
 import { PgVectorSemanticIndex, type AsyncSemanticIndex } from "./domain/postgres/semanticIndex.js";
 import { syncCurrentPricesToProducts } from "./domain/postgres/priceVersions.js";
@@ -67,6 +70,7 @@ export interface RuntimeOptions {
   modelFor(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   fallbackModelFor?(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
+  evolution?: EvolutionClient;
   settingsOverride?: Partial<DispatcherSettings>;
   adminUsername?: string;
   adminPassword?: string;
@@ -91,6 +95,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     modelFor,
     fallbackModelFor,
     graph,
+    evolution,
     settingsOverride,
     adminUsername,
     adminPassword,
@@ -148,11 +153,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   await refreshRuntimeSettings();
 
-  const sender = createSender({
+  const metaSender = createSender({
     graph,
     lastInboundAt: async (waId) => getLastInboundAt(db, waId),
     lastInboundWamid: async (waId) => getLastInboundWamid(db, waId),
   });
+  const channelRouter = createChannelRouter({ db, meta: metaSender, ...(evolution ? { evolution } : {}) });
 
   const dispatcher = createDispatcher({
     settings,
@@ -279,14 +285,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       };
     },
     send: async (waId, text) => {
-      const result = await sender.sendText(waId, text);
+      const result = await channelRouter.sendText(waId, text);
       if (result.sent) {
-        await recordOutbound(db, { waId, text });
+        await recordOutbound(db, { waId, text, providerMessageId: result.messageIds?.[0] });
       } else {
         log.warn({ waId, reason: result.reason }, "outbound not sent");
       }
     },
-    typing: (waId) => sender.sendTyping(waId),
+    typing: (waId) => channelRouter.sendTyping(waId),
     onError: (waId, error) => {
       log.error({ waId, err: error }, "turn failed");
     },
@@ -294,13 +300,25 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   const app = createApp(config, {
     onMessage: async (message) => {
-      await recordInbound(db, {
+      const inserted = await recordInbound(db, {
         waId: message.waId,
         wamid: message.wamid,
+        idempotencyKey: message.idempotencyKey,
+        channel: message.channel,
+        accountId: message.accountId,
+        externalUserId: message.externalUserId,
+        ...(message.displayPhone ? { displayPhone: message.displayPhone } : {}),
         text: message.text,
         ts: message.timestamp,
       });
+      if (!inserted) {
+        log.debug({ waId: message.waId, idempotencyKey: message.idempotencyKey }, "duplicate inbound ignored by database");
+        return;
+      }
       dispatcher.enqueue({ waId: message.waId, text: message.text, wamid: message.wamid });
+    },
+    onEvolutionStatus: async (instance, state) => {
+      await upsertChannelInstanceStatus(db, { channel: "evolution", accountId: instance, state });
     },
   });
 
@@ -334,6 +352,43 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         ...(adminUsername ? { username: adminUsername } : {}),
         password: adminPassword,
         modelLabel: modelLabel ?? `${config.modelProvider}/${config.model}`,
+        channelStatuses: async () => {
+          const stored = await listChannelInstances(db);
+          const channels: import("./admin/server.js").AdminChannelStatus[] = [{
+            channel: "meta",
+            accountId: config.whatsapp.phoneNumberId ?? "未配置",
+            label: "Meta Cloud API",
+            configured: Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId && config.whatsapp.appSecret),
+            state: config.whatsapp.accessToken && config.whatsapp.phoneNumberId && config.whatsapp.appSecret
+              ? "configured"
+              : "incomplete",
+          }];
+          if (config.evolution) {
+            const last = stored.find((entry) => entry.channel === "evolution" && entry.accountId === config.evolution!.instance);
+            try {
+              const live = await evolution?.connectionStatus();
+              channels.push({
+                channel: "evolution",
+                accountId: config.evolution.instance,
+                label: "Evolution QR",
+                configured: Boolean(evolution),
+                state: live?.state ?? last?.state ?? "unknown",
+                ...(last ? { lastEventAt: last.lastEventAt } : {}),
+              });
+            } catch (error) {
+              channels.push({
+                channel: "evolution",
+                accountId: config.evolution.instance,
+                label: "Evolution QR",
+                configured: Boolean(evolution),
+                state: last?.state ?? "unreachable",
+                ...(last ? { lastEventAt: last.lastEventAt } : {}),
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+          return channels;
+        },
         onSettingsUpdated: () => {
           void refreshRuntimeSettings().then(() => {
             dispatcher.resetSessions();

@@ -5,6 +5,7 @@ import { createLogger } from "./log.js";
 import { createPostgresDb } from "./db/postgres.js";
 import type { Database } from "./db/database.js";
 import { createGraphClient } from "./channel/graph.js";
+import { createEvolutionClient } from "./channel/evolution.js";
 import { resolveModel } from "./brain/model.js";
 import { assertCustomerSkillsHealthy } from "./brain/skills/loader.js";
 import { createRuntime } from "./runtime.js";
@@ -29,6 +30,14 @@ const fallback = config.fallbackModel
   ? await resolveModel({ ...config.fallbackModel, openaiCompat: config.openaiCompat }, modelRuntime)
   : undefined;
 
+const evolution = config.evolution
+  ? createEvolutionClient({
+    baseUrl: config.evolution.baseUrl,
+    apiKey: config.evolution.apiKey,
+    instance: config.evolution.instance,
+  })
+  : undefined;
+
 if (!config.whatsapp.accessToken || !config.whatsapp.phoneNumberId) {
   log.warn("WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID 未配置,将无法发送消息");
 }
@@ -47,6 +56,7 @@ const { app } = await createRuntime({
     accessToken: config.whatsapp.accessToken ?? "",
     phoneNumberId: config.whatsapp.phoneNumberId ?? "",
   }),
+  ...(evolution ? { evolution } : {}),
 });
 
 if (!config.adminUsername || !config.adminPassword) {
@@ -56,6 +66,6 @@ if (!config.adminUsername || !config.adminPassword) {
 serve({ fetch: app.fetch, port: config.port }, (info) => {
   log.info(
     { port: info.port, model: modelLabel },
-    "ai-assistant listening — webhook at /webhook",
+    `ai-assistant listening — Meta webhook at /webhook${evolution ? ", Evolution webhook at /webhook/evolution" : ""}`,
   );
 });
