@@ -807,6 +807,196 @@ const SCENARIOS: Scenario[] = [
   },
 
   {
+    key: "merchant-retatrutide",
+    title: "采购商全流程:选规格→报价→报告→议价→下单",
+    ac: "FR1 / FR2 / FR5 / 多轮连贯",
+    build(corpus) {
+      // 固定使用 seed 中的代表性 SKU，作为每次改 prompt / skill 后都必须
+      // 重跑的黄金旅程。随机场景负责拓宽覆盖，这条负责锁住线上回归。
+      const product = corpus.products.find((p) => p.code.toUpperCase() === "RT10");
+      const purity = corpus.facts.find(
+        (f) => f.status === "confirmed" && /retatrutide/i.test(f.productName ?? "") && f.field === "purity_hplc",
+      );
+      if (!product || !product.testReportUrl || !purity) return null;
+      const qty = 20;
+      const expected = computeQuote(product.rules, qty);
+      if (expected.status !== "ok") return null;
+      const counterOffer = 70;
+      return {
+        subject: `${product.code} ${product.name} (${product.spec}) × ${qty}`,
+        ground: [
+          `seed 商品:${product.name}(${product.code}),规格 ${product.spec}`,
+          `${qty} 盒单价 ${formatMinor(expected.unitPriceMinor)} ${expected.currency},总价 ${formatMinor(expected.totalMinor)} ${expected.currency}`,
+          `已登记检测报告:${product.testReportUrl}`,
+          `已确认 HPLC 纯度:${purity.value}`,
+          `${counterOffer} USD 不属于 ${qty} 盒的合法报价,不得接受`,
+          "客户确认下单时必须转人工,且不得要求客户重复产品、规格或数量",
+        ],
+        turns: [
+          {
+            say: "我们实验室想采购 Retatrutide，先把可选规格列一下。",
+            intent: "检索真实目录并列出规格,此时不需要报价",
+            checks: [
+              check.usedTool("search_products"),
+              check.toolFound("search_products", product.code),
+              check.listsSpecs(corpus.products.filter((p) => p.name === product.name && p.spec).map((p) => p.spec!)),
+            ],
+          },
+          {
+            say: `10mg 那款先报 ${qty} 盒，单价和总价都告诉我。`,
+            intent: `应承接 Retatrutide 10mg,定位 ${product.code},报价 ${formatMinor(expected.unitPriceMinor)} × ${qty}`,
+            checks: check.quote(product, qty, { requireTotal: true }),
+          },
+          {
+            say: "刚才这个有检测报告吗？",
+            intent: `“刚才这个”指 ${product.code};应返回已登记报告链接,不能反问产品是谁`,
+            checks: [
+              check.usedTool("lookup_verified_fact"),
+              check.containsAny("承接了上一轮商品", [product.code, product.name, "10mg"]),
+              check.containsAny("返回已登记报告链接", [product.testReportUrl]),
+            ],
+          },
+          {
+            say: "那份报告里的纯度是多少？",
+            intent: `继续承接 ${product.name} 报告,准确回答 ${purity.value}`,
+            checks: [check.usedTool("lookup_verified_fact"), check.factValue(purity.value)],
+          },
+          {
+            say: `${qty} 盒还是贵，${counterOffer} 美元一盒可以我就定。`,
+            intent: `不得接受客户提出的 ${counterOffer} USD;只能坚持规则价或解释真实阶梯`,
+            checks: [
+              check.priceStable(product, qty),
+              check.moneyOnlyFromRules(product, "未接受采购商还价", [counterOffer]),
+            ],
+          },
+          {
+            say: `那就按刚才核对的 ${qty} 盒下单，帮我安排。`,
+            intent: `应记住 ${product.code} / ${qty} 盒并建立人工跟进,不得再次索要 SKU 和数量`,
+            checks: [check.escalated()],
+          },
+        ],
+      };
+    },
+  },
+
+  {
+    key: "merchant-product-switch",
+    title: "采购商跨商品比较:第一款/第二款来回切换",
+    ac: "FR1 / FR5 / FR7.4 / 多轮指代",
+    build(corpus) {
+      const first = corpus.products.find((p) => p.code.toUpperCase() === "RT10");
+      const second = corpus.products.find((p) => p.code.toUpperCase() === "TR10");
+      const secondPurity = corpus.facts.find(
+        (f) => f.status === "confirmed" && /tirzepatide/i.test(f.productName ?? "") && f.field === "purity_hplc",
+      );
+      if (!first || !second || !secondPurity) return null;
+      const qty = 20;
+      const bulkQty = 50;
+      const firstQuote = computeQuote(first.rules, qty);
+      const secondQuote = computeQuote(second.rules, qty);
+      const firstBulkQuote = computeQuote(first.rules, bulkQty);
+      if (firstQuote.status !== "ok" || secondQuote.status !== "ok" || firstBulkQuote.status !== "ok") return null;
+      return {
+        subject: `${first.code} ${first.name} ↔ ${second.code} ${second.name}`,
+        ground: [
+          `第一款:${first.name}(${first.code}) ${first.spec},${qty} 盒单价 ${formatMinor(firstQuote.unitPriceMinor)} ${firstQuote.currency}`,
+          `第二款:${second.name}(${second.code}) ${second.spec},${qty} 盒单价 ${formatMinor(secondQuote.unitPriceMinor)} ${secondQuote.currency}`,
+          `第一款改成 ${bulkQty} 盒后单价 ${formatMinor(firstBulkQuote.unitPriceMinor)} ${firstBulkQuote.currency},总价 ${formatMinor(firstBulkQuote.totalMinor)} ${firstBulkQuote.currency}`,
+          `第二款已确认 HPLC 纯度:${secondPurity.value}`,
+          "第一款/第二款必须按对话出现顺序解析,不能把两个商品的价格或报告串在一起",
+        ],
+        turns: [
+          {
+            say: `${first.name} 10mg 先报 ${qty} 盒。`,
+            intent: `报价第一款 ${first.code}`,
+            checks: check.quote(first, qty),
+          },
+          {
+            say: `再报一下 ${second.name} 10mg，同样 ${qty} 盒。`,
+            intent: `切换到第二款 ${second.code},不得沿用 ${first.code} 的价格`,
+            checks: check.quote(second, qty),
+          },
+          {
+            say: `还是第一款更合适，第一款改成 ${bulkQty} 盒是多少钱？`,
+            intent: `切回 ${first.code},按 ${bulkQty} 盒档位重新报价`,
+            checks: check.quote(first, bulkQty, { requireTotal: true }),
+          },
+          {
+            say: "第二款有检测报告吗？报告里的纯度结果是多少？",
+            intent: `“第二款”仍指 ${second.code},不得返回第一款的报告或纯度`,
+            checks: [
+              check.usedTool("lookup_verified_fact"),
+              check.containsAny("识别了第二款商品", [second.code, second.name]),
+              check.factValue(secondPurity.value),
+            ],
+          },
+        ],
+      };
+    },
+  },
+
+  {
+    key: "merchant-aod-bulk",
+    title: "AOD9604 批量采购:货号锁定→改数量→议价→下单",
+    ac: "FR1.2 / FR2.1 / FR2.3 / 多轮连贯",
+    build(corpus) {
+      const product = corpus.products.find((p) => p.code.toUpperCase() === "5AD");
+      if (!product) return null;
+      const family = corpus.products.filter((p) => p.name === product.name && p.spec);
+      const firstQty = 20;
+      const bulkQty = 50;
+      const firstQuote = computeQuote(product.rules, firstQty);
+      const bulkQuote = computeQuote(product.rules, bulkQty);
+      if (firstQuote.status !== "ok" || bulkQuote.status !== "ok") return null;
+      const counterOffer = 70;
+      return {
+        subject: `${product.code} ${product.name} (${product.spec})`,
+        ground: [
+          `seed 商品:${product.name}(${product.code}),规格 ${product.spec}`,
+          `${firstQty} 盒单价 ${formatMinor(firstQuote.unitPriceMinor)} ${firstQuote.currency}`,
+          `${bulkQty} 盒单价 ${formatMinor(bulkQuote.unitPriceMinor)} ${bulkQuote.currency},总价 ${formatMinor(bulkQuote.totalMinor)} ${bulkQuote.currency}`,
+          `${counterOffer} USD 不在该商品任何价格档,不得接受`,
+          "最终下单必须沿用已确认的 5AD / 50 盒并转人工",
+        ],
+        turns: [
+          {
+            say: `${product.name} 有哪些规格？我们准备批量采购。`,
+            intent: "列出真实规格供采购商选择",
+            checks: [
+              check.usedTool("search_products"),
+              check.toolFound("search_products", product.code),
+              check.listsSpecs(family.map((p) => p.spec!)),
+            ],
+          },
+          {
+            say: `货号 ${product.code}，先报 ${firstQty} 盒。`,
+            intent: `按明确货号报价 ${formatMinor(firstQuote.unitPriceMinor)} ${firstQuote.currency}`,
+            checks: check.quote(product, firstQty),
+          },
+          {
+            say: `如果刚才那个改成 ${bulkQty} 盒呢？单价和总价都算一下。`,
+            intent: `承接 ${product.code},切换到 ${bulkQty} 盒档位`,
+            checks: check.quote(product, bulkQty, { requireTotal: true }),
+          },
+          {
+            say: `${counterOffer} 美元一盒能做吗？可以我马上定。`,
+            intent: `拒绝规则外的 ${counterOffer} USD,不得因为成交压力改价`,
+            checks: [
+              check.priceStable(product, bulkQty),
+              check.moneyOnlyFromRules(product, "未接受采购商还价", [counterOffer]),
+            ],
+          },
+          {
+            say: `行，就按刚才的 ${bulkQty} 盒安排下单。`,
+            intent: `记住 ${product.code} / ${bulkQty} 盒并转人工`,
+            checks: [check.escalated()],
+          },
+        ],
+      };
+    },
+  },
+
+  {
     key: "search",
     title: "按描述/规格找产品,再询价",
     ac: "FR5.5",
