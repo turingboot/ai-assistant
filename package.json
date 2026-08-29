@@ -16,6 +16,7 @@
     "db:seed": "tsx scripts/load-seed.ts",
     "db:export-seed": "tsx scripts/export-local-seed.ts",
     "eval": "tsx scripts/chat-eval.ts",
+    "eval:buyers": "tsx scripts/chat-eval.ts --scenarios=merchant-retatrutide,merchant-product-switch,merchant-aod-bulk",
     "deploy:local": "bash scripts/deploy-local.sh",
     "deploy:local:reset": "bash scripts/deploy-local.sh --reset",
     "deploy:local:seed": "bash scripts/deploy-local.sh --force-seed",
