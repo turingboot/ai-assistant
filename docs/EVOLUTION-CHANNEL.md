@@ -61,6 +61,8 @@ npm run deploy:local
 
 部署脚本会自动叠加 `docker-compose.evolution.yml`，启动 Evolution、它自己的 PostgreSQL 和 Redis。Evolution 管理页面位于 `http://127.0.0.1:8080/manager`；创建 `customer-service-qr` 实例并扫码后，再设置上面的 webhook。
 
+逐步命令、Manager 选型和现网地址见 [RAILWAY-DEPLOY.md](./RAILWAY-DEPLOY.md)。
+
 ## Railway 拆分
 
 同一 Railway Project 建议包含：
