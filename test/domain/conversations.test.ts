@@ -5,6 +5,8 @@ import {
   getCompletedConversationHistory,
   getConversationAddress,
   clearConversationHistory,
+  listPendingInboundMessages,
+  markInboundProcessed,
   recordInbound,
   recordOutbound,
 } from "../../src/domain/postgres/conversations.js";
@@ -75,5 +77,28 @@ describe("channel-aware persistence", () => {
       [input.waId],
     );
     expect(Number(count.rows[0]?.count)).toBe(1);
+  });
+
+  it("keeps inbound messages pending until their dispatcher turn is acknowledged", async () => {
+    const input = {
+      waId: "evolution:qr-one:8613800004444@s.whatsapp.net",
+      wamid: "provider-message-pending",
+      idempotencyKey: "evolution:qr-one:provider-message-pending",
+      channel: "evolution" as const,
+      accountId: "qr-one",
+      externalUserId: "8613800004444@s.whatsapp.net",
+      text: "recover this",
+      ts: Date.now(),
+    };
+    await recordInbound(db, input);
+
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([{
+      waId: input.waId,
+      text: input.text,
+      idempotencyKey: input.idempotencyKey,
+    }]);
+    await expect(markInboundProcessed(db, [input.idempotencyKey])).resolves.toBe(1);
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
+    await expect(markInboundProcessed(db, [input.idempotencyKey])).resolves.toBe(0);
   });
 });

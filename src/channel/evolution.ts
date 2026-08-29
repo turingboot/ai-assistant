@@ -15,9 +15,26 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-function firstText(message: Record<string, unknown>): string | undefined {
-  return asString(message.conversation)
+const MESSAGE_WRAPPERS = [
+  "ephemeralMessage",
+  "viewOnceMessage",
+  "viewOnceMessageV2",
+  "viewOnceMessageV2Extension",
+] as const;
+
+function firstText(message: Record<string, unknown>, depth = 0): string | undefined {
+  const direct = asString(message.conversation)
     ?? asString(asRecord(message.extendedTextMessage).text);
+  if (direct || depth >= 6) return direct;
+  for (const wrapper of MESSAGE_WRAPPERS) {
+    const envelope = message[wrapper];
+    if (typeof envelope !== "object" || envelope === null) continue;
+    const nested = (envelope as Record<string, unknown>).message;
+    if (typeof nested !== "object" || nested === null) continue;
+    const text = firstText(nested as Record<string, unknown>, depth + 1);
+    if (text) return text;
+  }
+  return undefined;
 }
 
 function messageTimestamp(value: unknown): number {
@@ -188,4 +205,3 @@ export function createEvolutionClient(options: EvolutionClientOptions): Evolutio
     },
   };
 }
-

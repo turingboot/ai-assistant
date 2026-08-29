@@ -20,6 +20,12 @@ interface MessageRow {
   ts: string;
 }
 
+interface PendingInboundRow {
+  wa_id: string;
+  text: string;
+  idempotency_key: string;
+}
+
 interface CompletedMessageRow extends MessageRow {
   id: string;
 }
@@ -135,6 +141,45 @@ export async function recordInbound(
     [input.waId, input.idempotencyKey ?? input.wamid, input.text, input.ts, input.wamid],
   );
   return (inserted.rowCount ?? 0) > 0;
+}
+
+export interface PendingInboundMessage {
+  waId: string;
+  text: string;
+  idempotencyKey: string;
+}
+
+/** Inbound rows remain recoverable until Dispatcher finishes their customer turn. */
+export async function listPendingInboundMessages(db: SqlClient): Promise<PendingInboundMessage[]> {
+  const rows = (await db.query<PendingInboundRow>(
+    `SELECT wa_id, text, wamid AS idempotency_key
+     FROM messages
+     WHERE direction = 'in'
+       AND delivery_status = 'received'
+       AND wamid IS NOT NULL
+     ORDER BY id ASC`,
+  )).rows;
+  return rows.map((row) => ({
+    waId: row.wa_id,
+    text: row.text,
+    idempotencyKey: row.idempotency_key,
+  }));
+}
+
+export async function markInboundProcessed(
+  db: SqlClient,
+  idempotencyKeys: readonly string[],
+): Promise<number> {
+  if (idempotencyKeys.length === 0) return 0;
+  const result = await db.query(
+    `UPDATE messages
+     SET delivery_status = 'processed', delivery_error = NULL
+     WHERE direction = 'in'
+       AND delivery_status = 'received'
+       AND wamid = ANY($1::text[])`,
+    [idempotencyKeys],
+  );
+  return result.rowCount ?? 0;
 }
 
 export async function recordOutbound(

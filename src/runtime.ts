@@ -31,6 +31,8 @@ import {
   CONTEXT_MESSAGE_LIMIT,
   clampContextMessageLimit,
   sessionRebuildMessageLimit,
+  listPendingInboundMessages,
+  markInboundProcessed,
   recordInbound,
   recordOutbound,
 } from "./domain/postgres/conversations.js";
@@ -293,10 +295,22 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
     },
     typing: (waId) => channelRouter.sendTyping(waId),
+    onProcessed: async (messages) => {
+      const idempotencyKeys = messages
+        .map((message) => message.idempotencyKey)
+        .filter((key): key is string => Boolean(key));
+      await markInboundProcessed(db, idempotencyKeys);
+    },
     onError: (waId, error) => {
       log.error({ waId, err: error }, "turn failed");
     },
   });
+
+  const pendingInbound = await listPendingInboundMessages(db);
+  if (pendingInbound.length > 0) {
+    log.warn({ messages: pendingInbound.length }, "replaying unprocessed inbound messages");
+    for (const message of pendingInbound) dispatcher.enqueue(message);
+  }
 
   const app = createApp(config, {
     onMessage: async (message) => {
@@ -315,7 +329,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         log.debug({ waId: message.waId, idempotencyKey: message.idempotencyKey }, "duplicate inbound ignored by database");
         return;
       }
-      dispatcher.enqueue({ waId: message.waId, text: message.text, wamid: message.wamid });
+      dispatcher.enqueue({
+        waId: message.waId,
+        text: message.text,
+        wamid: message.wamid,
+        idempotencyKey: message.idempotencyKey,
+      });
     },
     onEvolutionStatus: async (instance, state) => {
       await upsertChannelInstanceStatus(db, { channel: "evolution", accountId: instance, state });
@@ -381,7 +400,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 accountId: config.evolution.instance,
                 label: "Evolution QR",
                 configured: Boolean(evolution),
-                state: last?.state ?? "unreachable",
+                state: "unreachable",
                 ...(last ? { lastEventAt: last.lastEventAt } : {}),
                 error: error instanceof Error ? error.message : String(error),
               });
