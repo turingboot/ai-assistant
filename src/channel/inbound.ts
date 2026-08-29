@@ -8,6 +8,8 @@
 export interface InboundTextMessage {
   waId: string;
   wamid: string;
+  /** Meta phone-number id, when included in webhook metadata. */
+  accountId?: string;
   text: string;
   /** UNIX 毫秒 */
   timestamp: number;
@@ -27,6 +29,7 @@ export function parseInboundMessages(payload: unknown): InboundTextMessage[] {
   for (const entry of asArray(asRecord(payload).entry)) {
     for (const change of asArray(asRecord(entry).changes)) {
       const value = asRecord(asRecord(change).value);
+      const accountId = asRecord(value.metadata).phone_number_id;
       for (const raw of asArray(value.messages)) {
         const message = asRecord(raw);
 
@@ -43,6 +46,7 @@ export function parseInboundMessages(payload: unknown): InboundTextMessage[] {
         result.push({
           waId,
           wamid,
+          ...(typeof accountId === "string" && accountId ? { accountId } : {}),
           text: text.trim(),
           timestamp: Number.isFinite(tsSeconds) ? tsSeconds * 1000 : Date.now(),
         });
