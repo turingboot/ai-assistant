@@ -48,6 +48,7 @@ interface Product { id: number; code: string; name: string; description: string 
 interface Faq { id: number; question: string; answer: string; status: "active" | "disabled"; productCode: string | null; updatedAt?: number; }
 interface Escalation { id: number; waId: string; reason: string; snapshot: string | null; status: "pending" | "handled"; createdAt: number; }
 interface SettingsState { shopName: string; delayMinMs: string; delayMaxMs: string; debounceMs: string; replyStrategy: string; multiTurnStrategy: string; }
+interface ChannelStatus { channel: "meta" | "evolution"; accountId: string; label: string; configured: boolean; state: string; lastEventAt?: number; error?: string; }
 interface ImportDocument { id: number; title: string; status: "active" | "disabled"; updatedAt: number; sizeBytes?: number | null; analysis: null | { documentType: string; summary: string; extractionStatus: string }; queue: null | { status: string; retryCount: number; maxRetries: number; lastError?: string | null; }; }
 interface ImportResult { type: "product_import" | "price_pdf" | "knowledge"; versionId?: number; documentId?: number; errors?: string[]; report?: { okRows: number; failedRows: number; errors: Array<{ rowNumber: number; message: string }> }; }
 interface PriceCandidate { id: number; productCode: string; productName: string | null; specification: string | null; minQty: number; maxQty: number | null; unitPriceMinor: number; currency: string; moq: number | null; status: string; reason: string | null; comparison: string; existingPriceMinor: number | null; }
@@ -56,14 +57,31 @@ interface PricePdfRow { id: number; sku: string; productName: string; specificat
 interface PricePdfState { version: { id: number; status: string; parserType: string }; rows: PricePdfRow[]; issues: Array<{ sku: string; field: string; message: string; sourcePage: number; sourceRowIndex: number }>; diffs: Array<{ kind: string; sku: string; specification: string }>; total: number; page: number; pageSize: number; pageCount: number; }
 interface PaginatedPayload { total: number; page: number; pageSize: number; pageCount: number; }
 
-const nav = [
-  { href: "/admin/chat", label: "会话调试", icon: MessageSquareText },
-  { href: "/admin/products", label: "产品列表", icon: Package },
-  { href: "/admin/import", label: "知识库", icon: FileUp },
-  { href: "/admin/faqs", label: "常见问题", icon: CircleHelp },
-  { href: "/admin/escalations", label: "人工转接", icon: ShieldAlert },
-  { href: "/admin/settings", label: "系统设置", icon: Settings },
+const navGroups = [
+  {
+    label: "工作台",
+    items: [
+      { href: "/admin/chat", label: "会话调试", icon: MessageSquareText },
+      { href: "/admin/escalations", label: "人工转接", icon: ShieldAlert },
+    ],
+  },
+  {
+    label: "内容管理",
+    items: [
+      { href: "/admin/products", label: "产品列表", icon: Package },
+      { href: "/admin/import", label: "知识库", icon: FileUp },
+      { href: "/admin/faqs", label: "常见问题", icon: CircleHelp },
+    ],
+  },
+  {
+    label: "系统",
+    items: [
+      { href: "/admin/settings", label: "系统设置", icon: Settings },
+    ],
+  },
 ];
+
+const nav = navGroups.flatMap((group) => group.items);
 
 const CURRENCY_SYMBOLS: Record<string, string> = { USD: "$", CNY: "¥", EUR: "€", GBP: "£", JPY: "¥" };
 
@@ -168,11 +186,11 @@ type Theme = "dark" | "light";
 const THEME_KEY = "admin-theme";
 const DISMISSED_DESCRIPTION_TASK_KEY = "admin-dismissed-description-task";
 
-/** 首选项存本地;没存过就跟随系统,而不是硬性假设运营喜欢深色。 */
+/** 首选项存本地；首次访问使用控制台的默认浅色主题。 */
 function initialTheme(): Theme {
   const saved = window.localStorage.getItem(THEME_KEY);
   if (saved === "dark" || saved === "light") return saved;
-  return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  return "light";
 }
 
 function useTheme(): [Theme, () => void] {
@@ -185,20 +203,28 @@ function useTheme(): [Theme, () => void] {
 }
 
 function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
-  const path = window.location.pathname;
+  const path = window.location.pathname.replace(/\/$/, "");
   const [theme, toggleTheme] = useTheme();
+  const activeNav = nav.find(({ href }) => path === href || (href !== "/admin/chat" && path.startsWith(href)));
   return (
     <TooltipProvider delayDuration={300}>
     <div className="console-shell">
-      <header className="topbar"><a className="brand" href="/admin/chat"><Bot />客服运营后台</a><Button className="theme-toggle" variant="ghost" onClick={toggleTheme} title={theme === "dark" ? "切换到浅色" : "切换到深色"}>{theme === "dark" ? <Sun /> : <Moon />}{theme === "dark" ? "浅色" : "深色"}</Button></header>
+      <header className="topbar">
+        <a className="brand" href="/admin/chat"><span className="brand-mark"><Bot /></span><span className="brand-copy"><strong>AI Assistant</strong><small>客服运营</small></span></a>
+        <div className="topbar-context"><span>{activeNav?.label ?? "管理后台"}</span><small>运营控制台</small></div>
+        <div className="topbar-actions">
+          <Tooltip><TooltipTrigger asChild><Button className="theme-toggle" variant="ghost" onClick={toggleTheme} aria-label={theme === "dark" ? "切换到浅色" : "切换到深色"}>{theme === "dark" ? <Sun /> : <Moon />}</Button></TooltipTrigger><TooltipContent>{theme === "dark" ? "切换到浅色" : "切换到深色"}</TooltipContent></Tooltip>
+          <form className="topbar-logout" method="post" action="/admin/logout"><Button type="submit" variant="ghost">退出登录</Button></form>
+        </div>
+      </header>
       <aside className="sidebar">
-        <p className="nav-title">管理后台</p>
-        {nav.map(({ href, label, icon: Icon }) => (
-          <a key={href} href={href} className={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "nav-link active" : "nav-link"}>
-            <Icon /><span>{label}</span>
-          </a>
-        ))}
-        <form className="logout" method="post" action="/admin/logout"><Button type="submit" variant="ghost">退出登录</Button></form>
+        <nav className="sidebar-nav" aria-label="管理后台导航">
+          {navGroups.map((group) => <section className="nav-group" key={group.label}><p className="nav-title">{group.label}</p>{group.items.map(({ href, label, icon: Icon }) => (
+            <a key={href} href={href} className={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "nav-link active" : "nav-link"} aria-current={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "page" : undefined}>
+              <Icon /><span>{label}</span>
+            </a>
+          ))}</section>)}
+        </nav>
       </aside>
       {children}
     </div>
@@ -207,11 +233,11 @@ function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
 }
 
 function ErrorLine({ value }: { value: string }): React.JSX.Element | null {
-  return value ? <Alert className="mb-3 border-red-900 bg-red-950 text-red-100"><AlertDescription>{value}</AlertDescription></Alert> : null;
+  return value ? <Alert className="feedback-alert is-error"><AlertDescription>{value}</AlertDescription></Alert> : null;
 }
 
 function Notice({ value }: { value: string }): React.JSX.Element | null {
-  return value ? <Alert className="mb-3 border-emerald-900 bg-emerald-950 text-emerald-100"><AlertDescription>{value}</AlertDescription></Alert> : null;
+  return value ? <Alert className="feedback-alert is-success"><AlertDescription>{value}</AlertDescription></Alert> : null;
 }
 
 interface SelectOption { value: string; label: string; }
@@ -225,7 +251,7 @@ function TableToolbar({ value, onChange, placeholder, status = "", onStatusChang
   statusOptions?: SelectOption[];
 }): React.JSX.Element {
   return <div className="table-toolbar">
-    <div className="search-field"><Search /><Input value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></div>
+    <div className="search-field"><Search /><Input aria-label={placeholder} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></div>
     {statusOptions.length > 0 && <label className="table-filter"><span>状态</span><select aria-label="状态筛选" value={status} onChange={(event) => onStatusChange?.(event.target.value)}>{statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
     {(value || status) && <Button type="button" variant="ghost" className="table-toolbar-reset" onClick={() => { onChange(""); onStatusChange?.(""); }}><X />重置</Button>}
   </div>;
@@ -298,7 +324,7 @@ function ChatPage(): React.JSX.Element {
     <Shell>
       <main className="workspace chat-workspace">
         <div className="workspace-heading chat-heading">
-          <div><h1>会话调试</h1><p>以真实客户视角验证 AI 回复质量。</p></div>
+          <div><span className="page-kicker">工作台</span><h1>会话调试</h1><p>以真实客户视角验证 AI 回复质量。</p></div>
           <div className="chat-heading-actions">
             <div className="chat-statuses" aria-label="会话状态">
               <UiBadge variant="secondary">AI 助手</UiBadge>
@@ -508,6 +534,11 @@ function ProductsPage(): React.JSX.Element {
   }
 
   const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", attrs: {}, updatedAt: 0, priceRules: [] } : null);
+  const productViews = [
+    { value: "", label: "全部产品" },
+    { value: "configured", label: "已配置价格" },
+    { value: "incomplete", label: "待配置价格" },
+  ];
   const columns = useMemo(() => productTableColumns({
     onEdit: setEditing,
     onDelete: (product) => {
@@ -517,11 +548,13 @@ function ProductsPage(): React.JSX.Element {
   return (
     <Shell>
       <main className="workspace products-workspace table-workspace">
-        <div className="workspace-heading products-heading"><div><h1>产品与价格</h1><p>管理 AI 客服可引用的产品信息与报价规则。</p></div><div className="products-heading-actions"><Button variant="outline" onClick={() => void openDescriptionPreview()} disabled={taskRunning}><Sparkles />{taskRunning ? "补全处理中" : "补全缺失描述"}</Button><Button onClick={() => setCreating(true)}><Plus />新增产品</Button></div></div>
+        <div className="workspace-heading products-heading"><div><span className="page-kicker">内容管理</span><h1>产品与价格</h1><p>管理 AI 客服可引用的产品信息与报价规则。</p></div><div className="products-heading-actions"><Button variant="outline" onClick={() => void openDescriptionPreview()} disabled={taskRunning}><Sparkles />{taskRunning ? "补全处理中" : "补全缺失描述"}</Button><Button onClick={() => setCreating(true)}><Plus />新增产品</Button></div></div>
         {descriptionTask && <Card className="description-task-card"><CardContent><div className="description-task-header"><div><strong>描述补全</strong><span className="muted-value">{taskRunning ? `正在处理${descriptionTask.task?.current_product_name ? `：${descriptionTask.task.current_product_name}` : ""}` : "本次任务已完成"}</span></div><UiBadge className="description-task-status" variant={taskRunning ? "secondary" : "default"}>{taskRunning ? `${progress}%` : "已完成"}</UiBadge></div>{taskRunning && <Progress value={progress} className="description-task-progress" />}<div className="description-task-metrics"><span>已处理 <strong>{processedCount}</strong>{statusTotal ? ` / ${statusTotal}` : ""}</span><span>生成 <strong>{generatedCount}</strong></span><span>继承 <strong>{inheritedCount}</strong></span><span>跳过 <strong>{skippedCount}</strong></span><span>异常 <strong>{exceptionItems.length}</strong></span></div>{!taskRunning && <div className="description-task-actions"><Button type="button" variant="outline" onClick={() => setDescriptionExceptionsOpen(true)} disabled={exceptionItems.length === 0}>查看异常</Button><Button type="button" variant="outline" onClick={() => setUndoOpen(true)} disabled={!descriptionTask.task?.id}>撤销本次自动写入</Button><Button type="button" variant="ghost" onClick={() => { if (descriptionTask.task?.id) window.sessionStorage.setItem(DISMISSED_DESCRIPTION_TASK_KEY, String(descriptionTask.task.id)); setDescriptionTask(null); }}><X />关闭提示</Button></div>}</CardContent></Card>}
         <ErrorLine value={error} />
+        <div className="product-view-tabs" role="tablist" aria-label="产品视图">{productViews.map((view) => <button type="button" role="tab" aria-selected={status === view.value} className={status === view.value ? "active" : ""} key={view.value || "all"} onClick={() => { setPage(1); setStatus(view.value); }}>{view.label}</button>)}</div>
+        <div className="scope-banner"><span className="scope-banner-icon"><Package /></span><div className="scope-banner-title"><small>作用范围</small><strong>WhatsApp AI 客服</strong></div><p>产品资料与价格规则会用于自动回复；保存后即时生效。</p><a href="/admin/settings">查看渠道设置<ChevronRight /></a></div>
         <Card className="panel products-panel table-panel">
-          <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>{total} 个产品 · 价格规则实时生效</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "", label: "全部状态" }, { value: "configured", label: "已配置价格" }, { value: "incomplete", label: "待配置价格" }]} /></CardHeader>
+          <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>当前页 {products.length} 条 · 共 {total} 条记录</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" /></CardHeader>
           <CardContent className="table-wrap products-table-wrap table-scroll"><DataTable columns={columns} data={products} emptyMessage="没有找到匹配的产品" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(product) => String(product.id)} /></CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} /></Card>
         {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}><form className="admin-form" onSubmit={save}><label>产品编码<Input name="code" required defaultValue={current.code} /></label><label>产品名称<Input name="name" required defaultValue={current.name} /></label><label className="wide">描述<Textarea name="description" defaultValue={current.description ?? ""} /></label><label>规格<Input name="spec" defaultValue={current.spec ?? ""} /></label><label>图片链接<Input name="imageUrl" defaultValue={current.imageUrl ?? ""} /></label><label>检测报告链接<Input name="testReportUrl" defaultValue={current.testReportUrl ?? ""} /></label><label className="wide">价格档位<Textarea name="rules" required defaultValue={current.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label><div className="form-actions"><Button type="submit">保存</Button></div></form></EditorCard> : null) : null}
         <ProductDialog product={current} onClose={() => { setEditing(null); setCreating(false); }} onSave={save} />
@@ -733,7 +766,7 @@ function ImportPage(): React.JSX.Element {
     <Shell>
       <main className="workspace import-workspace table-workspace">
         <div className="workspace-heading import-heading">
-          <div><h1>资料与知识库</h1><p>上传业务资料，并管理 AI 当前可检索的文件。</p></div>
+          <div><span className="page-kicker">内容管理</span><h1>资料与知识库</h1><p>上传业务资料，并管理 AI 当前可检索的文件。</p></div>
         </div>
         <ErrorLine value={error} /><Notice value={notice} />
         <Card className="panel upload-card">
@@ -833,7 +866,7 @@ function PriceReviewPage(): React.JSX.Element {
   return (
     <Shell>
       <main className={`workspace${batch ? " table-workspace" : ""}`}>
-        <div className="workspace-heading"><div><h1>价格审核</h1><p>{batch ? `批次 ${batch.id} · ${batch.filename}` : "输入审核批次 ID 查看待确认价格。"}</p></div>{batch?.status === "pending" && <Button onClick={() => void confirmBatch()}><CheckCircle2 />确认并发布</Button>}</div>
+        <div className="workspace-heading"><div><span className="page-kicker">内容管理</span><h1>价格审核</h1><p>{batch ? `批次 ${batch.id} · ${batch.filename}` : "输入审核批次 ID 查看待确认价格。"}</p></div>{batch?.status === "pending" && <Button onClick={() => void confirmBatch()}><CheckCircle2 />确认并发布</Button>}</div>
         <ErrorLine value={error} /><Notice value={notice} />
         {!batch && <Card className="panel"><CardContent><form className="inline-form" onSubmit={(e) => { e.preventDefault(); const id = batchId.trim(); setPage(1); if (id === activeBatchId) void load(id); else setActiveBatchId(id); }}><Input value={batchId} onChange={(e) => setBatchId(e.target.value)} placeholder="批次 ID" /><Button type="submit">加载</Button></form></CardContent></Card>}
         {batch && <Card className="panel table-panel">
@@ -864,7 +897,7 @@ function PricePdfImportPage(): React.JSX.Element {
       setUploading(false);
     }
   }
-  return <Shell><main className="workspace"><div className="workspace-heading"><div><h1>PDF 价格表导入</h1><p>解析成价格草稿后，必须逐行审核并发布。</p></div></div><ErrorLine value={error} /><Card className="panel"><CardContent><form className="upload-form" onSubmit={upload}><label>价格表 PDF<Input type="file" name="file" accept="application/pdf,.pdf" required /></label><Button type="submit" disabled={uploading}>{uploading ? <Loader2 className="spin" /> : <Upload />}解析为草稿</Button></form></CardContent></Card></main></Shell>;
+  return <Shell><main className="workspace"><div className="workspace-heading"><div><span className="page-kicker">内容管理</span><h1>PDF 价格表导入</h1><p>解析成价格草稿后，必须逐行审核并发布。</p></div></div><ErrorLine value={error} /><Card className="panel"><CardContent><form className="upload-form" onSubmit={upload}><label>价格表 PDF<Input type="file" name="file" accept="application/pdf,.pdf" required /></label><Button type="submit" disabled={uploading}>{uploading ? <Loader2 className="spin" /> : <Upload />}解析为草稿</Button></form></CardContent></Card></main></Shell>;
 }
 
 function splitPriceText(value: string): string[] {
@@ -956,7 +989,7 @@ function PricePdfReviewPage(): React.JSX.Element {
     <Shell>
       <main className="workspace price-pdf-workspace table-workspace">
         <div className="workspace-heading">
-          <div><h1>审核 PDF 价格表</h1><p>{state ? `版本 ${state.version.id} / ${state.version.parserType} / ${state.version.status}` : "加载中"}</p></div>
+          <div><span className="page-kicker">内容管理</span><h1>审核 PDF 价格表</h1><p>{state ? `版本 ${state.version.id} / ${state.version.parserType} / ${state.version.status}` : "加载中"}</p></div>
           <div className="heading-actions">
             {state?.version.status !== "published" && <Button onClick={() => void publish()}><CheckCircle2 />人工确认并发布</Button>}
             <Button variant="outline" onClick={() => void reparse()}><RefreshCcw />重新解析</Button>
@@ -1043,7 +1076,7 @@ function FaqsPage(): React.JSX.Element {
     <Shell>
       <main className="workspace faq-workspace table-workspace">
         <div className="workspace-heading faq-heading">
-          <div><h1>常见问题</h1><p>维护客服检索使用的标准问答，让每次回复都保持一致。</p></div>
+          <div><span className="page-kicker">内容管理</span><h1>常见问题</h1><p>维护客服检索使用的标准问答，让每次回复都保持一致。</p></div>
           <div className="faq-heading-actions">
             <Button onClick={() => setEditing({ id: 0, question: "", answer: "", status: "active", productCode: null })}><Plus />新增问答</Button>
           </div>
@@ -1103,7 +1136,7 @@ function EscalationsPage(): React.JSX.Element {
   return (
     <Shell>
       <main className="workspace escalations-workspace table-workspace">
-        <div className="workspace-heading escalations-heading"><div><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={status === "pending" && total > 0 ? "warning" : "secondary"}>{total} 条当前结果</UiBadge></div>
+        <div className="workspace-heading escalations-heading"><div><span className="page-kicker">工作台</span><h1>人工转接</h1><p>需要人工判断的客户会话，会在这里等待接管。</p></div><UiBadge variant={status === "pending" && total > 0 ? "warning" : "secondary"}>{total} 条当前结果</UiBadge></div>
         <ErrorLine value={error} />
         <Card className="panel escalations-panel table-panel">
           <CardHeader className="escalations-header"><div><CardTitle>接管队列</CardTitle><p>默认按最早创建时间排列，优先处理等待最久的会话</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索用户或转接原因" status={status} onStatusChange={(value) => { setPage(1); setStatus(value); }} statusOptions={[{ value: "pending", label: "待接管" }, { value: "handled", label: "已处理" }, { value: "", label: "全部状态" }]} /></CardHeader>
@@ -1117,16 +1150,25 @@ function EscalationsPage(): React.JSX.Element {
 
 function SettingsPage(): React.JSX.Element {
   const [settings, setSettings] = useState<SettingsState | null>(null);
+  const [channels, setChannels] = useState<ChannelStatus[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  useEffect(() => { void request<SettingsState>("/admin/api/settings").then(setSettings).catch((e: Error) => setError(e.message)); }, []);
+  useEffect(() => {
+    void Promise.all([
+      request<SettingsState>("/admin/api/settings"),
+      request<{ channels: ChannelStatus[] }>("/admin/api/channels"),
+    ]).then(([nextSettings, nextChannels]) => {
+      setSettings(nextSettings);
+      setChannels(nextChannels.channels);
+    }).catch((e: Error) => setError(e.message));
+  }, []);
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const next = await request<SettingsState>("/admin/api/settings", { method: "PUT", ...json(Object.fromEntries(new FormData(event.currentTarget))) });
     setSettings(next);
     setNotice("设置已保存。");
   }
-  return <Shell><main className="workspace"><div className="workspace-heading"><div><h1>系统设置</h1><p>保存后立即更新客服调度和全局策略。</p></div></div><ErrorLine value={error} /><Notice value={notice} />{settings && <Card className="panel"><CardContent><form className="admin-form" onSubmit={save}><label>店铺名称<input name="shopName" defaultValue={settings.shopName} /></label><label>消息合并窗口(ms)<input name="debounceMs" type="number" min="0" defaultValue={settings.debounceMs} /></label><label>回复延迟下限(ms)<input name="delayMinMs" type="number" min="0" defaultValue={settings.delayMinMs} /></label><label>回复延迟上限(ms)<input name="delayMaxMs" type="number" min="0" defaultValue={settings.delayMaxMs} /></label><label className="wide">全局回复策略<textarea name="replyStrategy" defaultValue={settings.replyStrategy} /></label><label className="wide">多轮对话策略<textarea name="multiTurnStrategy" defaultValue={settings.multiTurnStrategy} /></label><div className="form-actions"><Button type="submit">保存设置</Button></div></form></CardContent></Card>}</main></Shell>;
+  return <Shell><main className="workspace settings-workspace"><div className="workspace-heading"><div><span className="page-kicker">系统</span><h1>系统设置</h1><p>查看消息通道状态，并管理即时生效的客服调度和全局策略。</p></div></div><ErrorLine value={error} /><Notice value={notice} />{channels.length > 0 && <Card className="panel channel-status-panel"><CardHeader><div><CardTitle>消息通道</CardTitle><p>Meta 正式通道与 QR 通道共用同一套客户 Agent 和业务数据</p></div></CardHeader><CardContent className="channel-status-grid">{channels.map((channel) => { const healthy = channel.state === "open" || channel.state === "connected" || channel.state === "configured"; return <section className="channel-status-item" key={`${channel.channel}:${channel.accountId}`}><div className="channel-status-heading"><div><strong>{channel.label}</strong><span>{channel.accountId}</span></div><StatusBadge tone={healthy ? "good" : channel.configured ? "warn" : "bad"}>{healthy ? "可用" : channel.state}</StatusBadge></div><dl><div><dt>接入方式</dt><dd>{channel.channel === "meta" ? "Meta Cloud API" : "WhatsApp QR"}</dd></div><div><dt>最近事件</dt><dd>{whenText(channel.lastEventAt)}</dd></div></dl>{channel.error && <p className="channel-status-error">{channel.error}</p>}</section>; })}</CardContent></Card>}{settings && <Card className="panel"><CardHeader><div><CardTitle>回复策略</CardTitle><p>保存后重建客户会话，使新策略立即生效</p></div></CardHeader><CardContent><form className="admin-form" onSubmit={save}><label>店铺名称<input name="shopName" defaultValue={settings.shopName} /></label><label>消息合并窗口(ms)<input name="debounceMs" type="number" min="0" defaultValue={settings.debounceMs} /></label><label>回复延迟下限(ms)<input name="delayMinMs" type="number" min="0" defaultValue={settings.delayMinMs} /></label><label>回复延迟上限(ms)<input name="delayMaxMs" type="number" min="0" defaultValue={settings.delayMaxMs} /></label><label className="wide">全局回复策略<textarea name="replyStrategy" defaultValue={settings.replyStrategy} /></label><label className="wide">多轮对话策略<textarea name="multiTurnStrategy" defaultValue={settings.multiTurnStrategy} /></label><div className="form-actions"><Button type="submit">保存设置</Button></div></form></CardContent></Card>}</main></Shell>;
 }
 
 function LoginPage(): React.JSX.Element {
