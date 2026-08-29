@@ -48,6 +48,13 @@ export interface AppConfig {
     phoneNumberId: string | undefined;
     appSecret: string | undefined;
   };
+  /** Optional self-hosted QR channel. The official Meta channel remains enabled. */
+  evolution: {
+    baseUrl: string;
+    apiKey: string;
+    instance: string;
+    webhookToken: string;
+  } | undefined;
 }
 
 type Env = Record<string, string | undefined>;
@@ -124,6 +131,32 @@ function required(env: Env, key: string): string {
   return value;
 }
 
+function optionalEvolutionConfig(env: Env): AppConfig["evolution"] {
+  if (env.EVOLUTION_ENABLED !== "true") return undefined;
+
+  const baseUrl = required(env, "EVOLUTION_BASE_URL").replace(/\/+$/u, "");
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(baseUrl);
+  } catch {
+    throw new Error(`EVOLUTION_BASE_URL 不是有效 URL,当前值: ${baseUrl}`);
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error("EVOLUTION_BASE_URL 只支持 http/https");
+  }
+
+  const webhookToken = required(env, "EVOLUTION_WEBHOOK_TOKEN");
+  if (webhookToken.length < 16) {
+    throw new Error("EVOLUTION_WEBHOOK_TOKEN 至少 16 个字符");
+  }
+  return {
+    baseUrl,
+    apiKey: required(env, "EVOLUTION_API_KEY"),
+    instance: required(env, "EVOLUTION_INSTANCE"),
+    webhookToken,
+  };
+}
+
 export function loadConfig(env: Env): AppConfig {
   const portRaw = env.PORT ?? "3000";
   const port = Number(portRaw);
@@ -180,5 +213,6 @@ export function loadConfig(env: Env): AppConfig {
       phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID,
       appSecret: env.WHATSAPP_APP_SECRET,
     },
+    evolution: optionalEvolutionConfig(env),
   };
 }

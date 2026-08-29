@@ -85,6 +85,17 @@ export interface AdminOptions {
     };
   };
   faqIndex?: { provider: import("../domain/embeddings.js").EmbeddingProvider; semanticIndex: AsyncSemanticIndex };
+  channelStatuses?(): Promise<AdminChannelStatus[]>;
+}
+
+export interface AdminChannelStatus {
+  channel: "meta" | "evolution";
+  accountId: string;
+  label: string;
+  configured: boolean;
+  state: string;
+  lastEventAt?: number;
+  error?: string;
 }
 
 const MAX_KNOWLEDGE_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -145,6 +156,13 @@ function rulesToText(rules: PriceRule[]): string {
 
 function multilineHtml(value: unknown): string {
   return escapeHtml(value).replace(/\r\n?|\n/gu, "<br>");
+}
+
+function normalizeConversationResetKey(raw: string): string | undefined {
+  const phone = raw.replace(/[+\s()-]/gu, "");
+  if (/^\d{6,20}$/u.test(phone)) return phone;
+  if (/^evolution:[^:\s]{1,120}:[^\s]{3,240}$/u.test(raw)) return raw;
+  return undefined;
 }
 
 export async function createAdminApp(options: AdminOptions): Promise<Hono> {
@@ -449,6 +467,9 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/api/metrics/retrieval", (c) => c.json(retrievalStats()));
 
   app.get("/admin/api/settings", async (c) => c.json(await getAllSettings(db)));
+  app.get("/admin/api/channels", async (c) => c.json({
+    channels: await options.channelStatuses?.() ?? [],
+  }));
   app.put("/admin/api/settings", async (c) => {
     const body = await c.req.json<Partial<Record<SettingKey, unknown>>>();
     const numeric: SettingKey[] = ["delayMinMs", "delayMaxMs", "debounceMs"];
@@ -464,8 +485,8 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   });
 
   app.post("/admin/api/conversations/:waId/reset", async (c) => {
-    const waId = c.req.param("waId").replace(/[+\s()-]/gu, "");
-    if (!/^\d{6,20}$/u.test(waId)) return c.json({ error: "请输入有效的 WhatsApp 手机号" }, 400);
+    const waId = normalizeConversationResetKey(c.req.param("waId"));
+    if (!waId) return c.json({ error: "请输入有效的 WhatsApp 会话标识" }, 400);
     const deletedMessages = await clearConversationHistory(db, waId);
     await options.onConversationReset?.(waId);
     return c.json({ waId, deletedMessages });

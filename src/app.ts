@@ -1,10 +1,13 @@
 import { Hono } from "hono";
+import { timingSafeEqual } from "node:crypto";
 import type { AppConfig } from "./config.js";
 import { createLogger } from "./log.js";
 import { verifySubscription } from "./channel/verify.js";
 import { verifyWebhookSignature } from "./channel/signature.js";
 import { createWamidDedup } from "./channel/dedup.js";
 import { parseInboundMessages, type InboundTextMessage } from "./channel/inbound.js";
+import { parseEvolutionWebhook } from "./channel/evolution.js";
+import { idempotencyKeyFor, type NormalizedInboundMessage } from "./channel/types.js";
 
 /** Meta 的 webhook 载荷远小于此;超出一律拒收,避免被当成上传接口 */
 const MAX_PAYLOAD_BYTES = 3 * 1024 * 1024;
@@ -16,7 +19,26 @@ export interface AppDeps {
    * before handing it to the dispatcher. Typing this `void` let an unawaited
    * async implementation type-check, which is exactly how the bug below crept in.
    */
-  onMessage(message: InboundTextMessage): void | Promise<void>;
+  onMessage(message: NormalizedInboundMessage): void | Promise<void>;
+  onEvolutionStatus?(instance: string, state: string): void | Promise<void>;
+}
+
+function authenticatedBearer(header: string | undefined, expected: string): boolean {
+  if (!header?.startsWith("Bearer ")) return false;
+  const actualBuffer = Buffer.from(header.slice(7));
+  const expectedBuffer = Buffer.from(expected);
+  return actualBuffer.length === expectedBuffer.length && timingSafeEqual(actualBuffer, expectedBuffer);
+}
+
+function normalizeMetaMessage(message: InboundTextMessage, accountId: string): NormalizedInboundMessage {
+  return {
+    ...message,
+    channel: "meta",
+    accountId,
+    externalUserId: message.waId,
+    displayPhone: message.waId,
+    idempotencyKey: idempotencyKeyFor("meta", accountId, message.wamid),
+  };
 }
 
 export function createApp(config: AppConfig, deps: AppDeps = { onMessage: () => {} }): Hono {
@@ -84,7 +106,10 @@ export function createApp(config: AppConfig, deps: AppDeps = { onMessage: () => 
         // 200 with the message neither queued nor durably recorded, and any
         // failure escaped the catch below as an unhandled rejection. Awaiting
         // costs two inserts — the model turn itself still runs off-handler.
-        await deps.onMessage(message);
+        await deps.onMessage(normalizeMetaMessage(
+          message,
+          message.accountId ?? config.whatsapp.phoneNumberId ?? "legacy-meta",
+        ));
       }
     } catch (error) {
       // 解析或派发失败都只记录:回 500 会招来 Meta 的重试风暴
@@ -93,6 +118,48 @@ export function createApp(config: AppConfig, deps: AppDeps = { onMessage: () => 
 
     return c.text("ok", 200);
   });
+
+  if (config.evolution) {
+    app.post("/webhook/evolution", async (c) => {
+      if (!authenticatedBearer(c.req.header("authorization"), config.evolution!.webhookToken)) {
+        log.warn("Evolution webhook authentication rejected");
+        return c.text("unauthorized", 401);
+      }
+
+      const raw = await c.req.text();
+      if (Buffer.byteLength(raw, "utf8") > MAX_PAYLOAD_BYTES) {
+        log.warn({ bytes: raw.length }, "Evolution webhook payload too large");
+        return c.text("payload too large", 413);
+      }
+
+      // Evolution retries failed webhooks. Unlike Meta's mandated always-200
+      // path, durable database idempotency lets us return 503 when persistence
+      // fails without creating repeated Agent turns.
+      try {
+        const parsed = parseEvolutionWebhook(JSON.parse(raw) as unknown);
+        if (parsed.instance && parsed.instance !== config.evolution!.instance) {
+          log.warn({ instance: parsed.instance }, "Evolution webhook instance ignored");
+          return c.text("ok", 200);
+        }
+        if (parsed.instance && parsed.connectionState) {
+          await deps.onEvolutionStatus?.(parsed.instance, parsed.connectionState);
+        }
+        for (const message of parsed.messages) {
+          log.info({
+            channel: "evolution",
+            instance: message.accountId,
+            waId: message.waId,
+            wamid: message.wamid,
+          }, "inbound message");
+          await deps.onMessage(message);
+        }
+      } catch (error) {
+        log.error({ err: error }, "Evolution webhook dispatch failed; requesting retry");
+        return c.text("retry later", 503);
+      }
+      return c.text("ok", 200);
+    });
+  }
 
   return app;
 }

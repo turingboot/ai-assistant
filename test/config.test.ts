@@ -53,6 +53,33 @@ describe("loadConfig", () => {
     const config = loadConfig(minimalEnv);
     expect(config.whatsapp.accessToken).toBeUndefined();
     expect(config.whatsapp.appSecret).toBeUndefined();
+    expect(config.evolution).toBeUndefined();
+  });
+
+  it("enables Evolution only with a complete, authenticated configuration", () => {
+    const config = loadConfig({
+      ...minimalEnv,
+      EVOLUTION_ENABLED: "true",
+      EVOLUTION_BASE_URL: "http://evolution.internal:8080/",
+      EVOLUTION_API_KEY: "evolution-api-key",
+      EVOLUTION_INSTANCE: "customer-service-qr",
+      EVOLUTION_WEBHOOK_TOKEN: "webhook-token-at-least-16",
+    });
+    expect(config.evolution).toEqual({
+      baseUrl: "http://evolution.internal:8080",
+      apiKey: "evolution-api-key",
+      instance: "customer-service-qr",
+      webhookToken: "webhook-token-at-least-16",
+    });
+    expect(() => loadConfig({ ...minimalEnv, EVOLUTION_ENABLED: "true" })).toThrow(/EVOLUTION_BASE_URL/);
+    expect(() => loadConfig({
+      ...minimalEnv,
+      EVOLUTION_ENABLED: "true",
+      EVOLUTION_BASE_URL: "http://evolution.internal:8080",
+      EVOLUTION_API_KEY: "key",
+      EVOLUTION_INSTANCE: "instance",
+      EVOLUTION_WEBHOOK_TOKEN: "short",
+    })).toThrow(/至少 16/);
   });
 
   it("requires a non-default admin username and strong password together", () => {
