@@ -1,9 +1,17 @@
 import type { SqlClient } from "../../db/postgres.js";
 import type { StoredMessage } from "../conversations.js";
+import type { ChannelAddress, ChannelKind } from "../../channel/types.js";
 
 interface ConversationRow {
   last_inbound_at: string | null;
   last_inbound_wamid: string | null;
+}
+
+interface ConversationAddressRow {
+  channel: ChannelKind;
+  account_id: string;
+  external_user_id: string;
+  display_phone: string | null;
 }
 
 interface MessageRow {
@@ -78,30 +86,85 @@ export function sessionRebuildMessageLimit(replayLimit: number): number {
 /** PostgreSQL equivalent of the conversation repository. */
 export async function recordInbound(
   db: SqlClient,
-  input: { waId: string; wamid: string; text: string; ts: number },
-): Promise<void> {
+  input: {
+    waId: string;
+    wamid: string;
+    text: string;
+    ts: number;
+    idempotencyKey?: string;
+    channel?: ChannelKind;
+    accountId?: string;
+    externalUserId?: string;
+    displayPhone?: string;
+  },
+): Promise<boolean> {
   const now = Date.now();
+  const channel = input.channel ?? "meta";
+  const accountId = input.accountId ?? "legacy-meta";
+  const externalUserId = input.externalUserId ?? input.waId;
   await db.query(
-    `INSERT INTO conversations (wa_id, last_inbound_at, last_inbound_wamid, created_at)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO conversations (
+       wa_id, last_inbound_at, last_inbound_wamid, created_at,
+       channel, account_id, external_user_id, display_phone
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (wa_id) DO UPDATE SET
        last_inbound_at = EXCLUDED.last_inbound_at,
-       last_inbound_wamid = EXCLUDED.last_inbound_wamid`,
-    [input.waId, input.ts, input.wamid, now],
+       last_inbound_wamid = EXCLUDED.last_inbound_wamid,
+       channel = EXCLUDED.channel,
+       account_id = EXCLUDED.account_id,
+       external_user_id = EXCLUDED.external_user_id,
+       display_phone = COALESCE(EXCLUDED.display_phone, conversations.display_phone)`,
+    [
+      input.waId,
+      input.ts,
+      input.wamid,
+      now,
+      channel,
+      accountId,
+      externalUserId,
+      input.displayPhone ?? null,
+    ],
   );
-  await db.query(
-    `INSERT INTO messages (wa_id, wamid, direction, text, ts)
-     VALUES ($1, $2, 'in', $3, $4)
+  const inserted = await db.query(
+    `INSERT INTO messages (
+       wa_id, wamid, direction, text, ts, external_message_id, delivery_status
+     )
+     VALUES ($1, $2, 'in', $3, $4, $5, 'received')
      ON CONFLICT (wamid) DO NOTHING`,
-    [input.waId, input.wamid, input.text, input.ts],
+    [input.waId, input.idempotencyKey ?? input.wamid, input.text, input.ts, input.wamid],
+  );
+  return (inserted.rowCount ?? 0) > 0;
+}
+
+export async function recordOutbound(
+  db: SqlClient,
+  input: { waId: string; text: string; providerMessageId?: string },
+): Promise<void> {
+  await db.query(
+    `INSERT INTO messages (
+       wa_id, wamid, direction, text, ts, provider_message_id, delivery_status
+     ) VALUES ($1, NULL, 'out', $2, $3, $4, 'sent')`,
+    [input.waId, input.text, Date.now(), input.providerMessageId ?? null],
   );
 }
 
-export async function recordOutbound(db: SqlClient, input: { waId: string; text: string }): Promise<void> {
-  await db.query(
-    "INSERT INTO messages (wa_id, wamid, direction, text, ts) VALUES ($1, NULL, 'out', $2, $3)",
-    [input.waId, input.text, Date.now()],
-  );
+export async function getConversationAddress(
+  db: SqlClient,
+  conversationKey: string,
+): Promise<ChannelAddress | undefined> {
+  const row = (await db.query<ConversationAddressRow>(
+    `SELECT channel, account_id, external_user_id, display_phone
+     FROM conversations WHERE wa_id = $1`,
+    [conversationKey],
+  )).rows[0];
+  if (!row) return undefined;
+  return {
+    channel: row.channel,
+    accountId: row.account_id,
+    externalUserId: row.external_user_id,
+    ...(row.display_phone ? { displayPhone: row.display_phone } : {}),
+  };
 }
 
 /** One tool call and its result, kept in transcript order so a rebuild can replay the pair. */

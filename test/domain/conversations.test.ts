@@ -3,6 +3,7 @@ import { createPostgresTestDatabase } from "../helpers/postgres.js";
 import type { Database } from "../../src/db/database.js";
 import {
   getCompletedConversationHistory,
+  getConversationAddress,
   clearConversationHistory,
   recordInbound,
   recordOutbound,
@@ -45,5 +46,34 @@ describe("getCompletedConversationHistory", () => {
     await expect(clearConversationHistory(db, "reset-a")).resolves.toBe(2);
     await expect(getCompletedConversationHistory(db, "reset-a")).resolves.toEqual([]);
     await expect(getCompletedConversationHistory(db, "reset-b")).resolves.toHaveLength(2);
+  });
+});
+
+describe("channel-aware persistence", () => {
+  it("stores an Evolution address and deduplicates by the cross-channel key", async () => {
+    const input = {
+      waId: "evolution:qr-one:8613800001111@s.whatsapp.net",
+      wamid: "provider-message-1",
+      idempotencyKey: "evolution:qr-one:provider-message-1",
+      channel: "evolution" as const,
+      accountId: "qr-one",
+      externalUserId: "8613800001111@s.whatsapp.net",
+      displayPhone: "8613800001111",
+      text: "hello",
+      ts: Date.now(),
+    };
+    await expect(recordInbound(db, input)).resolves.toBe(true);
+    await expect(recordInbound(db, input)).resolves.toBe(false);
+    await expect(getConversationAddress(db, input.waId)).resolves.toEqual({
+      channel: "evolution",
+      accountId: "qr-one",
+      externalUserId: "8613800001111@s.whatsapp.net",
+      displayPhone: "8613800001111",
+    });
+    const count = await db.query<{ count: string }>(
+      "SELECT COUNT(*) AS count FROM messages WHERE wa_id = $1",
+      [input.waId],
+    );
+    expect(Number(count.rows[0]?.count)).toBe(1);
   });
 });
