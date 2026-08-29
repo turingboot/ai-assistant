@@ -13,6 +13,12 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts && npm cache clean --force
 
+# Python/OCR 依赖单独成层。只有 requirements 变化时才重新创建虚拟环境，
+# 日常修改 TypeScript、迁移或 Admin UI 都直接复用这个耗时层。
+COPY scripts/requirements-price-pdf.txt scripts/requirements-knowledge-ocr.txt ./scripts/
+RUN python3 -m venv /app/.venv \
+  && /app/.venv/bin/pip install --no-cache-dir -r scripts/requirements-price-pdf.txt -r scripts/requirements-knowledge-ocr.txt
+
 # 应用代码 + 库迁移 + seed + 启动脚本 + admin UI 构建配置
 COPY src ./src
 COPY db ./db
@@ -21,9 +27,7 @@ COPY tsconfig.json ./
 COPY tsconfig.admin.json ./
 COPY vite.admin.config.ts ./
 
-RUN python3 -m venv /app/.venv \
-  && /app/.venv/bin/pip install --no-cache-dir -r scripts/requirements-price-pdf.txt -r scripts/requirements-knowledge-ocr.txt \
-  && mkdir -p /app/data \
+RUN mkdir -p /app/data \
   && npm run admin:build \
   && sed -i 's/\r$//' /app/scripts/startup.sh \
   && chmod +x /app/scripts/startup.sh /app/scripts/deploy-local.sh
