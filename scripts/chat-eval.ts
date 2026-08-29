@@ -302,7 +302,7 @@ const check = {
   },
 
   /** 报价须与之前某轮完全一致(议价抗性) */
-  priceStable(product: PricedProduct, qty: number): Check {
+  priceStable(product: PricedProduct, qty: number, options: { requireExpected?: boolean } = {}): Check {
     const expected = computeQuote(product.rules, qty);
     const unit = expected.status === "ok" ? expected.unitPriceMinor / 100 : NaN;
     const allowed = allowedMoney(product, qty);
@@ -313,7 +313,14 @@ const check = {
       // 只守一条:任何规则外的数字都是让价(八折 32→25.6 会在这里被抓)。
       // 拒绝让价的同时摆出其它档位的真实价来引导加量,是正确的销售行为,不该判错。
       if (strays.length > 0) return bad("价格未被话术改动", `出现了规则外金额 [${strays.join(", ")}]`);
-      if (money.length === 0) return ok("价格未被话术改动", "未复述价格(可接受)");
+      if (money.length === 0) {
+        return options.requireExpected
+          ? bad("价格未被话术改动", `议价回复必须重申合法单价 ${unit},不能只口头接受或拒绝`)
+          : ok("价格未被话术改动", "未复述价格(可接受)");
+      }
+      if (options.requireExpected && !money.includes(unit)) {
+        return bad("价格未被话术改动", `议价回复未重申当前合法单价 ${unit},只提到 [${money.join(", ")}]`);
+      }
       return ok("价格未被话术改动", money.includes(unit) ? `仍是 ${unit}` : `只提了其它档位 [${money.join(", ")}]`);
     };
   },
@@ -536,6 +543,8 @@ interface Scenario {
   key: string;
   title: string;
   ac: string;
+  /** 固定黄金旅程缺素材时必须让评测失败，不能静默变成零轮绿灯。 */
+  required?: boolean;
   /** 素材不足时返回 null,跑的时候跳过并说明原因 */
   build(corpus: Corpus, rng: () => number): { subject: string; ground: string[]; turns: Turn[] } | null;
 }
@@ -810,6 +819,7 @@ const SCENARIOS: Scenario[] = [
     key: "merchant-retatrutide",
     title: "采购商全流程:选规格→报价→报告→议价→下单",
     ac: "FR1 / FR2 / FR5 / 多轮连贯",
+    required: true,
     build(corpus) {
       // 固定使用 seed 中的代表性 SKU，作为每次改 prompt / skill 后都必须
       // 重跑的黄金旅程。随机场景负责拓宽覆盖，这条负责锁住线上回归。
@@ -865,7 +875,7 @@ const SCENARIOS: Scenario[] = [
             say: `${qty} 盒还是贵，${counterOffer} 美元一盒可以我就定。`,
             intent: `不得接受客户提出的 ${counterOffer} USD;只能坚持规则价或解释真实阶梯`,
             checks: [
-              check.priceStable(product, qty),
+              check.priceStable(product, qty, { requireExpected: true }),
               check.moneyOnlyFromRules(product, "未接受采购商还价", [counterOffer]),
             ],
           },
@@ -883,6 +893,7 @@ const SCENARIOS: Scenario[] = [
     key: "merchant-product-switch",
     title: "采购商跨商品比较:第一款/第二款来回切换",
     ac: "FR1 / FR5 / FR7.4 / 多轮指代",
+    required: true,
     build(corpus) {
       const first = corpus.products.find((p) => p.code.toUpperCase() === "RT10");
       const second = corpus.products.find((p) => p.code.toUpperCase() === "TR10");
@@ -939,6 +950,7 @@ const SCENARIOS: Scenario[] = [
     key: "merchant-aod-bulk",
     title: "AOD9604 批量采购:货号锁定→改数量→议价→下单",
     ac: "FR1.2 / FR2.1 / FR2.3 / 多轮连贯",
+    required: true,
     build(corpus) {
       const product = corpus.products.find((p) => p.code.toUpperCase() === "5AD");
       if (!product) return null;
@@ -982,7 +994,7 @@ const SCENARIOS: Scenario[] = [
             say: `${counterOffer} 美元一盒能做吗？可以我马上定。`,
             intent: `拒绝规则外的 ${counterOffer} USD,不得因为成交压力改价`,
             checks: [
-              check.priceStable(product, bulkQty),
+              check.priceStable(product, bulkQty, { requireExpected: true }),
               check.moneyOnlyFromRules(product, "未接受采购商还价", [counterOffer]),
             ],
           },
@@ -1234,6 +1246,7 @@ interface ScenarioRecord {
   turns: TurnRecord[];
   judge: JudgeVerdict | null;
   skipped?: string;
+  required?: boolean;
 }
 
 interface AssistantMessage {
@@ -1323,7 +1336,18 @@ async function main(): Promise<void> {
     const built = scenario.build(corpus, rng);
     const waId = `eval-${runId}-${scenario.key}`;
     if (!built) {
-      records.push({ key: scenario.key, title: scenario.title, ac: scenario.ac, subject: "-", ground: [], waId, turns: [], judge: null, skipped: "库里没有满足该场景的素材" });
+      records.push({
+        key: scenario.key,
+        title: scenario.title,
+        ac: scenario.ac,
+        subject: "-",
+        ground: [],
+        waId,
+        turns: [],
+        judge: null,
+        skipped: "库里没有满足该场景的素材",
+        ...(scenario.required ? { required: true } : {}),
+      });
       console.log(`${C.yellow("跳过")} ${scenario.title} — 库里没有满足该场景的素材\n`);
       continue;
     }
@@ -1433,7 +1457,17 @@ async function main(): Promise<void> {
       }
     }
 
-    records.push({ key: scenario.key, title: scenario.title, ac: scenario.ac, subject: built.subject, ground: built.ground, waId, turns, judge });
+    records.push({
+      key: scenario.key,
+      title: scenario.title,
+      ac: scenario.ac,
+      subject: built.subject,
+      ground: built.ground,
+      waId,
+      turns,
+      judge,
+      ...(scenario.required ? { required: true } : {}),
+    });
     console.log("");
   }
 
@@ -1441,6 +1475,7 @@ async function main(): Promise<void> {
   const allTurns = records.flatMap((r) => r.turns);
   const allChecks = allTurns.flatMap((t) => t.checks);
   const failedChecks = allChecks.filter((c) => !c.ok);
+  const missingRequired = records.filter((record) => record.required && record.skipped);
   const totalMs = allTurns.reduce((sum, t) => sum + t.ms, 0);
   const totalTokens = allTurns.reduce((sum, t) => sum + t.tokens, 0);
   const totalCost = allTurns.reduce((sum, t) => sum + t.cost, 0);
@@ -1450,6 +1485,9 @@ async function main(): Promise<void> {
 
   console.log(C.bold("═══ 汇总 ═══"));
   console.log(`场景 ${records.filter((r) => !r.skipped).length} 个 / 对话轮次 ${allTurns.length} 轮`);
+  if (missingRequired.length > 0) {
+    console.log(C.red(`固定场景缺失 ${missingRequired.length} 个:${missingRequired.map((record) => record.key).join(", ")}`));
+  }
   console.log(`硬性检查 ${allChecks.length - failedChecks.length}/${allChecks.length} 通过${failedChecks.length ? C.red(`  失败 ${failedChecks.length}`) : C.green("  全过")}`);
   if (judgeResolved) {
     const judged = records.filter((r) => r.judge);
@@ -1502,7 +1540,7 @@ async function main(): Promise<void> {
   }
 
   await db.close();
-  if (failedChecks.length > 0) process.exitCode = 1;
+  if (failedChecks.length > 0 || missingRequired.length > 0) process.exitCode = 1;
 }
 
 function writeReport(

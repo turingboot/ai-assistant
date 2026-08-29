@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EvolutionClient } from "../../src/channel/evolution.js";
 import { loadConfig } from "../../src/config.js";
 import type { Database } from "../../src/db/database.js";
-import { getRecentMessages } from "../../src/domain/postgres/conversations.js";
+import {
+  getRecentMessages,
+  listPendingInboundMessages,
+  recordInbound,
+} from "../../src/domain/postgres/conversations.js";
+import { upsertChannelInstanceStatus } from "../../src/domain/postgres/channels.js";
 import { createRuntime, type Runtime } from "../../src/runtime.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 import { createPostgresTestDatabase } from "../helpers/postgres.js";
@@ -111,6 +116,29 @@ function metaPayload(id: string, text: string): string {
 }
 
 describe("Meta + Evolution dual-channel pipeline", () => {
+  it("replays an inbound row left unprocessed by a previous process", async () => {
+    await recordInbound(db, {
+      waId: QR_KEY,
+      wamid: "qr-recover-1",
+      idempotencyKey: "evolution:qr-one:qr-recover-1",
+      channel: "evolution",
+      accountId: "qr-one",
+      externalUserId: "8613800001111@s.whatsapp.net",
+      displayPhone: "8613800001111",
+      text: "进程退出前已入库",
+      ts: Date.now(),
+    });
+
+    const h = await harness();
+    await h.runtime.dispatcher.drain();
+
+    expect(h.qrSent).toEqual([{
+      to: "8613800001111@s.whatsapp.net",
+      text: "QR 第一轮",
+    }]);
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
+  });
+
   it("routes replies correctly, keeps QR continuity, and durably deduplicates retries", async () => {
     const h = await harness();
     const postQr = (id: string, text: string) => h.runtime.app.request("/webhook/evolution", {
@@ -146,5 +174,49 @@ describe("Meta + Evolution dual-channel pipeline", () => {
     expect(h.qrSent).toHaveLength(2);
     expect(await getRecentMessages(db, "8613800001111", 10)).toHaveLength(2);
   });
-});
 
+  it("reports the current Evolution probe failure instead of a stale open state", async () => {
+    await upsertChannelInstanceStatus(db, {
+      channel: "evolution",
+      accountId: "qr-one",
+      state: "open",
+    });
+    const config = loadConfig({
+      MODEL: "faux/faux-model",
+      WHATSAPP_VERIFY_TOKEN: "meta-verify",
+      WHATSAPP_APP_SECRET: META_SECRET,
+      WHATSAPP_ACCESS_TOKEN: "meta-token",
+      WHATSAPP_PHONE_NUMBER_ID: "meta-phone-one",
+      EVOLUTION_ENABLED: "true",
+      EVOLUTION_BASE_URL: "http://evolution.internal:8080",
+      EVOLUTION_API_KEY: "evolution-key",
+      EVOLUTION_INSTANCE: "qr-one",
+      EVOLUTION_WEBHOOK_TOKEN: EVOLUTION_TOKEN,
+    });
+    const faux = createFauxBrainModel();
+    const runtime = await createRuntime({
+      config,
+      db,
+      shopName: "测试商城",
+      adminPassword: "status-pass",
+      modelFor: () => ({ model: faux.model, modelRuntime: faux.modelRuntime }),
+      graph: async () => ({ messageId: "unused" }),
+      evolution: {
+        instance: "qr-one",
+        sendText: async () => ({ sent: true }),
+        connectionStatus: async () => {
+          throw new Error("Evolution timeout");
+        },
+      },
+    });
+    const authorization = `Basic ${Buffer.from("admin:status-pass").toString("base64")}`;
+
+    const response = await runtime.app.request("/admin/api/channels", {
+      headers: { authorization },
+    });
+    const body = await response.json() as { channels: Array<{ channel: string; state: string; error?: string }> };
+    const evolution = body.channels.find((channel) => channel.channel === "evolution");
+
+    expect(evolution).toMatchObject({ state: "unreachable", error: "Evolution timeout" });
+  });
+});

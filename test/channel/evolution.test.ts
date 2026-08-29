@@ -46,6 +46,36 @@ describe("parseEvolutionWebhook", () => {
     expect(result.messages[0]?.text).toBe("继续，100 个");
   });
 
+  it("unwraps disappearing and view-once message envelopes", () => {
+    const ephemeral = parseEvolutionWebhook(webhook({
+      data: {
+        key: { remoteJid: "8613800002222@s.whatsapp.net", fromMe: false, id: "ephemeral-1" },
+        message: {
+          ephemeralMessage: {
+            message: { extendedTextMessage: { text: "阅后即焚文字" } },
+          },
+        },
+      },
+    }));
+    const nestedViewOnce = parseEvolutionWebhook(webhook({
+      data: {
+        key: { remoteJid: "8613800002222@s.whatsapp.net", fromMe: false, id: "view-once-1" },
+        message: {
+          ephemeralMessage: {
+            message: {
+              viewOnceMessageV2: {
+                message: { conversation: "嵌套文字" },
+              },
+            },
+          },
+        },
+      },
+    }));
+
+    expect(ephemeral.messages[0]?.text).toBe("阅后即焚文字");
+    expect(nestedViewOnce.messages[0]?.text).toBe("嵌套文字");
+  });
+
   it("ignores messages sent by the bot, groups, and non-text payloads", () => {
     for (const data of [
       { key: { remoteJid: "86138@s.whatsapp.net", fromMe: true, id: "a" }, message: { conversation: "self" } },
@@ -105,4 +135,3 @@ describe("createEvolutionClient", () => {
     await expect(client.sendText("8613800001111", "hello")).resolves.toMatchObject({ sent: false });
   });
 });
-

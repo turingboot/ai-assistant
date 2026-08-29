@@ -120,6 +120,27 @@ describe("turn 进行中来消息(pending-merge)", () => {
     expect(h.rec.followUps).toHaveLength(1);
     expect(h.rec.followUps[0]!.text).toContain("补充一句");
   });
+
+  it("成功后一次确认初始消息和 turn 中排队的 followUp", async () => {
+    const h = makeHarness({ turnMs: 60 });
+    const processed: string[][] = [];
+    const d = createDispatcher({
+      brainFor: h.brainFor,
+      send: h.send,
+      typing: h.typing,
+      onProcessed: (messages) => {
+        processed.push(messages.map((message) => message.idempotencyKey!));
+      },
+      settings: { debounceMs: 10, maxConcurrentTurns: 5, ...NO_DELAY },
+    });
+
+    d.enqueue({ waId: "A", text: "第一条", idempotencyKey: "in-1" });
+    await new Promise((r) => setTimeout(r, 40));
+    d.enqueue({ waId: "A", text: "补充一句", idempotencyKey: "in-2" });
+    await d.drain();
+
+    expect(processed).toEqual([["in-1", "in-2"]]);
+  });
 });
 
 describe("跨客户并行(FR7.4 效率)", () => {
@@ -256,6 +277,30 @@ describe("故障隔离", () => {
     d.enqueue({ waId: "A", text: "x" });
     await d.drain();
     expect(sent).toEqual([]);
+  });
+
+  it("turn 失败时不确认入站消息，留给下次启动恢复", async () => {
+    const processed: string[] = [];
+    const d = createDispatcher({
+      brainFor: async () => ({
+        async prompt(): Promise<string> {
+          throw new Error("模型炸了");
+        },
+        async followUp() {},
+        dispose() {},
+      }),
+      send: async () => {},
+      typing: async () => {},
+      onProcessed: (messages) => {
+        processed.push(...messages.map((message) => message.idempotencyKey!));
+      },
+      settings: { debounceMs: 5, maxConcurrentTurns: 5, ...NO_DELAY },
+    });
+
+    d.enqueue({ waId: "A", text: "x", idempotencyKey: "recover-me" });
+    await d.drain();
+
+    expect(processed).toEqual([]);
   });
 });
 

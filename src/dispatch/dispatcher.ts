@@ -40,6 +40,8 @@ export interface DispatcherOptions {
   send(waId: string, text: string): Promise<void>;
   typing(waId: string): Promise<void>;
   settings: DispatcherSettings;
+  /** Acknowledge durable inbound rows only after their turn completes successfully. */
+  onProcessed?(messages: readonly InboundMessage[]): Promise<void> | void;
   onError?(waId: string, error: unknown): void;
 }
 
@@ -47,14 +49,20 @@ export interface InboundMessage {
   waId: string;
   text: string;
   wamid?: string;
+  idempotencyKey?: string;
 }
 
 interface CustomerState {
   /** debounce 缓冲区:窗口内到达的消息 */
-  buffer: string[];
+  buffer: InboundMessage[];
   timer: NodeJS.Timeout | undefined;
   /** 该客户当前是否有 turn 在跑 */
   running: boolean;
+  /** pi 仍在处理 prompt 时才可把新消息交给 followUp。 */
+  acceptingFollowUps: boolean;
+  /** 当前 turn 覆盖的入站消息；followUp 会追加到同一批确认。 */
+  activeMessages: InboundMessage[] | undefined;
+  followUpTasks: Set<Promise<void>>;
 }
 
 export interface Dispatcher {
@@ -68,7 +76,7 @@ export interface Dispatcher {
 }
 
 export function createDispatcher(options: DispatcherOptions): Dispatcher {
-  const { brainFor, send, typing, settings, onError } = options;
+  const { brainFor, send, typing, settings, onProcessed, onError } = options;
 
   const queue = new PQueue({ concurrency: Math.max(1, settings.maxConcurrentTurns) });
   const states = new Map<string, CustomerState>();
@@ -85,7 +93,14 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
   function stateOf(waId: string): CustomerState {
     let state = states.get(waId);
     if (!state) {
-      state = { buffer: [], timer: undefined, running: false };
+      state = {
+        buffer: [],
+        timer: undefined,
+        running: false,
+        acceptingFollowUps: false,
+        activeMessages: undefined,
+        followUpTasks: new Set(),
+      };
       states.set(waId, state);
     }
     return state;
@@ -100,10 +115,12 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
   }
 
   /** 跑一轮:typing → 生成 → 节奏延迟 → 发送 */
-  async function runTurn(waId: string, text: string): Promise<void> {
+  async function runTurn(waId: string, messages: InboundMessage[]): Promise<void> {
     const state = stateOf(waId);
     state.running = true;
+    state.activeMessages = messages;
     const startedAt = Date.now();
+    const text = messages.map((message) => message.text).join("\n").trim();
 
     try {
       await typing(waId).catch(() => {
@@ -111,7 +128,12 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       });
 
       const brain = await brainOf(waId);
+      state.acceptingFollowUps = true;
       const reply = await brain.prompt(text);
+      state.acceptingFollowUps = false;
+      // followUp() queues synchronously in pi, but awaiting the wrappers here
+      // makes the durable acknowledgement boundary explicit if that changes.
+      await Promise.allSettled([...state.followUpTasks]);
 
       if (reply && reply.trim().length > 0) {
         const waitMs = computeReplyDelay({
@@ -124,10 +146,14 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
         }
         await send(waId, reply);
       }
+      await onProcessed?.([...messages]);
     } catch (error) {
       // 单个客户出错不得影响其他客户;也不给客户发半截内容
       onError?.(waId, error);
     } finally {
+      state.acceptingFollowUps = false;
+      state.activeMessages = undefined;
+      state.followUpTasks.clear();
       state.running = false;
       // turn 期间可能又攒了消息(debounce 窗口到期但上一轮还没结束)
       if (state.buffer.length > 0 && state.timer === undefined) {
@@ -142,12 +168,12 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
 
     state.timer = setTimeout(() => {
       state.timer = undefined;
-      const merged = state.buffer.join("\n").trim();
+      const messages = state.buffer;
       state.buffer = [];
-      if (merged.length === 0) return;
+      if (messages.every((message) => message.text.trim().length === 0)) return;
 
       // 限流闸门在这里,保证「同时在跑的 turn」有上限
-      const task = queue.add(() => runTurn(waId, merged));
+      const task = queue.add(() => runTurn(waId, messages));
       pending.add(task);
       void task.finally(() => pending.delete(task));
     }, settings.debounceMs);
@@ -157,21 +183,32 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     enqueue(message: InboundMessage): void {
       const state = stateOf(message.waId);
 
-      if (state.running) {
+      if (state.running && state.acceptingFollowUps) {
         // turn 进行中:交给大脑自己的排队机制,不起第二个 turn
         const brain = sessions.get(message.waId);
-        if (brain) {
+        const activeMessages = state.activeMessages;
+        if (brain && activeMessages) {
+          activeMessages.push(message);
           const task = brain.followUp(message.text).catch((error) => {
+            const index = activeMessages.indexOf(message);
+            if (index >= 0) activeMessages.splice(index, 1);
+            state.buffer.push(message);
             onError?.(message.waId, error);
           });
+          state.followUpTasks.add(task);
           pending.add(task);
-          void task.finally(() => pending.delete(task));
+          void task.finally(() => {
+            state.followUpTasks.delete(task);
+            pending.delete(task);
+          });
           return;
         }
       }
 
-      state.buffer.push(message.text);
-      scheduleFlush(message.waId);
+      state.buffer.push(message);
+      // During reply delay/send, pi is no longer streaming. Keep the message
+      // for the next serial turn instead of queueing an idle followUp.
+      if (!state.running) scheduleFlush(message.waId);
     },
 
     async drain(): Promise<void> {
