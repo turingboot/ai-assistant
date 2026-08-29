@@ -19,6 +19,7 @@ WhatsApp 电商客服/导购 agent。全 TypeScript 单服务:Hono 收 webhook +
 | [docs/SKILLS-TOOLS-ROUTING.md](docs/SKILLS-TOOLS-ROUTING.md) | Skill-first 大脑与工具路由 |
 | [docs/PGSQL-MIGRATION.md](docs/PGSQL-MIGRATION.md) | SQLite → PostgreSQL 迁移方案(已落地,存档备查) |
 | [docs/EVOLUTION-CHANNEL.md](docs/EVOLUTION-CHANNEL.md) | Meta + Evolution 双通道配置、部署与安全边界 |
+| [docs/RAILWAY-DEPLOY.md](docs/RAILWAY-DEPLOY.md) | Railway CLI 发布客服 + Evolution QR 的实操流程与封号风险 |
 | [AGENTS.md](AGENTS.md) | 开发规范 + agent 实现原则(优先用 pi-agent-core 已有能力) |
 | [CLAUDE.md](CLAUDE.md) | 架构速览与不变量,供 AI 编码助手使用 |
 
