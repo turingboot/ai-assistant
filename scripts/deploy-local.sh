@@ -138,11 +138,23 @@ ensure_env() {
   echo "  EMBEDDING_MODEL    : $(read_env_key EMBEDDING_MODEL || true)"
   echo "  EMBEDDING_DIMENSION: $(read_env_key EMBEDDING_DIMENSION || true)"
   echo "  ADMIN_PASSWORD     : $([[ -n "$(read_env_key ADMIN_PASSWORD)" ]] && echo set || echo '(empty, admin off)')"
+  if [[ "$(read_env_key EVOLUTION_ENABLED)" == "true" ]]; then
+    require_env_key "EVOLUTION_API_KEY"
+    require_env_key "EVOLUTION_INSTANCE"
+    require_env_key "EVOLUTION_WEBHOOK_TOKEN"
+    require_env_key "EVOLUTION_POSTGRES_PASSWORD"
+    echo "  EVOLUTION          : enabled ($(read_env_key EVOLUTION_INSTANCE))"
+  else
+    echo "  EVOLUTION          : disabled"
+  fi
 }
 
 # 所有 compose 调用都显式绑定项目 .env，避免读到别处的环境变量。
 compose() {
   local args=(--env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml")
+  if [[ "$(read_env_key EVOLUTION_ENABLED)" == "true" ]]; then
+    args+=(-f "$ROOT/docker-compose.evolution.yml")
+  fi
   if [[ "$EDGE" -eq 1 ]]; then
     args+=(--profile edge)
   fi
@@ -272,6 +284,7 @@ Docker 本地栈已就绪
   Postgres : 127.0.0.1:25432
              密码 = .env 的 POSTGRES_PASSWORD
   Products : ${count}  （db/seed-data.sql）
+$([[ "$(read_env_key EVOLUTION_ENABLED)" == "true" ]] && printf '  Evolution : http://127.0.0.1:8080\n')
 
 常用:
   ./scripts/deploy-local.sh --logs
@@ -340,7 +353,11 @@ do_deploy() {
   if [[ "$NO_BUILD" -eq 0 ]]; then
     up_args+=(--build)
   fi
-  compose "${up_args[@]}" postgres assistant
+  if [[ "$(read_env_key EVOLUTION_ENABLED)" == "true" ]]; then
+    compose "${up_args[@]}" postgres evolution-postgres evolution-redis evolution assistant
+  else
+    compose "${up_args[@]}" postgres assistant
+  fi
 
   if [[ "$EDGE" -eq 1 ]]; then
     log "启动 Caddy（profile=edge）"
