@@ -10,6 +10,13 @@ import {
   recordInbound,
   recordOutbound,
 } from "../../src/domain/postgres/conversations.js";
+import {
+  claimOutboundJob,
+  completeOutboundJob,
+  createOutboundJob,
+  listDueOutboundJobs,
+  markOutboundJobFailed,
+} from "../../src/domain/postgres/outboundJobs.js";
 
 let db: Database;
 let dispose: () => Promise<void>;
@@ -96,9 +103,56 @@ describe("channel-aware persistence", () => {
       waId: input.waId,
       text: input.text,
       idempotencyKey: input.idempotencyKey,
+      timestamp: input.ts,
     }]);
     await expect(markInboundProcessed(db, [input.idempotencyKey])).resolves.toBe(1);
     await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
     await expect(markInboundProcessed(db, [input.idempotencyKey])).resolves.toBe(0);
+  });
+});
+
+describe("durable outbound jobs", () => {
+  it("keeps a generated reply stable until delivery succeeds", async () => {
+    const input = {
+      waId: "evolution:qr-one:8613800005555@s.whatsapp.net",
+      wamid: "provider-message-outbound-job",
+      idempotencyKey: "evolution:qr-one:provider-message-outbound-job",
+      channel: "evolution" as const,
+      accountId: "qr-one",
+      externalUserId: "8613800005555@s.whatsapp.net",
+      text: "price please",
+      ts: Date.now(),
+    };
+    await recordInbound(db, input);
+    const job = await createOutboundJob(db, {
+      waId: input.waId,
+      text: "stable generated answer",
+      inboundWamids: [input.idempotencyKey],
+      firstRetryAt: Date.now(),
+    });
+
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
+    await expect(listDueOutboundJobs(db)).resolves.toEqual([
+      expect.objectContaining({ id: job.id, text: "stable generated answer", status: "pending" }),
+    ]);
+
+    const claims = await Promise.all([
+      claimOutboundJob(db, job.id),
+      claimOutboundJob(db, job.id),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+
+    await markOutboundJobFailed(db, job.id, { error: "provider down", nextAttemptAt: Date.now() });
+    await expect(listDueOutboundJobs(db)).resolves.toEqual([
+      expect.objectContaining({ id: job.id, status: "failed", attemptCount: 1 }),
+    ]);
+
+    await expect(completeOutboundJob(db, job.id, "provider-out-1")).resolves.toBe(true);
+    await expect(completeOutboundJob(db, job.id, "provider-out-1")).resolves.toBe(false);
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
+    await expect(getCompletedConversationHistory(db, input.waId)).resolves.toEqual([
+      expect.objectContaining({ direction: "in", text: input.text }),
+      expect.objectContaining({ direction: "out", text: "stable generated answer" }),
+    ]);
   });
 });
