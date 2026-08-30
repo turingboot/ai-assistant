@@ -20,8 +20,9 @@ import { createCustomerTools } from "./brain/tools/index.js";
 import { listFactTypes } from "./domain/postgres/documentTemplates.js";
 import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
+import { classifyInboundControl } from "./dispatch/inboundPolicy.js";
 import { extractAuthorizedShippingPolicyAmounts, extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
-import { createSender, type GraphPayload } from "./channel/sender.js";
+import { CUSTOMER_SERVICE_WINDOW_MS, createSender, type GraphPayload } from "./channel/sender.js";
 import type { EvolutionClient } from "./channel/evolution.js";
 import { createChannelRouter } from "./channel/router.js";
 import {
@@ -32,10 +33,25 @@ import {
   clampContextMessageLimit,
   sessionRebuildMessageLimit,
   listPendingInboundMessages,
+  markInboundExpired,
   markInboundProcessed,
   recordInbound,
-  recordOutbound,
 } from "./domain/postgres/conversations.js";
+import {
+  createOutboundJob,
+  claimOutboundJob,
+  completeOutboundJob,
+  countPendingOutboundJobs,
+  expireOutboundJob,
+  expirePendingJobsForConversation,
+  listDueOutboundJobs,
+  markOutboundJobFailed,
+  type OutboundJob,
+} from "./domain/postgres/outboundJobs.js";
+import {
+  getConversationAutomationState,
+  setConversationAutomationState,
+} from "./domain/postgres/conversationState.js";
 import { indexActiveFaqs } from "./domain/postgres/faqs.js";
 import { getProductByCode, indexActiveProducts, indexProduct } from "./domain/postgres/products.js";
 import { getSetting, getSettingNumber } from "./domain/postgres/settings.js";
@@ -43,11 +59,7 @@ import { recordEscalation } from "./domain/postgres/escalations.js";
 import { listChannelInstances, upsertChannelInstanceStatus } from "./domain/postgres/channels.js";
 import { OpenAiCompatibleEmbeddingProvider, type EmbeddingProvider } from "./domain/embeddings.js";
 import { PgVectorSemanticIndex, type AsyncSemanticIndex } from "./domain/postgres/semanticIndex.js";
-import { syncCurrentPricesToProducts } from "./domain/postgres/priceVersions.js";
-import { backfillDocumentAnalyses, refreshQualityDocumentAnalyses } from "./domain/postgres/documentFacts.js";
 import {
-  rebuildCoaKnowledgeChunks,
-  rebuildHplcKnowledgeChunks,
   indexActiveKnowledgeDocuments,
   indexKnowledgeDocument,
   enqueueDocumentIndex,
@@ -84,6 +96,16 @@ export interface Runtime {
   dispatcher: Dispatcher;
 }
 
+const OUTBOUND_JOB_POLL_MS = 15_000;
+const OUTBOUND_AMBIGUOUS_RETRY_HOLD_MS = CUSTOMER_SERVICE_WINDOW_MS;
+
+class DeferredOutboundError extends Error {
+  constructor() {
+    super("outbound reply is safely queued but not yet delivered");
+    this.name = "DeferredOutboundError";
+  }
+}
+
 interface RuntimeSemanticSearch {
   index: AsyncSemanticIndex;
   provider: EmbeddingProvider;
@@ -104,17 +126,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     modelLabel,
   } = options;
   const log = createLogger(config.logLevel);
-
-  const syncedProducts = await syncCurrentPricesToProducts(db);
-  if (syncedProducts > 0) log.info({ products: syncedProducts }, "synced current prices into product catalog");
-  const backfilledDocuments = await backfillDocumentAnalyses(db);
-  if (backfilledDocuments > 0) log.info({ documents: backfilledDocuments }, "backfilled document analysis");
-  const rebuiltCoaChunks = await rebuildCoaKnowledgeChunks(db);
-  if (rebuiltCoaChunks > 0) log.info({ documents: rebuiltCoaChunks }, "rebuilt COA knowledge chunks");
-  const rebuiltHplcChunks = await rebuildHplcKnowledgeChunks(db);
-  if (rebuiltHplcChunks > 0) log.info({ documents: rebuiltHplcChunks }, "rebuilt HPLC knowledge chunks");
-  const refreshedQualityDocuments = await refreshQualityDocumentAnalyses(db);
-  if (refreshedQualityDocuments > 0) log.info({ documents: refreshedQualityDocuments }, "refreshed quality document facts");
 
   const semanticSearch: RuntimeSemanticSearch | undefined = config.embedding
     ? {
@@ -161,6 +172,86 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     lastInboundWamid: async (waId) => getLastInboundWamid(db, waId),
   });
   const channelRouter = createChannelRouter({ db, meta: metaSender, ...(evolution ? { evolution } : {}) });
+
+  const deliveringOutboundJobs = new Set<number>();
+
+  function retryDelayMs(job: OutboundJob, providerDelay?: number): number {
+    if (providerDelay !== undefined) return Math.max(1_000, providerDelay);
+    return Math.min(60 * 60_000, 30_000 * (2 ** Math.min(7, job.attemptCount)));
+  }
+
+  async function deliverOutboundJob(
+    job: OutboundJob,
+    options: { ignoreSchedule?: boolean } = {},
+  ): Promise<boolean> {
+    if (job.status === "sent") return true;
+    if (deliveringOutboundJobs.has(job.id)) return false;
+    deliveringOutboundJobs.add(job.id);
+    try {
+      const claimed = await claimOutboundJob(db, job.id, {
+        ignoreSchedule: options.ignoreSchedule ?? false,
+      });
+      if (!claimed) return false;
+      const result = await channelRouter.sendText(claimed.waId, claimed.text, {
+        bypassAutomationState: claimed.bypassAutomationState,
+      });
+      if (result.sent) {
+        await completeOutboundJob(db, claimed.id, result.messageIds?.[0]);
+        return true;
+      }
+
+      const reason = result.reason ?? "通道未发送且没有提供原因";
+      if (result.code === "customer_window_closed" || result.code === "automation_opted_out") {
+        await expireOutboundJob(db, claimed.id, reason);
+      } else if (result.code === "partial_send" || result.code === "network_error") {
+        // A timeout or partial multi-chunk response is delivery-ambiguous. Do
+        // not auto-retry it and risk sending the same customer reply twice.
+        await markOutboundJobFailed(db, claimed.id, {
+          error: `${reason}；发送结果不确定，已停止自动重试`,
+          nextAttemptAt: Date.now() + OUTBOUND_AMBIGUOUS_RETRY_HOLD_MS,
+        });
+      } else if (result.retryable) {
+        await markOutboundJobFailed(db, claimed.id, {
+          error: reason,
+          nextAttemptAt: Date.now() + retryDelayMs(claimed, result.retryAfterMs),
+        });
+      } else {
+        await expireOutboundJob(db, claimed.id, reason);
+      }
+      log.warn({
+        waId: claimed.waId,
+        outboundJobId: claimed.id,
+        code: result.code,
+        reason,
+      }, "outbound job deferred or expired");
+      return false;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      await markOutboundJobFailed(db, job.id, {
+        error: reason,
+        nextAttemptAt: Date.now() + retryDelayMs(job),
+      });
+      log.error({ waId: job.waId, outboundJobId: job.id, err: error }, "outbound job delivery failed");
+      return false;
+    } finally {
+      deliveringOutboundJobs.delete(job.id);
+    }
+  }
+
+  async function createAndDeliverOutbound(input: {
+    waId: string;
+    text: string;
+    inboundWamids: readonly string[];
+    bypassAutomationState?: boolean;
+  }): Promise<boolean> {
+    const job = await createOutboundJob(db, input);
+    return deliverOutboundJob(job, { ignoreSchedule: true });
+  }
+
+  async function pumpDueOutboundJobs(): Promise<void> {
+    const jobs = await listDueOutboundJobs(db);
+    for (const job of jobs) await deliverOutboundJob(job);
+  }
 
   const dispatcher = createDispatcher({
     settings,
@@ -257,12 +348,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const allToolOutputs = toolOutputsSince(messages, before);
           const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
           const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
-          const lint = lintOutboundPrices(reply, allowedAmounts, { allowCalculatedTotals: quoted.length > 0 });
+          const lint = lintOutboundPrices(reply, allowedAmounts);
           if (!lint.ok) {
-            const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts, quoted.length > 0);
+            const recovered = await recoverBlockedPriceReply(brain, text, before);
             reply = recovered.text;
             if (recovered.usedFallback) {
-              log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retries; sent safe clarification");
+              log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retries; sent neutral price failure reply");
             }
           }
           if (isExplicitOrderRequest(text) && !hasToolCallSince(messages, before, "escalate_to_human")) {
@@ -286,13 +377,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         dispose: () => brain.dispose(),
       };
     },
-    send: async (waId, text) => {
-      const result = await channelRouter.sendText(waId, text);
-      if (result.sent) {
-        await recordOutbound(db, { waId, text, providerMessageId: result.messageIds?.[0] });
-      } else {
-        log.warn({ waId, reason: result.reason }, "outbound not sent");
+    send: async (waId, text, messages) => {
+      const inboundWamids = messages
+        .map((message) => message.idempotencyKey)
+        .filter((key): key is string => Boolean(key));
+      if (inboundWamids.length === 0) {
+        throw new Error("cannot durably deliver a reply without inbound idempotency keys");
       }
+      const delivered = await createAndDeliverOutbound({ waId, text, inboundWamids });
+      if (!delivered) throw new DeferredOutboundError();
     },
     typing: (waId) => channelRouter.sendTyping(waId),
     onProcessed: async (messages) => {
@@ -302,15 +395,38 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       await markInboundProcessed(db, idempotencyKeys);
     },
     onError: (waId, error) => {
-      log.error({ waId, err: error }, "turn failed");
+      if (error instanceof DeferredOutboundError) {
+        log.warn({ waId }, "turn reply retained in the durable outbound queue");
+      } else {
+        log.error({ waId, err: error }, "turn failed");
+      }
     },
   });
 
+  await pumpDueOutboundJobs();
   const pendingInbound = await listPendingInboundMessages(db);
   if (pendingInbound.length > 0) {
     log.warn({ messages: pendingInbound.length }, "replaying unprocessed inbound messages");
-    for (const message of pendingInbound) dispatcher.enqueue(message);
+    for (const message of pendingInbound) {
+      if (Date.now() - message.timestamp > CUSTOMER_SERVICE_WINDOW_MS) {
+        await markInboundExpired(db, [message.idempotencyKey], "积压入站已超出 24 小时客服窗口");
+        continue;
+      }
+      const automation = await getConversationAutomationState(db, message.waId);
+      if (automation.state !== "active") {
+        await markInboundProcessed(db, [message.idempotencyKey]);
+        continue;
+      }
+      dispatcher.enqueue(message);
+    }
   }
+
+  const outboundJobTimer = setInterval(() => {
+    void pumpDueOutboundJobs().catch((error: unknown) => {
+      log.error({ err: error }, "outbound job scheduler failed");
+    });
+  }, OUTBOUND_JOB_POLL_MS);
+  outboundJobTimer.unref();
 
   const app = createApp(config, {
     onMessage: async (message) => {
@@ -329,6 +445,57 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         log.debug({ waId: message.waId, idempotencyKey: message.idempotencyKey }, "duplicate inbound ignored by database");
         return;
       }
+
+      const control = classifyInboundControl(message.text);
+      if (control) {
+        if (control.action === "opt_out") {
+          await setConversationAutomationState(db, message.waId, "opted_out", "客户明确要求停止自动消息");
+          await expirePendingJobsForConversation(
+            db,
+            message.waId,
+            "客户已退订，取消此前尚未发送的自动回复",
+            { includeControlAcknowledgements: true },
+          );
+        } else if (control.action === "resume") {
+          await expirePendingJobsForConversation(
+            db,
+            message.waId,
+            "客户已恢复自动客服，取消此前尚未送达的状态通知",
+            { includeControlAcknowledgements: true },
+          );
+          await setConversationAutomationState(db, message.waId, "active", "客户明确恢复自动客服");
+        } else {
+          await expirePendingJobsForConversation(
+            db,
+            message.waId,
+            "客户转人工，取消此前尚未送达的自动消息",
+            { includeControlAcknowledgements: true },
+          );
+          await recordEscalation(db, {
+            waId: message.waId,
+            reason: `客户明确要求人工客服: ${message.text}`,
+          });
+        }
+        const delivered = await createAndDeliverOutbound({
+          waId: message.waId,
+          text: control.acknowledgement,
+          inboundWamids: [message.idempotencyKey],
+          bypassAutomationState: true,
+        });
+        if (!delivered) {
+          log.warn({ waId: message.waId, action: control.action }, "control acknowledgement queued for later delivery");
+        }
+        return;
+      }
+
+      const automation = await getConversationAutomationState(db, message.waId);
+      if (automation.state !== "active") {
+        // The inbound remains stored and visible to a human operator, but it
+        // must not start another automated Agent turn.
+        await markInboundProcessed(db, [message.idempotencyKey]);
+        log.info({ waId: message.waId, state: automation.state }, "automated reply suppressed by conversation state");
+        return;
+      }
       dispatcher.enqueue({
         waId: message.waId,
         text: message.text,
@@ -337,6 +504,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       });
     },
     onEvolutionStatus: async (instance, state) => {
+      evolution?.observeConnectionState?.(state);
       await upsertChannelInstanceStatus(db, { channel: "evolution", accountId: instance, state });
     },
   });
@@ -386,15 +554,33 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             const last = stored.find((entry) => entry.channel === "evolution" && entry.accountId === config.evolution!.instance);
             try {
               const live = await evolution?.connectionStatus();
+              const health = evolution?.health?.();
+              const durableQueueDepth = await countPendingOutboundJobs(db, {
+                channel: "evolution",
+                accountId: config.evolution.instance,
+              });
               channels.push({
                 channel: "evolution",
                 accountId: config.evolution.instance,
                 label: "Evolution QR",
                 configured: Boolean(evolution),
-                state: live?.state ?? last?.state ?? "unknown",
+                state: health?.circuitState === "open"
+                  ? "circuit_open"
+                  : live?.state ?? last?.state ?? "unknown",
                 ...(last ? { lastEventAt: last.lastEventAt } : {}),
+                ...(health ? {
+                  circuitState: health.circuitState,
+                  queueDepth: health.queueDepth + durableQueueDepth,
+                  ...(health.blockedUntil !== undefined ? { blockedUntil: health.blockedUntil } : {}),
+                  ...(health.reason ? { error: health.reason } : {}),
+                } : { queueDepth: durableQueueDepth }),
               });
             } catch (error) {
+              const health = evolution?.health?.();
+              const durableQueueDepth = await countPendingOutboundJobs(db, {
+                channel: "evolution",
+                accountId: config.evolution.instance,
+              });
               channels.push({
                 channel: "evolution",
                 accountId: config.evolution.instance,
@@ -403,6 +589,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 state: "unreachable",
                 ...(last ? { lastEventAt: last.lastEventAt } : {}),
                 error: error instanceof Error ? error.message : String(error),
+                queueDepth: (health?.queueDepth ?? 0) + durableQueueDepth,
+                ...(health ? {
+                  circuitState: health.circuitState,
+                  ...(health.blockedUntil !== undefined ? { blockedUntil: health.blockedUntil } : {}),
+                } : {}),
               });
             }
           }
@@ -540,9 +731,9 @@ function createDebugChat(deps: {
         const allToolOutputs = toolOutputsSince(messages, before);
         const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
         const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
-        const lint = lintOutboundPrices(reply, allowedAmounts, { allowCalculatedTotals: quoted.length > 0 });
+        const lint = lintOutboundPrices(reply, allowedAmounts);
         if (!lint.ok) {
-          const recovered = await recoverBlockedPriceReply(brain, text, allowedAmounts, quoted.length > 0);
+          const recovered = await recoverBlockedPriceReply(brain, text, before);
           reply = recovered.text;
         }
         if (isExplicitOrderRequest(text) && !hasToolCallSince(messages, before, "escalate_to_human")) {
@@ -609,42 +800,52 @@ export function conversationMessageCount(messages: readonly unknown[]): number {
 async function recoverBlockedPriceReply(
   brain: Awaited<ReturnType<typeof createBrainSession>>,
   customerText: string,
-  allowedAmounts: readonly string[],
-  allowCalculatedTotals = false,
+  turnStartIndex: number,
 ): Promise<{ text: string; usedFallback: boolean }> {
   const instructions = [
-    "Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Rewrite the answer without any monetary amount. If several SKUs or specifications match a product already named by the customer, show only the tool-supported specifications and ask which exact specification they want; do not ask which product they mean. Preserve only supported facts and never mention this correction.",
-    "The prior draft still cannot be sent. Output one short customer reply with no prices, currency amounts, or invented facts. If more than one SKU or specification may match, list only tool-supported specifications already present in the conversation and ask the customer to choose one exact specification. Do not ask which product when the product name is already known.",
+    "Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Complete the customer's latest request using the full conversation. Use only amounts returned by get_quote in this turn. Preserve every confirmed product, SKU, specification, and quantity. Do not ask the customer to reconfirm settled information. If a valid quote already exists in this turn, answer with that quote now and never mention this correction.",
+    "The prior reply still cannot be sent. If the customer requested a price and no usable current-turn quote exists, call get_quote now using the confirmed SKU and quantity, then answer directly with that result. Ask a clarification only when a required value is genuinely missing or conflicting. Otherwise output one short reply saying that this quote cannot be confirmed accurately right now, with no prices or invented facts.",
   ];
   for (const instruction of instructions) {
     const attemptStart = brain.session.agent.state.messages.length;
     try {
       await brain.session.followUp(instruction);
+      // The original customer turn is already idle here. pi's followUp()
+      // queues the message but intentionally does not start an idle agent, so
+      // continue() is the pi-provided way to drain that queued recovery turn.
+      await brain.session.agent.continue();
     } catch {
       // A failed compliance follow-up must still reach the deterministic,
-      // fact-free clarification below rather than becoming a silent turn.
+      // fact-free reply below rather than becoming a silent turn.
       continue;
     }
+    // A recovery follow-up may call get_quote itself. Rebuild the authorization
+    // set after every attempt so those new tool results can authorize the reply.
+    const messages = brain.session.agent.state.messages;
+    const allToolOutputs = toolOutputsSince(messages, turnStartIndex);
+    const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, turnStartIndex));
+    const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
     const candidate = lastAssistantOutcome(brain.session.agent.state.messages.slice(attemptStart)).text;
-    if (candidate && lintOutboundPrices(candidate, allowedAmounts, { allowCalculatedTotals }).ok) {
+    if (candidate && lintOutboundPrices(candidate, allowedAmounts).ok) {
       return { text: candidate, usedFallback: false };
     }
   }
 
   // pi's provider retry handles request failures, not a completed draft that
-  // fails our price policy. This deterministic, fact-free clarification keeps
-  // the channel responsive when model-led compliance rewrites both fail.
-  return { text: safeSpecificationClarification(customerText), usedFallback: true };
+  // fails our price policy. The final fallback must not guess which business
+  // field is missing or reopen product selection; it only reports this turn's
+  // inability to produce a verified quote.
+  return { text: safePriceRecoveryFailure(customerText), usedFallback: true };
 }
 
-function safeSpecificationClarification(customerText: string): string {
+function safePriceRecoveryFailure(customerText: string): string {
   switch (detectCustomerLanguage(customerText)) {
     case "zh":
-      return "这个产品有多个规格，请告诉我您要查询的具体规格，我再为您确认准确价格。";
+      return "抱歉，这次报价暂时无法准确确认，请稍后再试。";
     case "es":
-      return "Este producto tiene varias especificaciones. ¿Cuál desea consultar para que pueda confirmar el precio exacto?";
+      return "Lo siento, no pude confirmar este precio con precisión. Inténtelo de nuevo más tarde.";
     default:
-      return "This product has multiple specifications. Which exact specification would you like me to check for an accurate price?";
+      return "Sorry, I could not confirm this quote accurately. Please try again later.";
   }
 }
 

@@ -9,6 +9,8 @@ import {
   recordInbound,
 } from "../../src/domain/postgres/conversations.js";
 import { upsertChannelInstanceStatus } from "../../src/domain/postgres/channels.js";
+import { getConversationAutomationState } from "../../src/domain/postgres/conversationState.js";
+import { listEscalations, setEscalationStatus } from "../../src/domain/postgres/escalations.js";
 import { createRuntime, type Runtime } from "../../src/runtime.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 import { createPostgresTestDatabase } from "../helpers/postgres.js";
@@ -27,7 +29,9 @@ beforeEach(async () => {
 });
 afterEach(async () => { await dispose(); });
 
-async function harness(): Promise<{
+async function harness(options: {
+  evolutionSendResult?: { sent: boolean; messageIds?: string[]; reason?: string; retryable?: boolean; code?: string };
+} = {}): Promise<{
   runtime: Runtime;
   qrSent: Array<{ to: string; text: string }>;
   metaSent: Array<{ to: string; text: string }>;
@@ -38,8 +42,10 @@ async function harness(): Promise<{
   const evolution: EvolutionClient = {
     instance: "qr-one",
     sendText: vi.fn(async (to, text) => {
-      qrSent.push({ to, text });
-      return { sent: true, messageIds: [`qr-out-${qrSent.length}`] };
+      const result = options.evolutionSendResult
+        ?? { sent: true, messageIds: [`qr-out-${qrSent.length + 1}`] };
+      if (result.sent) qrSent.push({ to, text });
+      return result;
     }),
     connectionStatus: vi.fn(async () => ({ state: "open" })),
   };
@@ -139,6 +145,31 @@ describe("Meta + Evolution dual-channel pipeline", () => {
     await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
   });
 
+  it("expires a recovered inbound that is already outside the customer-service window", async () => {
+    await recordInbound(db, {
+      waId: QR_KEY,
+      wamid: "qr-expired-1",
+      idempotencyKey: "evolution:qr-one:qr-expired-1",
+      channel: "evolution",
+      accountId: "qr-one",
+      externalUserId: "8613800001111@s.whatsapp.net",
+      text: "昨天的积压消息",
+      ts: Date.now() - 24 * 60 * 60 * 1_000,
+    });
+
+    const h = await harness();
+    await h.runtime.dispatcher.drain();
+    expect(h.qrSent).toEqual([]);
+    const row = await db.query<{ delivery_status: string; delivery_error: string }>(
+      "SELECT delivery_status, delivery_error FROM messages WHERE wamid = $1",
+      ["evolution:qr-one:qr-expired-1"],
+    );
+    expect(row.rows[0]).toMatchObject({
+      delivery_status: "expired",
+      delivery_error: expect.stringContaining("24 小时"),
+    });
+  });
+
   it("routes replies correctly, keeps QR continuity, and durably deduplicates retries", async () => {
     const h = await harness();
     const postQr = (id: string, text: string) => h.runtime.app.request("/webhook/evolution", {
@@ -173,6 +204,84 @@ describe("Meta + Evolution dual-channel pipeline", () => {
     expect(h.metaSent).toEqual([{ to: "8613800001111", text: "Meta 独立会话" }]);
     expect(h.qrSent).toHaveLength(2);
     expect(await getRecentMessages(db, "8613800001111", 10)).toHaveLength(2);
+  });
+
+  it("hands an explicit human request over and suppresses later Agent turns", async () => {
+    const h = await harness();
+    const postQr = (id: string, text: string) => h.runtime.app.request("/webhook/evolution", {
+      method: "POST",
+      headers: { authorization: `Bearer ${EVOLUTION_TOKEN}`, "content-type": "application/json" },
+      body: evolutionPayload(id, text),
+    });
+
+    expect((await postQr("qr-human-1", "我要转人工客服")).status).toBe(200);
+    expect(h.qrSent).toEqual([{
+      to: "8613800001111@s.whatsapp.net",
+      text: "好的，已转入人工处理，工作人员会继续跟进。",
+    }]);
+    await expect(getConversationAutomationState(db, QR_KEY)).resolves.toMatchObject({ state: "human_requested" });
+    const escalations = await listEscalations(db, "pending");
+    expect(escalations).toHaveLength(1);
+
+    expect((await postQr("qr-human-2", "这个产品多少钱")).status).toBe(200);
+    await h.runtime.dispatcher.drain();
+    expect(h.qrSent).toHaveLength(1);
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
+
+    await setEscalationStatus(db, escalations[0]!.id, "handled");
+    await expect(getConversationAutomationState(db, QR_KEY)).resolves.toMatchObject({ state: "active" });
+    expect((await postQr("qr-human-3", "现在继续问产品")).status).toBe(200);
+    await h.runtime.dispatcher.drain();
+    expect(h.qrSent).toHaveLength(2);
+  });
+
+  it("honors STOP and only resumes after an explicit START", async () => {
+    const h = await harness();
+    const postQr = (id: string, text: string) => h.runtime.app.request("/webhook/evolution", {
+      method: "POST",
+      headers: { authorization: `Bearer ${EVOLUTION_TOKEN}`, "content-type": "application/json" },
+      body: evolutionPayload(id, text),
+    });
+
+    expect((await postQr("qr-stop-1", "STOP")).status).toBe(200);
+    await expect(getConversationAutomationState(db, QR_KEY)).resolves.toMatchObject({ state: "opted_out" });
+    expect((await postQr("qr-stop-2", "send me a price")).status).toBe(200);
+    await h.runtime.dispatcher.drain();
+    expect(h.qrSent).toHaveLength(1);
+
+    expect((await postQr("qr-start-1", "START")).status).toBe(200);
+    await expect(getConversationAutomationState(db, QR_KEY)).resolves.toMatchObject({ state: "active" });
+    expect(h.qrSent).toHaveLength(2);
+  });
+
+  it("does not acknowledge inbound processing when delivery is deferred", async () => {
+    const h = await harness({
+      evolutionSendResult: {
+        sent: false,
+        reason: "Evolution API 503",
+        retryable: true,
+        code: "http_503",
+      },
+    });
+    const response = await h.runtime.app.request("/webhook/evolution", {
+      method: "POST",
+      headers: { authorization: `Bearer ${EVOLUTION_TOKEN}`, "content-type": "application/json" },
+      body: evolutionPayload("qr-deferred-1", "需要报价"),
+    });
+    expect(response.status).toBe(200);
+    await h.runtime.dispatcher.drain();
+
+    const inbound = await db.query<{ delivery_status: string }>(
+      "SELECT delivery_status FROM messages WHERE wamid = $1",
+      ["evolution:qr-one:qr-deferred-1"],
+    );
+    expect(inbound.rows[0]?.delivery_status).toBe("received");
+    const jobs = await db.query<{ status: string; text: string }>(
+      "SELECT status, text FROM outbound_jobs WHERE wa_id = $1",
+      [QR_KEY],
+    );
+    expect(jobs.rows).toEqual([{ status: "failed", text: "QR 第一轮" }]);
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
   });
 
   it("reports the current Evolution probe failure instead of a stale open state", async () => {
