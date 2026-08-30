@@ -317,7 +317,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             outcome = await promptForOutcome(brain, text, before);
           }
           if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
-            await brain.session.followUp("MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
+            await runInternalTurn(brain, "MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
             outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
           }
           const messages = brain.session.agent.state.messages;
@@ -722,7 +722,7 @@ function createDebugChat(deps: {
           outcome = await lastAssistantOutcomeWithEmptyRetry(brain, fbBefore);
         }
         if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
-          await brain.session.followUp("MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
+          await runInternalTurn(brain, "MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
           outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
         }
         if (outcome.errorMessage) throw new Error(outcome.errorMessage);
@@ -809,11 +809,7 @@ async function recoverBlockedPriceReply(
   for (const instruction of instructions) {
     const attemptStart = brain.session.agent.state.messages.length;
     try {
-      await brain.session.followUp(instruction);
-      // The original customer turn is already idle here. pi's followUp()
-      // queues the message but intentionally does not start an idle agent, so
-      // continue() is the pi-provided way to drain that queued recovery turn.
-      await brain.session.agent.continue();
+      await runInternalTurn(brain, instruction);
     } catch {
       // A failed compliance follow-up must still reach the deterministic,
       // fact-free reply below rather than becoming a silent turn.
@@ -930,9 +926,26 @@ async function lastAssistantOutcomeWithEmptyRetry(
   const first = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
   if (first.text || first.errorMessage) return { ...first, retried: false };
 
-  await brain.session.followUp("Your immediately prior assistant turn produced no customer-visible text. Output only the final customer service reply for the customer's latest message, using exactly the same language as that latest customer message. Do not mention this recovery instruction.");
+  await runInternalTurn(brain, "Your immediately prior assistant turn produced no customer-visible text. Output only the final customer service reply for the customer's latest message, using exactly the same language as that latest customer message. Do not mention this recovery instruction.");
   const second = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
   return { ...second, retried: true };
+}
+
+/**
+ * Start an internal recovery/policy turn through AgentSession's public message
+ * API. `followUp()` is only a queue operation and does not start an idle agent;
+ * `sendCustomMessage(..., triggerTurn:true)` both keeps the instruction hidden
+ * from customer-facing history and lets Pi own the complete turn lifecycle.
+ */
+async function runInternalTurn(
+  brain: Awaited<ReturnType<typeof createBrainSession>>,
+  instruction: string,
+): Promise<void> {
+  await brain.session.sendCustomMessage({
+    customType: "customer-service-internal",
+    content: instruction,
+    display: false,
+  }, { triggerTurn: true });
 }
 
 async function promptForOutcome(

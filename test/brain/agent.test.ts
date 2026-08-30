@@ -45,6 +45,7 @@ describe("createBrainSession — 能力白名单(SPEC §3.1)", () => {
     for (const forbidden of ["read", "bash", "edit", "write", "grep", "find", "ls"]) {
       expect(toolNames).not.toContain(forbidden);
     }
+    expect(brain.session.resourceLoader.getExtensions().extensions).toHaveLength(0);
     brain.dispose();
   });
 
@@ -58,6 +59,36 @@ describe("createBrainSession — 能力白名单(SPEC §3.1)", () => {
       tools: [],
     });
     expect(brain.session.agent.state.tools).toHaveLength(0);
+    brain.dispose();
+  });
+});
+
+describe("createBrainSession — Pi extension 隔离", () => {
+  it("只加载代码显式传入的 inline extension", async () => {
+    const faux = createFauxBrainModel();
+    faux.setScript([faux.text("ok")]);
+    const events: string[] = [];
+    const brain = await createBrainSession({
+      waId: "8613800000099",
+      model: faux.model,
+      modelRuntime: faux.modelRuntime,
+      systemPrompt: "SENTINEL",
+      tools: [],
+      extensionFactories: [{
+        name: "approved-customer-extension",
+        factory: (pi) => {
+          pi.on("turn_start", (event) => {
+            events.push(`turn:${event.turnIndex}`);
+          });
+        },
+      }],
+    });
+
+    const loaded = brain.session.resourceLoader.getExtensions().extensions;
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]?.path).toBe("<inline:approved-customer-extension>");
+    await brain.session.prompt("hello");
+    expect(events).toEqual(["turn:0"]);
     brain.dispose();
   });
 });
