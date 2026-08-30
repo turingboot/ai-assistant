@@ -73,6 +73,24 @@ describe("customer skills loader", () => {
     expect(pricing).toContain("does not reopen product selection");
   });
 
+  it("defines human warmth as specific acknowledgement without fake familiarity", () => {
+    const prompt = buildSystemPrompt({ shopName: "Test Shop" });
+    const conversation = formatLoadSkillResult("conversation");
+    const pricing = formatLoadSkillResult("pricing");
+    const handoff = formatLoadSkillResult("handoff");
+
+    expect(prompt).toContain("Make warmth specific, not decorative");
+    expect(prompt).toContain("Make continuity audible");
+    expect(prompt).toContain("Warmth never means pet names, flattery, fake friendship");
+    expect(prompt).toContain("Never blame “the system”, “the database”, or an internal policy");
+    expect(conversation).toContain("Respond to the human meaning before steering the sale");
+    expect(conversation).toContain("Skip the acknowledgement for neutral fact questions");
+    expect(pricing).toContain("acknowledge the customer's concrete concern in one short clause");
+    expect(pricing).toContain("not verified relationships");
+    expect(pricing).toContain("without blaming a system or internal policy");
+    expect(handoff).toContain("the customer does not feel sent back to the start");
+  });
+
   it("distinguishes fact confirmation from an order transaction", () => {
     const prompt = buildSystemPrompt({ shopName: "Test Shop" });
     const pricing = formatLoadSkillResult("pricing");

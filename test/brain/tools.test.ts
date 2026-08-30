@@ -740,6 +740,8 @@ describe("escalate_to_human(FR1.4 / FR3.2)", () => {
   it("返回给模型的是确认语,不承诺具体处理时间", async () => {
     const out = await call("escalate_to_human", { reason: "测试" });
     expect(out).toMatch(/human follow-up ticket has been recorded/i);
+    expect(out).toMatch(/do not promise a response time/i);
+    expect(out).not.toMatch(/shortly/i);
   });
 });
 
