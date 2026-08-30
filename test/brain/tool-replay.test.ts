@@ -8,8 +8,8 @@ import { createBrainSession } from "../../src/brain/agent.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
 import { createCustomerRuntimeExtension } from "../../src/brain/pi/customerRuntimeExtension.js";
 import { upsertProduct } from "../../src/domain/postgres/products.js";
+import { getConversationAgentState } from "../../src/domain/postgres/conversationAgentState.js";
 import {
-  CONTEXT_TOOL_RESULT_CHARACTER_LIMIT,
   getCompletedConversationHistory,
   recordInbound,
   recordOutbound,
@@ -39,22 +39,17 @@ async function seedTurn(waId: string): Promise<void> {
   await recordOutbound(db, { waId, text: "有的，RT10 是 10mg 规格。" });
 }
 
-describe("tool call replay", () => {
-  it("restores tool calls interleaved with prose, in transcript order", async () => {
+describe("tool lifecycle and durable customer state", () => {
+  it("keeps historical tool output audit-only", async () => {
     const waId = "8613800000010";
     await seedTurn(waId);
 
     const history = await getCompletedConversationHistory(db, waId);
-    expect(history.map((entry) => entry.kind)).toEqual(["message", "tool", "message"]);
-    const tool = history[1]!;
-    if (tool.kind !== "tool") throw new Error("expected a tool entry");
-    expect(tool.toolName).toBe("get_product_details");
-    expect(tool.toolCallId).toBe("call_1");
-    expect(tool.arguments).toEqual({ product_code: "RT10" });
-    expect(tool.result).toContain("10mg*10vials");
+    expect(history.map((entry) => entry.kind)).toEqual(["message", "message"]);
+    expect(JSON.stringify(history)).not.toContain("10mg*10vials");
   });
 
-  it("replays the call and its result as a valid pair the model can see", async () => {
+  it("does not inject stale tool-call pairs into a rebuilt Pi session", async () => {
     const waId = "8613800000011";
     await seedTurn(waId);
     const faux = createFauxBrainModel();
@@ -68,18 +63,14 @@ describe("tool call replay", () => {
       initialHistory: await getCompletedConversationHistory(db, waId),
     });
 
-    const messages = brain.session.agent.state.messages as unknown as Array<Record<string, unknown>>;
+    const messages = brain.session.messages as unknown as Array<Record<string, unknown>>;
     const call = messages.find((m) => Array.isArray(m.content)
       && (m.content as Array<{ type?: string }>).some((b) => b.type === "toolCall"));
     const result = messages.find((m) => m.role === "toolResult");
 
-    expect(call).toBeDefined();
-    expect(result).toBeDefined();
-    // A result without its call is rejected by the provider, so the ids must match.
-    expect(result!.toolCallId).toBe("call_1");
-    const callBlock = (call!.content as Array<{ type: string; id?: string }>).find((b) => b.type === "toolCall");
-    expect(callBlock!.id).toBe("call_1");
-    expect(JSON.stringify(brain.session.agent.state.messages)).toContain("10mg*10vials");
+    expect(call).toBeUndefined();
+    expect(result).toBeUndefined();
+    expect(JSON.stringify(brain.session.messages)).not.toContain("10mg*10vials");
     brain.dispose();
   });
 
@@ -103,6 +94,7 @@ describe("tool call replay", () => {
   it("records Pi tool-result events, but not load_skill playbook delivery", async () => {
     const waId = "8613800000014";
     await upsertProduct(db, { code: "SKU-R", name: "回放测试品", spec: "500ml", priceRules: [] });
+    await recordInbound(db, { waId, wamid: `w-${waId}-state`, text: "帮我查一下 SKU-R", ts: Date.now() });
     const tools = createCustomerTools({ db, waId });
     const faux = createFauxBrainModel();
     faux.setScript([
@@ -128,6 +120,10 @@ describe("tool call replay", () => {
     expect(rows.map((row) => row.tool_name)).toEqual(["get_product_details"]);
     expect(rows[0]!.tool_call_id).toBeTruthy();
     expect(rows[0]!.text).toContain("SKU-R");
+    await expect(getConversationAgentState(db, waId)).resolves.toMatchObject({
+      schemaVersion: 1,
+      selectedProduct: { code: "SKU-R", name: "回放测试品", specification: "500ml" },
+    });
     brain.dispose();
   });
 
@@ -173,19 +169,22 @@ describe("tool call replay", () => {
     brain.dispose();
   });
 
-  it("truncates an oversized tool result instead of dropping the pair", async () => {
+  it("retains a full oversized result for audit without restoring it to context", async () => {
     const waId = "8613800000013";
     await recordInbound(db, { waId, wamid: `w-${waId}-b`, text: "查资料", ts: Date.now() });
     await recordToolCall(db, {
       waId, toolCallId: "big", toolName: "retrieve_knowledge",
-      arguments: { query: "policy" }, result: "x".repeat(CONTEXT_TOOL_RESULT_CHARACTER_LIMIT * 3), isError: false,
+      arguments: { query: "policy" }, result: "x".repeat(12_000), isError: false,
     });
     await recordOutbound(db, { waId, text: "好的" });
 
     const history = await getCompletedConversationHistory(db, waId);
-    const tool = history.find((entry) => entry.kind === "tool");
-    if (tool?.kind !== "tool") throw new Error("expected a tool entry");
-    expect(Array.from(tool.result).length).toBeLessThanOrEqual(CONTEXT_TOOL_RESULT_CHARACTER_LIMIT + 20);
-    expect(tool.result).toContain("[truncated]");
+    expect(history).toHaveLength(2);
+    expect(JSON.stringify(history)).not.toContain("x".repeat(100));
+    const audit = (await db.query<{ text: string }>(
+      "SELECT text FROM messages WHERE wa_id = $1 AND direction = 'tool'",
+      [waId],
+    )).rows[0];
+    expect(audit!.text).toHaveLength(12_000);
   });
 });

@@ -20,9 +20,10 @@ import { createCustomerTools } from "./brain/tools/index.js";
 import { createCustomerRuntimeExtension } from "./brain/pi/customerRuntimeExtension.js";
 import {
   createCustomerTurnRunner,
+  sessionRebuildTokenLimit,
   type CustomerTurnRunner,
 } from "./brain/turnRunner.js";
-export { conversationMessageCount } from "./brain/turnRunner.js";
+export { conversationContextTokens, sessionRebuildTokenLimit } from "./brain/turnRunner.js";
 import { listFactTypes } from "./domain/postgres/documentTemplates.js";
 import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
@@ -36,7 +37,6 @@ import {
   getCompletedConversationHistory,
   CONTEXT_MESSAGE_LIMIT,
   clampContextMessageLimit,
-  sessionRebuildMessageLimit,
   listPendingInboundMessages,
   markInboundExpired,
   markInboundProcessed,
@@ -57,6 +57,7 @@ import {
   getConversationAutomationState,
   setConversationAutomationState,
 } from "./domain/postgres/conversationState.js";
+import { getConversationAgentState } from "./domain/postgres/conversationAgentState.js";
 import { indexActiveFaqs } from "./domain/postgres/faqs.js";
 import { getProductByCode, indexActiveProducts, indexProduct } from "./domain/postgres/products.js";
 import { getSetting, getSettingNumber } from "./domain/postgres/settings.js";
@@ -275,6 +276,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             await getSettingNumber(db, "contextMessageLimit", CONTEXT_MESSAGE_LIMIT),
           );
           const initialHistory = await getCompletedConversationHistory(db, waId, replayLimit);
+          const initialState = await getConversationAgentState(db, waId);
           const brain = await createBrainSession({
             waId,
             model,
@@ -285,8 +287,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             tools: createCustomerTools({ db, waId, factKinds: await listFactTypes(db), ...(semanticSearch ? { semanticSearch } : {}) }),
             extensionFactories: [createCustomerRuntimeExtension({ db, waId, observer })],
             initialHistory,
+            initialState,
           });
-          return { brain, rebuildAt: sessionRebuildMessageLimit(replayLimit) };
+          return { brain, rebuildAtTokens: sessionRebuildTokenLimit(model.contextWindow) };
         },
       });
       return {

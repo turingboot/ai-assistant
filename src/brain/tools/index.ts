@@ -12,6 +12,10 @@ import type { Database, SqlClient } from "../../db/database.js";
 import { extractQuotedAmounts } from "../../dispatch/priceLint.js";
 import { formatMinor } from "../../domain/quote.js";
 import type { Product } from "../../domain/products.js";
+import type {
+  ConversationAgentStatePatch,
+  ConversationStateToolDetails,
+} from "../../domain/conversationAgentState.js";
 import {
   expandProductFamilies,
   getPriceRules,
@@ -50,10 +54,37 @@ export interface CustomerToolContext {
   };
 }
 
-const text = (body: string) => ({
+const text = (body: string, details: ConversationStateToolDetails = {}) => ({
   content: [{ type: "text" as const, text: body }],
-  details: {},
+  details,
 });
+
+function productStatePatch(product: Product, quantity?: number): ConversationAgentStatePatch {
+  return {
+    selectedProduct: {
+      code: product.code,
+      name: product.name,
+      ...(product.spec ? { specification: product.spec } : {}),
+    },
+    ...(quantity !== undefined && Number.isFinite(quantity) && quantity > 0 ? { quantity } : {}),
+  };
+}
+
+function factStatePatch(
+  reference: string,
+  code?: string | null,
+  name?: string | null,
+  batchNo?: string,
+): ConversationAgentStatePatch {
+  return {
+    selectedProduct: {
+      reference,
+      ...(code ? { code } : {}),
+      ...(name ? { name } : {}),
+    },
+    ...(batchNo ? { batchNo } : {}),
+  };
+}
 
 const NO_VERIFIED_EVIDENCE = "[NO_VERIFIED_EVIDENCE]";
 const SHIPPING_POLICY_PATTERN = /shipping|ship|delivery|freight|postage|free\s+shipping|运费|包邮|发货|配送|env[ií]o|entrega/iu;
@@ -341,7 +372,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         product.imageUrl ? `Image: ${product.imageUrl}` : null,
       ].filter((l): l is string => l !== null);
 
-      return text(lines.join("\n"));
+      return text(lines.join("\n"), { statePatch: productStatePatch(product) });
     },
   });
 
@@ -367,7 +398,11 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (!facts.length) {
           return text("[INTERNAL verified-fact result: no confirmed record for this product. Do not invent facts from this; either call retrieve_knowledge for supporting material or ask the customer for the product code/specification.]");
         }
-        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}: ${fact.value}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
+        const first = facts[0]!;
+        return text(
+          facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}: ${fact.value}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"),
+          { statePatch: factStatePatch(params.product, first.productCode, first.productName, params.batch_no) },
+        );
       }
 
       if (params.kind === "quality_report") {
@@ -394,7 +429,11 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (!facts.length) {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no confirmed field found for this product/batch. Do not substitute another product’s data; confirm the product or batch with the customer, and escalate if needed.]`);
         }
-        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.scope?.batch ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
+        const first = facts[0]!;
+        return text(
+          facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.scope?.batch ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"),
+          { statePatch: factStatePatch(params.product, first.productCode, first.productName, params.batch_no ?? first.scope?.batch) },
+        );
       }
 
       // 商家自配模板产出的事实类别走通用路径:同样只返回已确认的事实,
@@ -405,13 +444,17 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (!facts.length) {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL no confirmed "${params.kind}" fact for this product. Do not substitute another product's data or another kind of document; confirm with the customer, and escalate if needed.]`);
         }
-        return text(facts.map((fact) => [
-          `Product: ${fact.productName ?? fact.productCode ?? params.product}`,
-          ...Object.entries(fact.scope ?? {}).map(([dimension, value]) => `${dimension}: ${value}`),
-          `${fact.field}: ${factValueText(fact)}`,
-          `Evidence: ${fact.evidence}`,
-          `Source document: ${fact.documentId}`,
-        ].join("\n")).join("\n\n"));
+        const first = facts[0]!;
+        return text(
+          facts.map((fact) => [
+            `Product: ${fact.productName ?? fact.productCode ?? params.product}`,
+            ...Object.entries(fact.scope ?? {}).map(([dimension, value]) => `${dimension}: ${value}`),
+            `${fact.field}: ${factValueText(fact)}`,
+            `Evidence: ${fact.evidence}`,
+            `Source document: ${fact.documentId}`,
+          ].join("\n")).join("\n\n"),
+          { statePatch: factStatePatch(params.product, first.productCode, first.productName, params.batch_no ?? first.scope?.batch) },
+        );
       }
 
       // report_link
@@ -431,12 +474,20 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         return text(`[INTERNAL report coverage: no confirmed report link is associated with the requested product.\n${variants}\nTell the customer which codes were checked. Do not automatically escalate solely because no link is currently associated; only escalate if the customer asks for manual follow-up.]`);
       }
       if (catalogReports.length) {
-        return text(catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"));
+        const first = catalogReports[0]!;
+        return text(
+          catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"),
+          { statePatch: { selectedProduct: { reference: params.product, code: first.code, name: first.name, ...(first.specification ? { specification: first.specification } : {}) } } },
+        );
       }
       if (!links.length) {
         return text("[INTERNAL report-link result: no confirmed report link for this product. Do not offer a similar product’s link, and do not claim the product passed testing.]");
       }
-      return text(links.map((link) => `Product: ${link.productName ?? link.productCode ?? params.product}\nSpecification: ${link.specification ?? "not recorded"}\nReport link: ${link.url}\nNote: the link is only a confirmed external report entry point; it contains no test values you may quote.`).join("\n\n"));
+      const first = links[0]!;
+      return text(
+        links.map((link) => `Product: ${link.productName ?? link.productCode ?? params.product}\nSpecification: ${link.specification ?? "not recorded"}\nReport link: ${link.url}\nNote: the link is only a confirmed external report entry point; it contains no test values you may quote.`).join("\n\n"),
+        { statePatch: { selectedProduct: { reference: params.product, ...(first.productCode ? { code: first.productCode } : {}), ...(first.productName ? { name: first.productName } : {}), ...(first.specification ? { specification: first.specification } : {}) } } },
+      );
     },
   });
 
@@ -580,6 +631,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       }
 
       const product = resolution.product;
+      const stateDetails = { statePatch: productStatePatch(product, params.quantity) };
       if (params.quantity !== undefined) {
         const result = await quoteForProduct(db, product.code, params.quantity);
         switch (result.status) {
@@ -591,28 +643,28 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
               `Unit price: ${formatMinor(result.unitPriceMinor)} ${result.currency}`,
               `Total: ${formatMinor(result.totalMinor)} ${result.currency}`,
               result.moq !== null && result.moq > result.tier.minQty ? `MOQ: ${result.moq}` : null,
-            ].filter((line): line is string => line !== null).join("\n"));
+            ].filter((line): line is string => line !== null).join("\n"), stateDetails);
           case "product_not_found":
-            return text(`No product found with code ${result.code}; cannot quote.`);
+            return text(`No product found with code ${result.code}; cannot quote.`, stateDetails);
           case "below_moq":
-            return text(`MOQ for this product is ${result.moq}; the requested quantity is below it, so no quote can be given.`);
+            return text(`MOQ for this product is ${result.moq}; the requested quantity is below it, so no quote can be given.`, stateDetails);
           case "no_rule":
-            return text(`No price rule covers a quantity of ${result.qty}; cannot quote.`);
+            return text(`No price rule covers a quantity of ${result.qty}; cannot quote.`, stateDetails);
           case "invalid_qty":
-            return text("Invalid quantity; cannot quote. Ask the customer for the exact number of units.");
+            return text("Invalid quantity; cannot quote. Ask the customer for the exact number of units.", stateDetails);
         }
       }
 
       // 没给数量:回整张档位表,模型据此报价并追问数量
       const rules = await getPriceRules(db, product.id);
       if (rules.length === 0) {
-        return text(`No price rule is configured for ${product.code}; cannot quote. Do not escalate. Say politely that an accurate matching price is not available yet and ask for the exact specification if needed.`);
+        return text(`No price rule is configured for ${product.code}; cannot quote. Do not escalate. Say politely that an accurate matching price is not available yet and ask for the exact specification if needed.`, stateDetails);
       }
       return text([
         `Product: ${product.name} (${product.code})`,
         product.spec ? `Specification: ${product.spec}` : null,
         ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}: ${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `, MOQ: ${rule.moq}` : ""}`),
-      ].filter((line): line is string => line !== null).join("\n"));
+      ].filter((line): line is string => line !== null).join("\n"), stateDetails);
     },
   });
 

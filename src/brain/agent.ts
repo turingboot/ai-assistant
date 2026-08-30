@@ -20,6 +20,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import {
+  formatConversationAgentState,
+  type ConversationAgentState,
+} from "../domain/conversationAgentState.js";
 
 export interface InitialConversationMessage {
   kind: "message";
@@ -28,18 +32,7 @@ export interface InitialConversationMessage {
   ts: number;
 }
 
-/** A completed tool call restored from the durable transcript. */
-export interface InitialToolCall {
-  kind: "tool";
-  toolCallId: string;
-  toolName: string;
-  arguments: Record<string, unknown>;
-  result: string;
-  isError: boolean;
-  ts: number;
-}
-
-export type InitialConversationEntry = InitialConversationMessage | InitialToolCall;
+export type InitialConversationEntry = InitialConversationMessage;
 
 export type BrainTool = ToolDefinition;
 
@@ -58,6 +51,8 @@ export interface CreateBrainSessionOptions {
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   /** Completed customer conversation restored from the channel's durable store. */
   initialHistory?: readonly InitialConversationEntry[];
+  /** Durable selections only; live business facts are intentionally excluded. */
+  initialState?: ConversationAgentState;
 }
 
 export interface BrainSession {
@@ -78,6 +73,7 @@ export async function createBrainSession(
     extensionFactories = [],
     thinkingLevel = "off",
     initialHistory = [],
+    initialState,
   } = options;
 
   const settingsManager = SettingsManager.inMemory({
@@ -107,6 +103,15 @@ export async function createBrainSession(
   await resourceLoader.reload();
 
   const sessionManager = SessionManager.inMemory();
+  const stateContext = initialState ? formatConversationAgentState(initialState) : undefined;
+  if (stateContext) {
+    sessionManager.appendCustomMessageEntry(
+      "customer-service-state",
+      stateContext,
+      false,
+      { schemaVersion: initialState!.schemaVersion },
+    );
+  }
   // Restored assistant turns carry no real provider accounting; zeroed usage
   // keeps the message shape valid without inventing token counts or cost.
   const restoredUsage = {
@@ -120,27 +125,6 @@ export async function createBrainSession(
   const assistantEnvelope = { api: model.api, provider: model.provider, model: model.id, usage: restoredUsage };
 
   for (const entry of initialHistory) {
-    if (entry.kind === "tool") {
-      // Providers reject a tool result without the call it answers, so the pair
-      // is always replayed together: one assistant turn holding the call,
-      // immediately followed by its result.
-      sessionManager.appendMessage({
-        role: "assistant",
-        content: [{ type: "toolCall", id: entry.toolCallId, name: entry.toolName, arguments: entry.arguments }],
-        ...assistantEnvelope,
-        stopReason: "toolUse",
-        timestamp: entry.ts,
-      });
-      sessionManager.appendMessage({
-        role: "toolResult",
-        toolCallId: entry.toolCallId,
-        toolName: entry.toolName,
-        content: [{ type: "text", text: entry.result }],
-        isError: entry.isError,
-        timestamp: entry.ts,
-      });
-      continue;
-    }
     if (!entry.text.trim()) continue;
     if (entry.direction === "in") {
       sessionManager.appendMessage({ role: "user", content: entry.text, timestamp: entry.ts });

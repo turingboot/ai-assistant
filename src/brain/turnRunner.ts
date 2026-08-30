@@ -1,4 +1,5 @@
 import type { BrainSession } from "./agent.js";
+import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import type {
   CustomerRuntimeObserver,
   ObservedCustomerToolCall,
@@ -16,8 +17,8 @@ const log = createLogger(process.env.LOG_LEVEL ?? "info");
 
 export interface CustomerTurnSession {
   brain: BrainSession;
-  /** Temporary message-count boundary; replaced by Pi token usage in Phase 4. */
-  rebuildAt?: number;
+  /** Recycle before context pressure reaches the model's hard window. */
+  rebuildAtTokens?: number;
 }
 
 export interface CustomerTurnRunnerOptions {
@@ -86,8 +87,8 @@ export async function createCustomerTurnRunner(
           await replaceSession(false);
           restorePrimaryBeforeNextTurn = false;
         }
-        if (current.rebuildAt !== undefined
-          && conversationMessageCount(current.brain.session.messages) >= current.rebuildAt) {
+        if (current.rebuildAtTokens !== undefined
+          && conversationContextTokens(current.brain.session.messages) >= current.rebuildAtTokens) {
           await replaceSession(false);
         }
 
@@ -219,15 +220,18 @@ function quoteToolOutputsSince(messages: readonly unknown[], fromIndex: number):
   return toolOutputsSince(messages, fromIndex).filter((output) => output.startsWith("get_quote: "));
 }
 
-/** Customer/assistant prose is the temporary rolling context boundary. */
-export function conversationMessageCount(messages: readonly unknown[]): number {
-  return messages.filter((message) => {
-    const entry = message as { role?: unknown; content?: unknown };
-    if (entry.role === "user") return true;
-    if (entry.role !== "assistant" || !Array.isArray(entry.content)) return false;
-    return entry.content.some((block) => (block as { type?: unknown; text?: unknown }).type === "text"
-      && typeof (block as { text?: unknown }).text === "string");
-  }).length;
+/** Pi's own estimator counts prose, custom state, and large tool results. */
+export function conversationContextTokens(messages: readonly unknown[]): number {
+  return messages.reduce<number>(
+    (total, message) => total + estimateTokens(message as Parameters<typeof estimateTokens>[0]),
+    0,
+  );
+}
+
+/** Keep 35% of the provider context window available for the next turn. */
+export function sessionRebuildTokenLimit(contextWindow: number): number {
+  const safeWindow = Number.isFinite(contextWindow) ? Math.max(1, Math.floor(contextWindow)) : 1;
+  return Math.max(1, Math.floor(safeWindow * 0.65));
 }
 
 async function recoverBlockedPriceReply(
