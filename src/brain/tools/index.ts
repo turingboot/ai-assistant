@@ -10,10 +10,13 @@ import { Type } from "typebox";
 import type { Database, SqlClient } from "../../db/database.js";
 import { extractQuotedAmounts } from "../../dispatch/priceLint.js";
 import { formatMinor } from "../../domain/quote.js";
+import type { Product } from "../../domain/products.js";
 import {
   expandProductFamilies,
   getPriceRules,
   getProductByCode,
+  listProducts,
+  productFamilyKey,
   quoteForProduct,
   resolveProduct,
   searchProductsBySemantic,
@@ -57,6 +60,58 @@ const text = (body: string) => ({
 
 const NO_VERIFIED_EVIDENCE = "[NO_VERIFIED_EVIDENCE]";
 const SHIPPING_POLICY_PATTERN = /shipping|ship|delivery|freight|postage|free\s+shipping|运费|包邮|发货|配送|env[ií]o|entrega/iu;
+const CATEGORY_SEMANTIC_FAMILY_LIMIT = 50;
+const CATALOG_OVERVIEW_FAMILY_LIMIT = 36;
+const CATALOG_OVERVIEW_DESCRIPTION_LIMIT = 480;
+
+function formatCategoryFamilies(products: readonly Product[]): string[] {
+  const families = new Map<string, Product[]>();
+  for (const product of products) {
+    const key = productFamilyKey(product.name);
+    families.set(key, [...(families.get(key) ?? []), product]);
+  }
+  return [...families.values()].map((family) => {
+    const first = family[0]!;
+    const variants = family.map((product) => `${product.code}${product.spec ? ` (${product.spec})` : ""}`);
+    const descriptions = [...new Set(family.flatMap((product) => product.description?.trim() ? [product.description.trim()] : []))];
+    return [
+      `- Family: ${first.name}`,
+      `  Catalog variants: ${variants.join("; ")}`,
+      ...descriptions.map((description) => `  Description: ${description}`),
+    ].join("\n");
+  });
+}
+
+function compactDescription(description: string): string {
+  const compact = description.replace(/\s+/gu, " ").trim();
+  if (compact.length <= CATALOG_OVERVIEW_DESCRIPTION_LIMIT) return compact;
+  return `${compact.slice(0, CATALOG_OVERVIEW_DESCRIPTION_LIMIT).trimEnd()}…`;
+}
+
+function formatCatalogOverview(products: readonly Product[]): string {
+  const families = new Map<string, Product[]>();
+  for (const product of products) {
+    const key = productFamilyKey(product.name);
+    families.set(key, [...(families.get(key) ?? []), product]);
+  }
+  const ranked = [...families.values()]
+    .sort((left, right) => right.length - left.length)
+    .slice(0, CATALOG_OVERVIEW_FAMILY_LIMIT);
+  return [
+    "[INTERNAL catalog-overview candidates. These are the catalog's broadest product families ranked by SKU/specification coverage, not by sales, popularity, stock, or medical importance. Build 4-6 description-grounded product directions and name 3-5 real families under each when evidence permits. Never call them best-sellers. Do not invent a direction that the Description excerpts do not support.]",
+    ...ranked.map((family) => {
+      const first = family[0]!;
+      const descriptions = [...new Set(family.flatMap((product) => product.description?.trim() ? [product.description.trim()] : []))];
+      const specs = [...new Set(family.flatMap((product) => product.spec ? [product.spec] : []))].slice(0, 3);
+      return [
+        `- Family: ${first.name}`,
+        `  Catalog coverage: ${family.length} SKU${family.length === 1 ? "" : "s"}`,
+        specs.length ? `  Example specifications: ${specs.join("; ")}` : null,
+        ...descriptions.slice(0, 2).map((description) => `  Description excerpt: ${compactDescription(description)}`),
+      ].filter((line): line is string => line !== null).join("\n");
+    }),
+  ].join("\n");
+}
 
 function normalizedQualityField(value: string): string {
   return value.trim().toLowerCase()
@@ -193,18 +248,32 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const searchProducts: BrainTool = {
     name: "search_products",
     label: "Search products",
-    description: "Search catalog by name, code, specification, or need. Set include_family_variants=true only when the customer asks for a product family's variants or available specifications; it expands a matched row to sibling SKUs whose family names differ only cosmetically. Returns ranked retrieval candidates, not automatically confirmed need matches. For a need/use/category/effect request, qualify each candidate only from its Description. Never use these results as authoritative quotes.",
+    description: "Search catalog by name, code, specification, or need. Set catalog_overview=true for a broad request about what products/categories the shop carries; it returns representative product families with description evidence. Set category_search=true for a specific need, use-case, category, or effect so all lexical description matches are collected and SKU variants are aggregated by product family. Set include_family_variants=true only when the customer asks for a named product family's variants or available specifications. Use only one mode flag. Returns ranked retrieval candidates, not automatically confirmed need matches. Qualify category candidates only from their Description. Never use these results as authoritative quotes.",
     parameters: Type.Object({
       query: Type.String({ description: "Product keyword, name, specification or code" }),
+      catalog_overview: Type.Optional(Type.Boolean({
+        description: "Return representative product families for a broad catalog/category overview",
+      })),
+      category_search: Type.Optional(Type.Boolean({
+        description: "Aggregate description-backed candidates by product family for a need, use-case, category, or effect request",
+      })),
       include_family_variants: Type.Optional(Type.Boolean({
         description: "Expand matched products to all catalogued specifications in the same normalized product family",
       })),
     }),
-    execute: async (_id: string, params: { query: string; include_family_variants?: boolean }) => {
-      // A direct catalog match is authoritative. Semantic candidates only
-      // apply when keyword matching found nothing; otherwise an unrelated
-      // nearest neighbor can displace an exact description match.
-      let hits = await searchProductsByKeyword(db, params.query);
+    execute: async (_id: string, params: { query: string; catalog_overview?: boolean; category_search?: boolean; include_family_variants?: boolean }) => {
+      if (params.catalog_overview) {
+        const products = await listProducts(db);
+        if (products.length > 0) return text(formatCatalogOverview(products));
+        return text("[INTERNAL catalog overview unavailable because no catalogued product families were returned. Do not invent categories or product names; ask for one specific product need instead.]");
+      }
+      // Exact catalog rows lead the result. Category discovery additionally
+      // merges family-diverse semantic candidates, which the model must still
+      // qualify from Description evidence.
+      const catalog = params.category_search ? await listProducts(db) : undefined;
+      let hits = await searchProductsByKeyword(db, params.query, catalog?.length, {
+        categorySearch: params.category_search,
+      });
       if (hits.length === 0) {
         // 关键词要求整串落在同一字段里,「产品名 + 规格」天然跨字段。
         // 与 get_quote 共用同一个解析器,两个工具不会再给出互相矛盾的结论。
@@ -212,29 +281,37 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (resolution.status === "unique") hits = [resolution.product];
         else if (resolution.status === "ambiguous") hits = resolution.candidates;
       }
-      if (semanticSearch && hits.length === 0) {
+      if (semanticSearch && (params.category_search || hits.length === 0)) {
         try {
           const [embedding] = await semanticSearch.provider.embed([params.query]);
           if (embedding) {
-            const semanticHits = await searchProductsBySemantic(db, embedding, semanticSearch.index);
-            hits = semanticHits;
+            const semanticHits = await searchProductsBySemantic(
+              db,
+              embedding,
+              semanticSearch.index,
+              params.category_search ? CATEGORY_SEMANTIC_FAMILY_LIMIT : undefined,
+            );
+            const seen = new Set(hits.map((product) => product.id));
+            hits = [...hits, ...semanticHits.filter((product) => !seen.has(product.id))];
           }
         } catch {
           // The keyword catalog remains available if an optional embedding
           // provider is temporarily unavailable.
         }
       }
-      if (params.include_family_variants && hits.length > 0) {
-        hits = await expandProductFamilies(db, hits);
+      if ((params.category_search || params.include_family_variants) && hits.length > 0) {
+        hits = await expandProductFamilies(db, hits, catalog?.length ?? undefined);
       }
       if (hits.length > 0) return text([
-        params.include_family_variants
+        params.category_search
+          ? "[INTERNAL category-family candidates aggregated from catalog descriptions. Examine every family below. Keep a family only when its Description directly supports the customer's requested category/need/effect. Catalog variants are verified members of that family, but semantic proximity alone is not proof of category relevance.]"
+          : params.include_family_variants
           ? "[INTERNAL verified catalog family variants. The customer asked for variants/specifications of a named product family. Use every returned code/name/specification as catalog evidence and list the distinct specifications even when Description is absent. This does not authorize claims about effects, suitability, or use-cases.]"
           : "[INTERNAL ranked product candidates. Candidate presence is not proof of relevance. For a need/use/category/effect request, evaluate every row and qualify it only when Description directly supports the customer's requested meaning. Name, code, specification, and semantic proximity alone are insufficient.]",
-        ...hits.map((p) => [
+        ...(params.category_search ? formatCategoryFamilies(hits) : hits.map((p) => [
           `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`,
           p.description ? `  Description: ${p.description}` : null,
-        ].filter((line): line is string => line !== null).join("\n")),
+        ].filter((line): line is string => line !== null).join("\n"))),
       ].join("\n"));
 
       const publishedPrices = await getPublishedPrices(db, params.query);

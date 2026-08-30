@@ -100,12 +100,16 @@ describe("customer skills loader", () => {
     const prompt = buildSystemPrompt({ shopName: "Test Shop" });
     const conversation = formatLoadSkillResult("conversation");
 
-    expect(prompt).toContain("Treat every search_products row as a retrieval candidate");
-    expect(prompt).toContain("Targeted product discovery is tool-gated");
-    expect(prompt).toContain("Send no customer-facing text until both searches finish");
-    expect(prompt).toContain("Never replace those calls with invented subcategories");
-    expect(prompt).toContain("Examine every returned candidate");
-    expect(prompt).toContain("up to 3 product families");
+    expect(prompt).toContain("Treat every search_products family as a retrieval candidate");
+    expect(prompt).toContain("Product discovery is tool-gated");
+    expect(prompt).toContain("Send no customer-facing text until the required searches finish");
+    expect(prompt).toContain("Never replace those calls with invented categories");
+    expect(prompt).toContain("Examine every returned family");
+    expect(prompt).toContain("category_search=true");
+    expect(conversation).toContain("category_search=true");
+    expect(prompt).toContain("show **every qualifying returned family**");
+    expect(conversation).toContain("show every qualifying returned family");
+    expect(prompt).toContain("up to 3 qualifying families");
     expect(prompt).toContain("up to 3 specifications");
     expect(prompt).toContain("one compact line per family");
     expect(prompt).toContain("Do not repeat the product name for every specification");
@@ -119,8 +123,8 @@ describe("customer skills loader", () => {
     expect(prompt).toContain("End with exactly one short question");
     expect(prompt).toContain("Never claim that the displayed set is complete");
     expect(conversation).toContain("vector proximity do not prove relevance");
-    expect(conversation).toContain("Show the first up to 3 product families");
-    expect(conversation).toContain("If and only if verified results remain");
+    expect(conversation).toContain("show the first up to 3 qualifying families");
+    expect(conversation).toContain("only when verified families remain beyond the first 3");
   });
 
   it("separates broad catalog browsing from targeted discovery", () => {
@@ -128,11 +132,15 @@ describe("customer skills loader", () => {
     const conversation = formatLoadSkillResult("conversation");
 
     expect(prompt).toContain("A broad browse asks what products/categories");
-    expect(prompt).toContain("never enumerate product families");
-    expect(prompt).toContain("never invent or summarize the shop's main categories");
+    expect(prompt).toContain("catalog_overview=true");
+    expect(prompt).toContain("4-6 main product directions");
+    expect(prompt).toContain("3-5 returned product families per direction");
+    expect(prompt).toContain("not sales rankings");
     expect(conversation).toContain("Broad catalog browsing");
-    expect(conversation).toContain("do not enumerate products or specifications");
-    expect(conversation).toContain("do not invent a summary of the shop's main category");
+    expect(conversation).toContain("catalog_overview=true");
+    expect(conversation).toContain("summarize 4-6 main product directions");
+    expect(conversation).toContain("never as best-sellers");
+    expect(conversation).toContain("Do not dump specifications, descriptions, SKUs, prices, or the full catalog");
   });
 
   it("把「跟随客户语种」放在结构铁律第一条,而不是普通策略条目", () => {
