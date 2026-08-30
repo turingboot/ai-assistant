@@ -456,7 +456,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const escalateToHuman: BrainTool = {
     name: "escalate_to_human",
     label: "Escalate to human",
-    description: "Create a human-follow-up ticket for this conversation. Mandatory when the customer's latest message explicitly asks to place, confirm, or submit an order; call it in the same turn and do not ask again for an already stated product or quantity. Do not use it for any other request. Server injects customer identity.",
+    description: "Create a human-follow-up ticket for this conversation. Mandatory when the customer's latest message explicitly asks to place, confirm, or submit an order, or explicitly asks for a human/live agent. Do not use it for other requests. Server injects customer identity.",
     parameters: Type.Object({
       reason: Type.String({ description: "Why a human is needed; briefly state what the customer wants" }),
     }),
