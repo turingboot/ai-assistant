@@ -70,6 +70,9 @@ describe("loadConfig", () => {
       apiKey: "evolution-api-key",
       instance: "customer-service-qr",
       webhookToken: "webhook-token-at-least-16",
+      sendMinIntervalMs: 1_200,
+      breakerFailureThreshold: 3,
+      breakerCooldownMs: 300_000,
     });
     expect(() => loadConfig({ ...minimalEnv, EVOLUTION_ENABLED: "true" })).toThrow(/EVOLUTION_BASE_URL/);
     expect(() => loadConfig({

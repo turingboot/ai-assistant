@@ -54,6 +54,9 @@ export interface AppConfig {
     apiKey: string;
     instance: string;
     webhookToken: string;
+    sendMinIntervalMs: number;
+    breakerFailureThreshold: number;
+    breakerCooldownMs: number;
   } | undefined;
 }
 
@@ -154,6 +157,9 @@ function optionalEvolutionConfig(env: Env): AppConfig["evolution"] {
     apiKey: required(env, "EVOLUTION_API_KEY"),
     instance: required(env, "EVOLUTION_INSTANCE"),
     webhookToken,
+    sendMinIntervalMs: positiveInteger(env, "EVOLUTION_SEND_MIN_INTERVAL_MS", 1_200),
+    breakerFailureThreshold: positiveInteger(env, "EVOLUTION_BREAKER_FAILURE_THRESHOLD", 3),
+    breakerCooldownMs: positiveInteger(env, "EVOLUTION_BREAKER_COOLDOWN_MS", 300_000),
   };
 }
 

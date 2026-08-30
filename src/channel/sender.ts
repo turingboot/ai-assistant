@@ -5,7 +5,7 @@
  * 窗口外只能发已审核的模板消息(V1.0 不做)。这里留 0.5 小时安全边界,
  * 避免边界抖动导致违规发送。
  */
-const CUSTOMER_SERVICE_WINDOW_MS = 23.5 * 60 * 60 * 1000;
+export const CUSTOMER_SERVICE_WINDOW_MS = 23.5 * 60 * 60 * 1000;
 export const WHATSAPP_TEXT_LIMIT = 4096;
 
 export interface GraphPayload {
@@ -32,6 +32,12 @@ export interface SendResult {
   sent: boolean;
   messageIds?: string[];
   reason?: string;
+  /** Whether a durable outbound job may be attempted again later. */
+  retryable?: boolean;
+  /** Earliest useful retry delay when the provider exposes one. */
+  retryAfterMs?: number;
+  /** Stable machine-readable reason used by the delivery worker. */
+  code?: string;
 }
 
 export interface Sender {
@@ -105,10 +111,20 @@ export function createSender(options: SenderOptions): Sender {
 
       const last = await lastInboundAt(waId);
       if (last === undefined) {
-        return { sent: false, reason: "该客户没有入站记录,24 小时客服窗口未开启,不主动触达" };
+        return {
+          sent: false,
+          reason: "该客户没有入站记录,24 小时客服窗口未开启,不主动触达",
+          retryable: false,
+          code: "customer_window_closed",
+        };
       }
       if (now() - last > CUSTOMER_SERVICE_WINDOW_MS) {
-        return { sent: false, reason: "超出 24 小时客服窗口,不能主动发消息(V1.0 不含模板消息)" };
+        return {
+          sent: false,
+          reason: "超出 24 小时客服窗口,不能主动发消息(V1.0 不含模板消息)",
+          retryable: false,
+          code: "customer_window_closed",
+        };
       }
 
       const messageIds: string[] = [];
@@ -126,6 +142,8 @@ export function createSender(options: SenderOptions): Sender {
         return {
           sent: false,
           reason: `发送失败:${error instanceof Error ? error.message : String(error)}`,
+          retryable: true,
+          code: "provider_error",
           ...(messageIds.length > 0 ? { messageIds } : {}),
         };
       }
