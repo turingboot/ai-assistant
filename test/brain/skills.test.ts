@@ -59,6 +59,20 @@ describe("customer skills loader", () => {
     expect(pricing).toContain("never provide a multi-SKU price list");
   });
 
+  it("keeps confirmed quote facts persistent without example-specific prompting", () => {
+    const prompt = buildSystemPrompt({ shopName: "Test Shop" });
+    const pricing = formatLoadSkillResult("pricing");
+
+    expect(prompt).toContain("Confirmed conversation facts are persistent");
+    expect(prompt).toContain("Never re-ask or reconfirm a settled fact");
+    expect(prompt).toContain("Use the full conversation for business context");
+    expect(prompt).toContain("Every customer-facing unit price and total must appear in a `get_quote` result from the current turn");
+    expect(prompt).not.toContain("You may calculate a total only");
+    expect(pricing).toContain("If SKU and quantity are known, call `get_quote` with both and answer directly");
+    expect(pricing).toContain("Clarification is allowed only for a required fact that is genuinely missing or conflicting");
+    expect(pricing).toContain("does not reopen product selection");
+  });
+
   it("makes targeted product discovery deterministic and bounded", () => {
     const prompt = buildSystemPrompt({ shopName: "Test Shop" });
     const conversation = formatLoadSkillResult("conversation");
