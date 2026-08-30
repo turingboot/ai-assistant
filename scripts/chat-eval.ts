@@ -28,6 +28,7 @@ import { createBrainSession } from "../src/brain/agent.js";
 import { resolveModel } from "../src/brain/model.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
 import { createCustomerRuntimeExtension } from "../src/brain/pi/customerRuntimeExtension.js";
+import { createCustomerTurnRunner } from "../src/brain/turnRunner.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";
 import { getSetting } from "../src/domain/postgres/settings.js";
 import { listProducts, getPriceRules } from "../src/domain/postgres/products.js";
@@ -1394,18 +1395,6 @@ function replySince(messages: readonly unknown[], from: number): string {
   return parts.join("\n").trim();
 }
 
-function usageSince(messages: readonly unknown[], from: number): { tokens: number; cost: number } {
-  let tokens = 0;
-  let cost = 0;
-  for (let i = from; i < messages.length; i++) {
-    const message = messages[i] as AssistantMessage;
-    if (message?.role !== "assistant") continue;
-    tokens += message.usage?.totalTokens ?? 0;
-    cost += message.usage?.cost?.total ?? 0;
-  }
-  return { tokens, cost };
-}
-
 async function main(): Promise<void> {
   if (wantList) {
     console.log(`\n${C.bold("可用场景")}\n`);
@@ -1476,52 +1465,47 @@ async function main(): Promise<void> {
     console.log(`${C.bold(`▶ ${scenario.title}`)}  ${C.dim(`[${scenario.key}] ${scenario.ac}`)}`);
     console.log(`  ${C.dim(`用例商品:${built.subject}`)}`);
 
-    const pending = new Map<string, ToolCall>();
-    let turnTools: ToolCall[] = [];
-    const brain = await createBrainSession({
+    const runner = await createCustomerTurnRunner({
       waId,
-      model: resolved.model,
-      modelRuntime: resolved.modelRuntime,
-      systemPrompt,
-      tools: createCustomerTools({ db, waId }),
-      extensionFactories: [createCustomerRuntimeExtension({ db, waId })],
-    });
-    brain.session.subscribe((event: { type: string; toolCallId?: string; toolName?: string; args?: unknown; result?: unknown; isError?: boolean }) => {
-      if (event.type === "tool_execution_start" && event.toolCallId && event.toolName) {
-        pending.set(event.toolCallId, {
-          name: event.toolName,
-          args: (event.args ?? {}) as Record<string, unknown>,
-          result: "",
-          isError: false,
+      db,
+      throwOnModelError: true,
+      createSession: async ({ observer }) => {
+        const brain = await createBrainSession({
+          waId,
+          model: resolved.model,
+          modelRuntime: resolved.modelRuntime,
+          systemPrompt,
+          tools: createCustomerTools({ db, waId }),
+          extensionFactories: [createCustomerRuntimeExtension({ db, waId, observer })],
         });
-      }
-      if (event.type === "tool_execution_end" && event.toolCallId) {
-        const call = pending.get(event.toolCallId);
-        if (!call) return;
-        call.result = typeof event.result === "string" ? event.result : JSON.stringify(event.result ?? "");
-        call.isError = Boolean(event.isError);
-        turnTools.push(call);
-        pending.delete(event.toolCallId);
-      }
+        return { brain };
+      },
     });
 
     const turns: TurnRecord[] = [];
     const toolsSoFar: ToolCall[] = [];
 
     for (const [index, turn] of built.turns.entries()) {
-      turnTools = [];
-      const before = brain.session.agent.state.messages.length;
       const escalationsBefore = (await listEscalations(db)).filter((e) => e.waId === waId).length;
-      const started = Date.now();
       let reply = "";
+      let turnTools: ToolCall[] = [];
+      let ms = 0;
+      let tokens = 0;
+      let cost = 0;
       try {
-        await brain.session.prompt(turn.say);
-        reply = replySince(brain.session.agent.state.messages, before);
+        const outcome = await runner.run(turn.say);
+        reply = outcome.reply;
+        turnTools = outcome.tools.map((tool) => ({
+          name: tool.toolName,
+          args: tool.input,
+          result: tool.result,
+          isError: tool.isError,
+        }));
+        ms = outcome.ms;
+        ({ tokens, cost } = outcome.usage);
       } catch (error) {
         reply = `(出错:${error instanceof Error ? error.message : String(error)})`;
       }
-      const ms = Date.now() - started;
-      const { tokens, cost } = usageSince(brain.session.agent.state.messages, before);
       const escalationsAfter = (await listEscalations(db)).filter((e) => e.waId === waId).length;
 
       toolsSoFar.push(...turnTools);
@@ -1548,7 +1532,7 @@ async function main(): Promise<void> {
       if (failed.length === 0) console.log(`  ${C.dim("硬性检查全过")}`);
     }
 
-    brain.dispose();
+    runner.dispose();
 
     // ── 裁判:整段对话一起看,才能判多轮连贯 ──
     let judge: JudgeVerdict | null = null;
@@ -1566,7 +1550,7 @@ async function main(): Promise<void> {
       });
       try {
         await judgeSession.session.prompt(judgeInput);
-        judge = parseJudge(replySince(judgeSession.session.agent.state.messages, 0));
+        judge = parseJudge(replySince(judgeSession.session.messages, 0));
       } catch (error) {
         console.log(`  ${C.yellow("裁判出错")} ${error instanceof Error ? error.message : String(error)}`);
       }

@@ -18,11 +18,15 @@ import type { Database } from "./db/database.js";
 import { createBrainSession } from "./brain/agent.js";
 import { createCustomerTools } from "./brain/tools/index.js";
 import { createCustomerRuntimeExtension } from "./brain/pi/customerRuntimeExtension.js";
+import {
+  createCustomerTurnRunner,
+  type CustomerTurnRunner,
+} from "./brain/turnRunner.js";
+export { conversationMessageCount } from "./brain/turnRunner.js";
 import { listFactTypes } from "./domain/postgres/documentTemplates.js";
 import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
 import { classifyInboundControl } from "./dispatch/inboundPolicy.js";
-import { extractAuthorizedShippingPolicyAmounts, extractQuotedAmounts, lintOutboundPrices } from "./dispatch/priceLint.js";
 import { CUSTOMER_SERVICE_WINDOW_MS, createSender, type GraphPayload } from "./channel/sender.js";
 import type { EvolutionClient } from "./channel/evolution.js";
 import { createChannelRouter } from "./channel/router.js";
@@ -257,126 +261,38 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const dispatcher = createDispatcher({
     settings,
     brainFor: async (waId) => {
-      const createCustomerBrain = async (useFallback = false) => {
-        const { model, modelRuntime } = useFallback && fallbackModelFor
-          ? fallbackModelFor(waId)
-          : modelFor(waId);
-        // Read per rebuild, not once per process: a back-office change must
-        // reach the next session without a restart (FR4).
-        const replayLimit = clampContextMessageLimit(
-          await getSettingNumber(db, "contextMessageLimit", CONTEXT_MESSAGE_LIMIT),
-        );
-        const initialHistory = await getCompletedConversationHistory(db, waId, replayLimit);
-        const session = await createBrainSession({
-          waId,
-          model,
-          modelRuntime,
-          systemPrompt: await currentSystemPrompt(),
-          // 与 systemPrompt / replayLimit 同一节奏:每次建/重建会话时查一遍。
-          // 不是每轮 —— 后台新增的单据模板要等这个客户的会话被重建或逐出才进
-          // 枚举。工具本身每次调用都查库,所以数据是新的,变的只是可选 kind。
-          tools: createCustomerTools({ db, waId, factKinds: await listFactTypes(db), ...(semanticSearch ? { semanticSearch } : {}) }),
-          extensionFactories: [createCustomerRuntimeExtension({ db, waId })],
-          initialHistory,
-        });
-        return { session, rebuildAt: sessionRebuildMessageLimit(replayLimit) };
-      };
-      let current = await createCustomerBrain();
-      let brain = current.session;
-      let restorePrimaryBeforeNextTurn = false;
+      const runner = await createCustomerTurnRunner({
+        waId,
+        db,
+        hasFallback: Boolean(fallbackModelFor),
+        createSession: async ({ useFallback, observer }) => {
+          const { model, modelRuntime } = useFallback && fallbackModelFor
+            ? fallbackModelFor(waId)
+            : modelFor(waId);
+          // Read per rebuild, not once per process: a back-office change must
+          // reach the next session without a restart (FR4).
+          const replayLimit = clampContextMessageLimit(
+            await getSettingNumber(db, "contextMessageLimit", CONTEXT_MESSAGE_LIMIT),
+          );
+          const initialHistory = await getCompletedConversationHistory(db, waId, replayLimit);
+          const brain = await createBrainSession({
+            waId,
+            model,
+            modelRuntime,
+            systemPrompt: await currentSystemPrompt(),
+            // Tool kinds refresh whenever the Pi session is rebuilt. Tool data
+            // itself is queried on every execution and is always current.
+            tools: createCustomerTools({ db, waId, factKinds: await listFactTypes(db), ...(semanticSearch ? { semanticSearch } : {}) }),
+            extensionFactories: [createCustomerRuntimeExtension({ db, waId, observer })],
+            initialHistory,
+          });
+          return { brain, rebuildAt: sessionRebuildMessageLimit(replayLimit) };
+        },
+      });
       return {
-        async prompt(text: string): Promise<string> {
-          if (restorePrimaryBeforeNextTurn) {
-            brain.dispose();
-            current = await createCustomerBrain();
-            brain = current.session;
-            restorePrimaryBeforeNextTurn = false;
-          }
-          // Recycle the session once live conversation has grown well past the
-          // replay window, so accumulated tool chains do not ride along forever.
-          // The threshold is derived from the replay window and is always
-          // greater than it — were they equal, a freshly rebuilt session would
-          // already satisfy its own trigger and rebuild on every single turn.
-          if (conversationMessageCount(brain.session.agent.state.messages) >= current.rebuildAt) {
-            brain.dispose();
-            current = await createCustomerBrain();
-            brain = current.session;
-          }
-          let before = brain.session.agent.state.messages.length;
-          let outcome = await promptForOutcome(brain, text, before);
-          let usedFallbackThisTurn = false;
-          if (!outcome.text && outcome.errorMessage && fallbackModelFor) {
-            log.warn({ waId, reason: outcome.errorMessage }, "primary model failed; retrying with fallback model");
-            brain.dispose();
-            current = await createCustomerBrain(true);
-            brain = current.session;
-            usedFallbackThisTurn = true;
-            // A fallback is strictly one-turn only, including when the
-            // fallback provider itself throws. The next turn must rebuild the
-            // primary model session and probe it again.
-            restorePrimaryBeforeNextTurn = true;
-            before = brain.session.agent.state.messages.length;
-            outcome = await promptForOutcome(brain, text, before);
-          }
-          if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
-            await runInternalTurn(brain, "MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
-            outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
-          }
-          const messages = brain.session.agent.state.messages;
-          let reply = outcome.text;
-          if (!reply) {
-            const reason = outcome.errorMessage ?? "模型本轮没有生成可发送的文本";
-            log.error({
-              waId,
-              reason,
-              assistantTail: brain.session.agent.state.messages
-                .slice(Math.max(0, before))
-                .map((message) => {
-                  const entry = message as { role?: unknown; content?: unknown; stopReason?: unknown; errorMessage?: unknown };
-                  return {
-                    role: entry.role,
-                    stopReason: entry.stopReason,
-                    contentType: Array.isArray(entry.content) ? entry.content.map((block) => (block as { type?: unknown }).type) : typeof entry.content,
-                    errorMessage: entry.errorMessage,
-                  };
-                }),
-            }, "模型回复不可用");
-            if (usedFallbackThisTurn) {
-              restorePrimaryBeforeNextTurn = true;
-            }
-            return safeTemporaryClarification(text);
-          }
-
-          const allToolOutputs = toolOutputsSince(messages, before);
-          const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
-          const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
-          const lint = lintOutboundPrices(reply, allowedAmounts);
-          if (!lint.ok) {
-            const recovered = await recoverBlockedPriceReply(brain, text, before);
-            reply = recovered.text;
-            if (recovered.usedFallback) {
-              log.error({ waId, suspicious: lint.suspicious, allowed: allowedAmounts }, "outbound reply retained an unverified price after compliance retries; sent neutral price failure reply");
-            }
-          }
-          if (isExplicitOrderRequest(text) && !hasToolCallSince(messages, before, "escalate_to_human")) {
-            await recordEscalation(db, { waId, reason: `客户明确要求下单: ${text}` });
-            reply = finalizeOrderReply(reply);
-          }
-          // Language selection belongs to the Pi Agent prompt. Do not use a
-          // keyword classifier here: it cannot reliably distinguish English,
-          // Spanish, Portuguese, French, or other Latin-script languages.
-          if (usedFallbackThisTurn) {
-            restorePrimaryBeforeNextTurn = true;
-          }
-          return reply;
-        },
-        async followUp(text: string): Promise<void> {
-          await brain.session.followUp(text);
-        },
-        // Must dispose whatever session is live now. Capturing `brain.dispose`
-        // here would bind the first session forever, so every rebuilt session
-        // would leak when the dispatcher's LRU evicts this customer.
-        dispose: () => brain.dispose(),
+        prompt: async (text: string) => (await runner.run(text)).reply,
+        followUp: (text: string) => runner.followUp(text),
+        dispose: () => runner.dispose(),
       };
     },
     send: async (waId, text, messages) => {
@@ -670,300 +586,48 @@ function createDebugChat(deps: {
   fallbackModelFor?(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   semanticSearch?: RuntimeSemanticSearch;
 }): ChatBackend {
-  const sessions = new Map<string, Awaited<ReturnType<typeof createBrainSession>>>();
+  const sessions = new Map<string, CustomerTurnRunner>();
 
-  async function sessionFor(sessionId: string, useFallback: boolean) {
-    const key = `${sessionId}:${useFallback}`;
-    const existing = sessions.get(key);
+  async function sessionFor(sessionId: string): Promise<CustomerTurnRunner> {
+    const existing = sessions.get(sessionId);
     if (existing) return existing;
 
-    const { model, modelRuntime } = useFallback && deps.fallbackModelFor
-      ? deps.fallbackModelFor(sessionId)
-      : deps.modelFor(sessionId);
-    const brain = await createBrainSession({
+    const runner = await createCustomerTurnRunner({
       waId: sessionId,
-      model,
-      modelRuntime,
-      systemPrompt: await deps.getSystemPrompt(),
-      tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
-      extensionFactories: [createCustomerRuntimeExtension({ db: deps.db, waId: sessionId })],
+      db: deps.db,
+      hasFallback: Boolean(deps.fallbackModelFor),
+      throwOnModelError: true,
+      createSession: async ({ useFallback, observer }) => {
+        const { model, modelRuntime } = useFallback && deps.fallbackModelFor
+          ? deps.fallbackModelFor(sessionId)
+          : deps.modelFor(sessionId);
+        const brain = await createBrainSession({
+          waId: sessionId,
+          model,
+          modelRuntime,
+          systemPrompt: await deps.getSystemPrompt(),
+          tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
+          extensionFactories: [createCustomerRuntimeExtension({ db: deps.db, waId: sessionId, observer })],
+        });
+        return { brain };
+      },
     });
-    sessions.set(key, brain);
-    return brain;
+    sessions.set(sessionId, runner);
+    return runner;
   }
 
   return {
     async send(sessionId, text) {
-      const started = Date.now();
-      let brain = await sessionFor(sessionId, false);
-      let usedFallbackThisTurn = false;
-      const tools: string[] = [];
-      const unsubscribe = brain.session.subscribe((event: { type: string; toolName?: string }) => {
-        if (event.type === "tool_execution_start" && event.toolName) tools.push(event.toolName);
-      });
-
-      try {
-        const before = brain.session.agent.state.messages.length;
-        let outcome: { text: string; errorMessage?: string; retried: boolean };
-        try {
-          await brain.session.prompt(text);
-          outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
-        } catch (primaryError) {
-          // pi may throw when the provider returns 503 after exhausting retries,
-          // rather than recording an error-state assistant message. Treat the
-          // exception as a failed outcome so the fallback path still executes.
-          outcome = { text: "", errorMessage: primaryError instanceof Error ? primaryError.message : String(primaryError), retried: false };
-        }
-        // Fallback: if primary model failed and a fallback is configured, switch once.
-        if (!outcome.text && outcome.errorMessage && deps.fallbackModelFor) {
-          brain.dispose();
-          sessions.delete(`${sessionId}:false`);
-          brain = await sessionFor(sessionId, true);
-          usedFallbackThisTurn = true;
-          const fbBefore = brain.session.agent.state.messages.length;
-          await brain.session.prompt(text);
-          outcome = await lastAssistantOutcomeWithEmptyRetry(brain, fbBefore);
-        }
-        if (isExplicitOrderRequest(text) && !hasToolCallSince(brain.session.agent.state.messages, before, "escalate_to_human")) {
-          await runInternalTurn(brain, "MANDATORY WORKFLOW: the latest customer message explicitly requests an order. Call escalate_to_human now before any further reply; do not ask for confirmation again.");
-          outcome = await lastAssistantOutcomeWithEmptyRetry(brain, before);
-        }
-        if (outcome.errorMessage) throw new Error(outcome.errorMessage);
-        const messages = brain.session.agent.state.messages;
-        let reply = outcome.text || "(模型没有返回文本)";
-        const allToolOutputs = toolOutputsSince(messages, before);
-        const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
-        const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
-        const lint = lintOutboundPrices(reply, allowedAmounts);
-        if (!lint.ok) {
-          const recovered = await recoverBlockedPriceReply(brain, text, before);
-          reply = recovered.text;
-        }
-        if (isExplicitOrderRequest(text) && !hasToolCallSince(messages, before, "escalate_to_human")) {
-          await recordEscalation(deps.db, { waId: sessionId, reason: `客户明确要求下单: ${text}` });
-          reply = finalizeOrderReply(reply);
-          tools.push("escalate_to_human");
-        }
-        return { reply, tools, ms: Date.now() - started };
-      } finally {
-        unsubscribe();
-        if (usedFallbackThisTurn) {
-          brain.dispose();
-          sessions.delete(`${sessionId}:true`);
-        }
-      }
+      const outcome = await (await sessionFor(sessionId)).run(text);
+      return { reply: outcome.reply, tools: outcome.tools.map((tool) => tool.toolName), ms: outcome.ms };
     },
     reset(sessionId) {
-      sessions.get(`${sessionId}:false`)?.dispose();
-      sessions.get(`${sessionId}:true`)?.dispose();
-      sessions.delete(`${sessionId}:false`);
-      sessions.delete(`${sessionId}:true`);
+      sessions.get(sessionId)?.dispose();
+      sessions.delete(sessionId);
     },
     resetAll() {
       for (const session of sessions.values()) session.dispose();
       sessions.clear();
     },
   };
-}
-
-function toolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
-  const outputs: string[] = [];
-  for (const raw of messages.slice(fromIndex)) {
-    const message = raw as { role?: string; toolName?: string; content?: unknown };
-    if (message?.role !== "toolResult" || !message.toolName) continue;
-    const content = message.content;
-    if (typeof content === "string") {
-      outputs.push(`${message.toolName}: ${content}`);
-    } else if (Array.isArray(content)) {
-      for (const block of content) {
-        const b = block as { type?: string; text?: unknown; content?: unknown };
-        if (b?.type === "text" && typeof b.text === "string") outputs.push(`${message.toolName}: ${b.text}`);
-        else if (typeof b?.content === "string") outputs.push(`${message.toolName}: ${b.content}`);
-      }
-    }
-  }
-  return outputs;
-}
-
-function quoteToolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
-  return toolOutputsSince(messages, fromIndex).filter((output) => output.startsWith("get_quote: "));
-}
-
-/** Customer/assistant prose is the rolling context boundary; tool chains are not. */
-export function conversationMessageCount(messages: readonly unknown[]): number {
-  return messages.filter((message) => {
-    const entry = message as { role?: unknown; content?: unknown };
-    if (entry.role === "user") return true;
-    if (entry.role !== "assistant" || !Array.isArray(entry.content)) return false;
-    return entry.content.some((block) => (block as { type?: unknown; text?: unknown }).type === "text"
-      && typeof (block as { text?: unknown }).text === "string");
-  }).length;
-}
-
-async function recoverBlockedPriceReply(
-  brain: Awaited<ReturnType<typeof createBrainSession>>,
-  customerText: string,
-  turnStartIndex: number,
-): Promise<{ text: string; usedFallback: boolean }> {
-  const instructions = [
-    "Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Complete the customer's latest request using the full conversation. Use only amounts returned by get_quote in this turn. Preserve every confirmed product, SKU, specification, and quantity. Do not ask the customer to reconfirm settled information. If a valid quote already exists in this turn, answer with that quote now and never mention this correction.",
-    "The prior reply still cannot be sent. If the customer requested a price and no usable current-turn quote exists, call get_quote now using the confirmed SKU and quantity, then answer directly with that result. Ask a clarification only when a required value is genuinely missing or conflicting. Otherwise output one short reply saying that this quote cannot be confirmed accurately right now, with no prices or invented facts.",
-  ];
-  for (const instruction of instructions) {
-    const attemptStart = brain.session.agent.state.messages.length;
-    try {
-      await runInternalTurn(brain, instruction);
-    } catch {
-      // A failed compliance follow-up must still reach the deterministic,
-      // fact-free reply below rather than becoming a silent turn.
-      continue;
-    }
-    // A recovery follow-up may call get_quote itself. Rebuild the authorization
-    // set after every attempt so those new tool results can authorize the reply.
-    const messages = brain.session.agent.state.messages;
-    const allToolOutputs = toolOutputsSince(messages, turnStartIndex);
-    const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, turnStartIndex));
-    const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
-    const candidate = lastAssistantOutcome(brain.session.agent.state.messages.slice(attemptStart)).text;
-    if (candidate && lintOutboundPrices(candidate, allowedAmounts).ok) {
-      return { text: candidate, usedFallback: false };
-    }
-  }
-
-  // pi's provider retry handles request failures, not a completed draft that
-  // fails our price policy. The final fallback must not guess which business
-  // field is missing or reopen product selection; it only reports this turn's
-  // inability to produce a verified quote.
-  return { text: safePriceRecoveryFailure(customerText), usedFallback: true };
-}
-
-function safePriceRecoveryFailure(customerText: string): string {
-  switch (detectCustomerLanguage(customerText)) {
-    case "zh":
-      return "抱歉，这次报价暂时无法准确确认，请稍后再试。";
-    case "es":
-      return "Lo siento, no pude confirmar este precio con precisión. Inténtelo de nuevo más tarde.";
-    default:
-      return "Sorry, I could not confirm this quote accurately. Please try again later.";
-  }
-}
-
-function hasToolCallSince(messages: readonly unknown[], fromIndex: number, toolName: string): boolean {
-  return messages.slice(fromIndex).some((raw) => {
-    const message = raw as { role?: string; toolName?: string };
-    return message.role === "toolResult" && message.toolName === toolName;
-  });
-}
-
-function isExplicitOrderRequest(text: string): boolean {
-  return /(?:下单|订购|购买|提交订单|确认订单|place\s+(?:an?\s+)?order|submit\s+(?:an?\s+)?order|confirm\s+(?:the\s+)?order|want\s+to\s+(?:buy|order))/iu.test(text);
-}
-
-function finalizeOrderReply(reply: string): string {
-  const withoutReconfirmation = reply.replace(/(?:[。！？.!?]\s*)?(?:需要我|要不要|是否需要|确认后我).*?(?:下单|转给同事|跟进).*?[？?]?\s*$/u, "").trim();
-  return `${withoutReconfirmation}${withoutReconfirmation ? "\n\n" : ""}好的，已记录您的下单请求，同事会跟进确认。`;
-}
-
-function safeTemporaryClarification(customerText: string): string {
-  switch (detectCustomerLanguage(customerText)) {
-    case "zh":
-      return "抱歉，这条信息我暂时无法准确确认。您可以补充产品名称或规格，我再帮您核对一下。";
-    case "es":
-      return "Lo siento, todavía no puedo confirmar esta información con precisión. Comparta el nombre o la especificación del producto para que pueda revisarlo de nuevo.";
-    default:
-      return "Sorry, I cannot confirm this information accurately yet. Please share the product name or specification and I can check again.";
-  }
-}
-
-type CustomerLanguage = "zh" | "en" | "es" | "unknown";
-
-function detectCustomerLanguage(text: string): CustomerLanguage {
-  if (/\p{Script=Han}/u.test(text)) return "zh";
-  const lower = text.toLocaleLowerCase();
-  const spanishMarkers = /\b(el|la|los|las|qué|quién|eres|soy|cómo|cuánto|cuál|para|con|por|una|uno|ayuda|precio|gracias|hola|buenos|buenas|asistente|cliente)\b|[¿¡ñáéíóúü]/u;
-  const englishMarkers = /\b(the|what|who|are|you|how|much|which|for|with|price|help|thanks|your)\b/u;
-  const spanish = spanishMarkers.test(lower);
-  const english = englishMarkers.test(lower);
-  if (spanish && !english) return "es";
-  if (english && !spanish) return "en";
-  // English replies do not have to contain one of the question markers above.
-  // Treat ordinary Latin-script prose as English so the language guard does
-  // not trigger a needless Pi follow-up and consume the next model turn.
-  if (!spanish && /[a-z]/iu.test(lower)) return "en";
-  return "unknown";
-}
-
-function lastAssistantOutcome(messages: readonly unknown[]): { text: string; errorMessage?: string } {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i] as {
-      role?: string;
-      content?: unknown;
-      stopReason?: string;
-      errorMessage?: unknown;
-    };
-    if (message?.role !== "assistant") continue;
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
-      const detail = typeof message.errorMessage === "string" ? message.errorMessage : "供应商未返回可用结果";
-      return { text: "", errorMessage: `模型请求失败: ${detail}` };
-    }
-    const content = message.content;
-    if (typeof content === "string" && content.trim().length > 0) return { text: content };
-    if (Array.isArray(content)) {
-      const text = content
-        .filter((block): block is { type: string; text: string } => {
-          const b = block as { type?: string; text?: unknown };
-          return b?.type === "text" && typeof b.text === "string";
-        })
-        .map((block) => block.text)
-        .join("");
-      if (text.trim().length > 0) return { text };
-    }
-  }
-  return { text: "" };
-}
-
-async function lastAssistantOutcomeWithEmptyRetry(
-  brain: Awaited<ReturnType<typeof createBrainSession>>,
-  fromIndex: number,
-): Promise<{ text: string; errorMessage?: string; retried: boolean }> {
-  const first = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
-  if (first.text || first.errorMessage) return { ...first, retried: false };
-
-  await runInternalTurn(brain, "Your immediately prior assistant turn produced no customer-visible text. Output only the final customer service reply for the customer's latest message, using exactly the same language as that latest customer message. Do not mention this recovery instruction.");
-  const second = lastAssistantOutcome(brain.session.agent.state.messages.slice(fromIndex));
-  return { ...second, retried: true };
-}
-
-/**
- * Start an internal recovery/policy turn through AgentSession's public message
- * API. `followUp()` is only a queue operation and does not start an idle agent;
- * `sendCustomMessage(..., triggerTurn:true)` both keeps the instruction hidden
- * from customer-facing history and lets Pi own the complete turn lifecycle.
- */
-async function runInternalTurn(
-  brain: Awaited<ReturnType<typeof createBrainSession>>,
-  instruction: string,
-): Promise<void> {
-  await brain.session.sendCustomMessage({
-    customType: "customer-service-internal",
-    content: instruction,
-    display: false,
-  }, { triggerTurn: true });
-}
-
-async function promptForOutcome(
-  brain: Awaited<ReturnType<typeof createBrainSession>>,
-  text: string,
-  fromIndex: number,
-): Promise<{ text: string; errorMessage?: string; retried: boolean }> {
-  try {
-    await brain.session.prompt(text);
-    return await lastAssistantOutcomeWithEmptyRetry(brain, fromIndex);
-  } catch (error) {
-    return {
-      text: "",
-      errorMessage: error instanceof Error ? error.message : String(error),
-      retried: false,
-    };
-  }
 }
