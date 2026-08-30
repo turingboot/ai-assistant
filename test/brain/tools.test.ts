@@ -90,6 +90,8 @@ describe("能力清单", () => {
 describe("get_quote — 价格唯一来源(FR1 / AC3)", () => {
   it("规则内数量返回规则价与总价", async () => {
     const out = await call("get_quote", { product_code: "SKU-001", quantity: 150 });
+    expect(out).toContain("exact-quantity quote response contract");
+    expect(out).toContain("state both Unit price and Total");
     expect(out).toContain("9.00");
     expect(out).toContain("1350.00");
     expect(out).toContain("CNY");
@@ -338,6 +340,28 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
     expect(out).toContain("INTERNAL ranked product candidates");
     expect(out).toContain("Candidate presence is not proof of relevance");
     expect(out).toContain("Description directly supports");
+  });
+
+  it("marks explicit family expansion as verified catalog specifications", async () => {
+    await upsertProduct(db, {
+      code: "LC600",
+      name: "L Carnitine",
+      description: "左旋肉碱",
+      spec: "600mg/10ml",
+      priceRules: [],
+    });
+    await upsertProduct(db, {
+      code: "LC500",
+      name: "L-Carnitine",
+      spec: "500mg*10vials",
+      priceRules: [],
+    });
+
+    const out = await call("search_products", { query: "左旋肉碱", include_family_variants: true });
+    expect(out).toContain("verified catalog family variants");
+    expect(out).toContain("LC600");
+    expect(out).toContain("LC500");
+    expect(out).toContain("list the distinct specifications even when Description is absent");
   });
 
   it("无命中时返回明确的空结果", async () => {

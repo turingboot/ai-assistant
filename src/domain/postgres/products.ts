@@ -207,6 +207,17 @@ function productQueryFromSentence(keyword: string): string {
     .trim();
 }
 
+/**
+ * Catalog imports are not consistent about cosmetic separators in a family
+ * name (for example a space versus a hyphen). Those spellings still describe
+ * one product family and its SKU/spec variants; keeping this normalization in
+ * retrieval makes the whole family visible to the model instead of asking the
+ * prompt to infer catalog rows it never received.
+ */
+function productFamilyKey(name: string): string {
+  return name.normalize("NFKC").toLocaleLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
+}
+
 export async function searchProductsByKeyword(
   db: SqlClient,
   keyword: string,
@@ -251,6 +262,27 @@ export async function searchProductsByKeyword(
     || product.code.toLowerCase().replace(/\s+/gu, "") === compactQuery,
   );
   return (exact.length ? exact : matches).slice(0, limit).map(toProduct);
+}
+
+/**
+ * Expand retrieval seeds to the other specifications of the same product
+ * family. This is explicit because exact code/name searches must remain exact;
+ * `search_products` enables it only for a customer request about variants or
+ * available specifications, regardless of whether the seed came from keyword
+ * or semantic retrieval.
+ */
+export async function expandProductFamilies(
+  db: SqlClient,
+  seeds: readonly Product[],
+  limit = SEARCH_RESULT_LIMIT,
+): Promise<Product[]> {
+  if (seeds.length === 0 || seeds.length >= limit) return seeds.slice(0, limit);
+  const familyKeys = new Set(seeds.map((product) => productFamilyKey(product.name)).filter(Boolean));
+  const seen = new Set(seeds.map((product) => product.id));
+  const siblings = (await listProducts(db)).filter((product) =>
+    !seen.has(product.id) && familyKeys.has(productFamilyKey(product.name)),
+  );
+  return [...seeds, ...siblings].slice(0, limit);
 }
 
 /**

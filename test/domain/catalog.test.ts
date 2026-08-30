@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
 import type { Database } from "../../src/db/database.js";
 import {
+  expandProductFamilies,
   getProductByCode,
   getPriceRules,
   listProducts,
@@ -198,6 +199,34 @@ describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
   it("matches a description embedded in a natural-language question", async () => {
     await upsertProduct(db, { code: "AP10", name: "Adipotide", description: "healing medicine", priceRules: [] });
     expect((await searchProductsByKeyword(db, "What about that healing medicine?")).map((p) => p.code)).toEqual(["AP10"]);
+  });
+
+  it("expands a direct description hit to punctuation-equivalent family specifications", async () => {
+    await upsertProduct(db, {
+      code: "LC600",
+      name: "L Carnitine",
+      description: "左旋肉碱注射液",
+      spec: "600mg/10ml",
+      priceRules: [],
+    });
+    await upsertProduct(db, {
+      code: "LC500",
+      name: "L-Carnitine",
+      description: "L-Carnitine",
+      spec: "500mg*10vials",
+      priceRules: [],
+    });
+    await upsertProduct(db, {
+      code: "LC1000",
+      name: "L-Carnitine",
+      description: "L-Carnitine",
+      spec: "1000mg*10vials",
+      priceRules: [],
+    });
+
+    const seed = await getProductByCode(db, "LC600");
+    const codes = (await expandProductFamilies(db, [seed!])).map((product) => product.code);
+    expect(codes).toEqual(expect.arrayContaining(["LC600", "LC500", "LC1000"]));
   });
 
 });
