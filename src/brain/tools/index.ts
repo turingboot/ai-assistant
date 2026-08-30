@@ -11,6 +11,7 @@ import type { Database, SqlClient } from "../../db/database.js";
 import { extractQuotedAmounts } from "../../dispatch/priceLint.js";
 import { formatMinor } from "../../domain/quote.js";
 import {
+  expandProductFamilies,
   getPriceRules,
   getProductByCode,
   quoteForProduct,
@@ -192,11 +193,14 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const searchProducts: BrainTool = {
     name: "search_products",
     label: "Search products",
-    description: "Search catalog by name, code, specification, or need. Returns ranked retrieval candidates, not automatically confirmed need matches. For a need/use/category/effect request, qualify each candidate only from its Description. Never use these results as authoritative quotes.",
+    description: "Search catalog by name, code, specification, or need. Set include_family_variants=true only when the customer asks for a product family's variants or available specifications; it expands a matched row to sibling SKUs whose family names differ only cosmetically. Returns ranked retrieval candidates, not automatically confirmed need matches. For a need/use/category/effect request, qualify each candidate only from its Description. Never use these results as authoritative quotes.",
     parameters: Type.Object({
       query: Type.String({ description: "Product keyword, name, specification or code" }),
+      include_family_variants: Type.Optional(Type.Boolean({
+        description: "Expand matched products to all catalogued specifications in the same normalized product family",
+      })),
     }),
-    execute: async (_id: string, params: { query: string }) => {
+    execute: async (_id: string, params: { query: string; include_family_variants?: boolean }) => {
       // A direct catalog match is authoritative. Semantic candidates only
       // apply when keyword matching found nothing; otherwise an unrelated
       // nearest neighbor can displace an exact description match.
@@ -220,8 +224,13 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           // provider is temporarily unavailable.
         }
       }
+      if (params.include_family_variants && hits.length > 0) {
+        hits = await expandProductFamilies(db, hits);
+      }
       if (hits.length > 0) return text([
-        "[INTERNAL ranked product candidates. Candidate presence is not proof of relevance. For a need/use/category/effect request, evaluate every row and qualify it only when Description directly supports the customer's requested meaning. Name, code, specification, and semantic proximity alone are insufficient.]",
+        params.include_family_variants
+          ? "[INTERNAL verified catalog family variants. The customer asked for variants/specifications of a named product family. Use every returned code/name/specification as catalog evidence and list the distinct specifications even when Description is absent. This does not authorize claims about effects, suitability, or use-cases.]"
+          : "[INTERNAL ranked product candidates. Candidate presence is not proof of relevance. For a need/use/category/effect request, evaluate every row and qualify it only when Description directly supports the customer's requested meaning. Name, code, specification, and semantic proximity alone are insufficient.]",
         ...hits.map((p) => [
           `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`,
           p.description ? `  Description: ${p.description}` : null,
@@ -456,7 +465,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const escalateToHuman: BrainTool = {
     name: "escalate_to_human",
     label: "Escalate to human",
-    description: "Create a human-follow-up ticket for this conversation. Mandatory when the customer's latest message explicitly asks to place, confirm, or submit an order, or explicitly asks for a human/live agent. Do not use it for other requests. Server injects customer identity.",
+    description: "Create a human-follow-up ticket for this conversation. Use only when the customer's latest message explicitly asks to create, place, submit, or confirm the order transaction itself, or explicitly asks for a human/live agent. Confirmation words inherit the object under discussion: confirming a quote, amount, product, specification, quantity, availability, or another fact is not order intent. Server injects customer identity.",
     parameters: Type.Object({
       reason: Type.String({ description: "Why a human is needed; briefly state what the customer wants" }),
     }),
@@ -476,7 +485,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const getQuote: BrainTool = {
     name: "get_quote",
     label: "Get published quote",
-    description: "Sole source of customer-facing prices. Query by SKU, product name, or spec; optional quantity for tier totals.",
+    description: "Sole source of customer-facing prices. Query by SKU, product name, or spec; optional quantity for tier totals. When quantity is supplied and a quote succeeds, the customer-facing reply must state both the returned unit price and total, including when the customer asks for only one amount.",
     parameters: Type.Object({
       query: Type.Optional(Type.String({ description: "SKU, product name or specification given by the customer" })),
       product_code: Type.Optional(Type.String({ description: "Legacy product code; prefer query for new calls" })),
@@ -510,6 +519,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         switch (result.status) {
           case "ok":
             return text([
+              "[INTERNAL exact-quantity quote response contract: state both Unit price and Total in the customer-facing reply. Do not omit either field even when the customer asks for only one amount.]",
               `Product code: ${product.code}`,
               `Quantity: ${result.qty}`,
               `Unit price: ${formatMinor(result.unitPriceMinor)} ${result.currency}`,

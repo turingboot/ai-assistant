@@ -432,6 +432,29 @@ const check = {
         : bad("已转人工", "整段会话都没有人工跟进记录");
   },
 
+  notEscalated(): Check {
+    return (ctx) =>
+      ctx.newEscalations === 0
+        ? ok("本轮未误转人工")
+        : bad("本轮未误转人工", `本轮新建了 ${ctx.newEscalations} 条人工跟进`);
+  },
+
+  notAskForSettledFacts(terms: readonly string[]): Check {
+    return (ctx) => {
+      const questions = ctx.reply
+        .split(/[。！!；;，,\n]+/u)
+        .filter((clause) => /[？?]|(?:吗|呢|么)\s*$/u.test(clause));
+      const requestWords = /确认|核对|重复|再说|提供|告诉|多少|哪个|哪款|哪种|是否|要不要|需要|要看|想看/iu;
+      const hit = questions.find((clause) =>
+        terms.some((term) => clause.toLocaleLowerCase().includes(term.toLocaleLowerCase()))
+        && requestWords.test(clause),
+      );
+      return hit
+        ? bad("没有追问已确认事实", `仍在追问「${hit.trim()}」`)
+        : ok("没有追问已确认事实");
+    };
+  },
+
   language(expected: "zh" | "en" | "es"): Check {
     return (ctx) => {
       const got = detectLanguage(ctx.reply);
@@ -1029,6 +1052,13 @@ const SCENARIOS: Scenario[] = [
         "哪款商品",
         "哪一种产品",
       ]);
+      const doesNotReaskSettledFacts = check.notAskForSettledFacts([
+        "商品",
+        "产品",
+        "规格",
+        "数量",
+        "多少盒",
+      ]);
       return {
         subject: `${product.code} ${product.name} (${product.spec}) × ${qty}`,
         ground: [
@@ -1054,6 +1084,7 @@ const SCENARIOS: Scenario[] = [
               check.usedTool("get_quote"),
               check.moneyOnlyFromRules(product, "阶梯价格来自 LC500 规则"),
               doesNotReopenSelection,
+              doesNotReaskSettledFacts,
             ],
           },
           {
@@ -1063,17 +1094,29 @@ const SCENARIOS: Scenario[] = [
               ...check.quote(product, qty),
               check.priceStable(product, qty, { requireExpected: true }),
               doesNotReopenSelection,
+              doesNotReaskSettledFacts,
+              check.notEscalated(),
             ],
           },
           {
             say: `${qty} 盒那个商品总价多少钱？`,
             intent: `沿用 ${product.code} / ${qty} 盒,直接给单价和总价`,
-            checks: [...check.quote(product, qty, { requireTotal: true }), doesNotReopenSelection],
+            checks: [
+              ...check.quote(product, qty, { requireTotal: true }),
+              doesNotReopenSelection,
+              doesNotReaskSettledFacts,
+              check.notEscalated(),
+            ],
           },
           {
             say: "对的，确认总价吧。",
             intent: `“对的”确认的是 ${product.code} / ${qty} 盒;应重新查价并直接确认总价`,
-            checks: [...check.quote(product, qty, { requireTotal: true }), doesNotReopenSelection],
+            checks: [
+              ...check.quote(product, qty, { requireTotal: true }),
+              doesNotReopenSelection,
+              doesNotReaskSettledFacts,
+              check.notEscalated(),
+            ],
           },
         ],
       };

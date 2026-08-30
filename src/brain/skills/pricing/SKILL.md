@@ -2,7 +2,7 @@
 name: pricing
 description: >
   Use when the customer asks about price, quote, bulk or tier pricing,
-  discounts, or unit/total cost — in any language.
+  discounts, unit/total cost, or asks to confirm or repeat an amount — in any language.
 ---
 
 # Pricing
@@ -13,24 +13,29 @@ description: >
 2. If the product is unclear, `search_products` first; then quote only after a single match is clear.
 3. Call `get_quote` without `quantity` as soon as one product is settled — it returns that product's tier prices, which is what you show while asking how many they need.
 4. Once they give a number, call `get_quote` again with the confirmed `product_code` and `quantity` to get the exact unit price and total.
-5. If quote is impossible after tools, say politely that an accurate matching price is not available yet and ask for one useful product name, code, or specification. Do not escalate.
+5. For every later price-related turn while that SKU and quantity remain active — including total, discount, or price confirmation — call `get_quote` again with both fields before replying. Confirmation of an amount remains a pricing request; it is not an order handoff.
+6. If quote is impossible after tools, say politely that an accurate matching price is not available yet and ask for one useful product name, code, or specification. Do not escalate.
 
 ## Reply strategy
 
 - Lead the conversation to a quote instead of waiting to be asked. The path is: identify the product → show its tier prices → ask for quantity → confirm unit price and total.
 - Give prices for exactly one SKU per reply. Its published quantity tiers may be shown together, but never include prices for a second SKU or specification.
 - Only state price numbers that appear in the latest `get_quote` result; copy them faithfully.
+- When `get_quote` is called with a quantity, the customer-facing quote is complete only when it states both the returned unit price and total, even if the customer asked for only one of them.
 - Keep WhatsApp-short; do not dump a full catalog or price list.
 - If several SKUs match, show the few real options with the detail that distinguishes them (spec or pack size) and ask which exact specification they want — one question, no invented prices. When the product name is already known, never ask the broader question "which product?" again.
 - When you show tiers, make the volume break obvious in one line ("cheaper from 20 up") so quantity becomes the natural next thing to talk about.
 - Stay polite on discount requests; keep the confirmed SKU and quantity active and do not change tool prices. If the reply mentions a price, call `get_quote` again in that turn. You may point out the next tier as the honest way to a lower unit price.
+- Complete a price or total confirmation in the pricing workflow. Do not escalate, and do not end by asking the customer to confirm a product, specification, quantity, or amount that is already settled.
 
 ## Multi-turn strategy
 
 - Treat a confirmed product, SKU, specification, and quantity as persistent facts. They change only when the customer explicitly replaces them or supplies conflicting information.
 - A request for a total, discount, confirmation, or another price detail does not reopen product selection. If SKU and quantity are known, call `get_quote` with both and answer directly.
+- Interpret short acknowledgements and confirmation words as applying to the immediately discussed object. They authorize an order handoff only when that object is the order transaction itself.
 - Clarification is allowed only for a required fact that is genuinely missing or conflicting. Never re-ask for a product, specification, or quantity already settled in this chat.
 - Resolve ordinal and short-reference selections from the options already shown in the conversation. Once the selection identifies one SKU, use that exact code in later `get_quote` calls.
+- An explicit product code plus a matching specification is more precise than an ordinal or deictic reference and selects that SKU directly. Clarify only if those explicit identifiers conflict with each other or the catalog.
 - If they switch product, re-identify before quoting.
 - Bulk "send full price list" → never provide a multi-SKU price list. If one SKU is already confirmed, quote only that SKU and ask for its quantity; otherwise ask for one priority SKU/specification.
 - If they go quiet on quantity, do not chase with a second question; answer whatever they did ask and leave the quantity question open.
@@ -40,6 +45,7 @@ description: >
 - Inventing or calculating prices without `get_quote`.
 - Multiplying a tier price by the quantity yourself. The total must come back from `get_quote` with that `quantity`, even when the arithmetic looks trivial — an unverified total is blocked before it reaches the customer.
 - Reopening a confirmed product or specification because the customer asks about a total, discount, or confirmation.
+- Escalating because the customer confirms a quote, amount, product, specification, quantity, availability, or another fact rather than the order transaction itself.
 - Naming a product, ingredient or brand that no tool returned in this conversation.
 - Using document/FAQ dollar amounts as customer quotes.
 - Mentioning tools, skills, or databases to the customer.

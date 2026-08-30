@@ -73,6 +73,29 @@ describe("customer skills loader", () => {
     expect(pricing).toContain("does not reopen product selection");
   });
 
+  it("distinguishes fact confirmation from an order transaction", () => {
+    const prompt = buildSystemPrompt({ shopName: "Test Shop" });
+    const pricing = formatLoadSkillResult("pricing");
+    const handoff = formatLoadSkillResult("handoff");
+    const db = {
+      query: async () => {
+        throw new Error("description assertions must not query");
+      },
+    } as unknown as SqlClient;
+    const escalate = createCustomerTools({ db, waId: "8613800000000" })
+      .find((tool) => tool.name === "escalate_to_human");
+
+    expect(prompt).toContain("confirmation of a quote, amount, product, specification, quantity, availability, or other fact is not order intent");
+    expect(prompt).toContain("call `get_quote` with both in that same turn and state both its unit price and total");
+    expect(pricing).toContain("Confirmation of an amount remains a pricing request; it is not an order handoff");
+    expect(pricing).toContain("states both the returned unit price and total");
+    expect(pricing).toContain("asks to confirm or repeat an amount");
+    expect(prompt).toContain("do not send the reply until this turn has called `get_quote` with both");
+    expect(prompt).toContain("overrides an inconsistent ordinal or deictic phrase");
+    expect(handoff).toContain("inherit the object immediately under discussion");
+    expect(escalate?.description).toContain("confirming a quote, amount, product, specification, quantity, availability, or another fact is not order intent");
+  });
+
   it("makes targeted product discovery deterministic and bounded", () => {
     const prompt = buildSystemPrompt({ shopName: "Test Shop" });
     const conversation = formatLoadSkillResult("conversation");
@@ -87,6 +110,11 @@ describe("customer skills loader", () => {
     expect(prompt).toContain("one compact line per family");
     expect(prompt).toContain("Do not repeat the product name for every specification");
     expect(prompt).toContain("Deduplicate identical specification strings");
+    expect(prompt).toContain("differ only by case, whitespace, or punctuation");
+    expect(prompt).toContain("search_products.include_family_variants=true");
+    expect(conversation).toContain("include_family_variants=true");
+    expect(prompt).toContain("catalog identity lookup, not need/use/effect qualification");
+    expect(conversation).toContain("list the distinct specifications even if `Description:` is absent");
     expect(prompt).toContain("Copy each specification exactly as returned");
     expect(prompt).toContain("End with exactly one short question");
     expect(prompt).toContain("Never claim that the displayed set is complete");
