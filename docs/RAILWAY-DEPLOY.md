@@ -91,7 +91,17 @@ git status
 railway up --ci --yes -m "deploy: <一句话原因>"
 ```
 
-构建大约 2–5 分钟（OCR 层未命中缓存会更久）。`--ci` 在构建结束后退出；容器还要跑迁移和知识库重建，**这段时间 `/health` 可能 502**，属于正常。
+启动不会再重建 COA/HPLC chunks、文档事实或全量标签，也不会重复把当前价格回写到产品表。资料导入和价格发布会在写入时增量更新对应记录；因此普通代码部署应很快开始监听端口。
+
+只有解析器或分块规则升级时，才递增 `KNOWLEDGE_PIPELINE_VERSION`。应用会在 HTTP 监听成功后，通过数据库租约在后台执行一次升级，多实例不会重复执行。需要人工强制全量整理时，在能访问目标 `DATABASE_URL` 的维护环境中明确执行：
+
+```bash
+npm run knowledge:rebuild -- --confirm
+```
+
+该命令会重建全部知识派生数据，不能放进常规部署或启动命令。
+
+构建大约 2–5 分钟（OCR 层未命中缓存会更久）。`--ci` 在构建结束后退出；新容器还要执行迁移和轻量启动检查，监听前可能短暂返回 502。若构建完成后持续 30 秒仍未恢复，应立即查日志，而不是等待知识库重建。
 
 确认：
 
@@ -200,7 +210,10 @@ railway variable set --service ai-assistant --skip-deploys \
   EVOLUTION_BASE_URL=http://evolution-api.railway.internal:8080 \
   EVOLUTION_API_KEY=<与 AUTHENTICATION_API_KEY 相同> \
   EVOLUTION_INSTANCE=customer-service-qr \
-  EVOLUTION_WEBHOOK_TOKEN=<至少 16 位随机值>
+  EVOLUTION_WEBHOOK_TOKEN=<至少 16 位随机值> \
+  EVOLUTION_SEND_MIN_INTERVAL_MS=1200 \
+  EVOLUTION_BREAKER_FAILURE_THRESHOLD=3 \
+  EVOLUTION_BREAKER_COOLDOWN_MS=300000
 ```
 
 然后必须 redeploy：

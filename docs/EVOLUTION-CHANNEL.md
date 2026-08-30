@@ -12,6 +12,9 @@ EVOLUTION_BASE_URL=http://evolution:8080
 EVOLUTION_API_KEY=<至少 32 位随机值>
 EVOLUTION_INSTANCE=customer-service-qr
 EVOLUTION_WEBHOOK_TOKEN=<至少 16 位随机值>
+EVOLUTION_SEND_MIN_INTERVAL_MS=1200
+EVOLUTION_BREAKER_FAILURE_THRESHOLD=3
+EVOLUTION_BREAKER_COOLDOWN_MS=300000
 ```
 
 入站地址：
@@ -101,5 +104,9 @@ DEL_INSTANCE=false
 - `fromMe=true` 一律忽略，防止机器人回复自己形成循环。
 - Evolution 失败的 webhook 返回 `503` 触发重试；数据库的跨通道幂等键阻止重复 Agent turn。
 - Meta 继续保持签名通过后恒 `200` 的既有约束。
-- 后台“系统设置 → 消息通道”显示配置与连接状态，不展示 API Key、二维码或会话密钥。
-
+- 同一 Evolution 实例的物理发送严格串行，默认至少间隔 1.2 秒；这只削平并发尖峰，不额外拉长 Agent 的正常思考延迟。
+- Meta 与 Evolution 共用 23.5 小时客服窗口；过期积压会标记为 `expired`，不会在服务恢复后突然补发。
+- 回复先写入 `outbound_jobs`，成功送达后才把对应入站标记为 `processed`。明确的 429/5xx 会退避；超时或部分分段成功属于结果不确定，不自动重发以避免重复消息。
+- 连续三次可重试失败默认熔断 5 分钟；401/403、限流、断线和队列状态会反映在后台通道状态中。
+- `STOP`/退订、`START`/恢复和明确找人工在 Agent 之前执行，状态持久化在会话上；人工工单处理完成后由后台恢复机器人。
+- 后台“系统设置 → 消息通道”显示配置、连接、发送队列与熔断状态，不展示 API Key、二维码或会话密钥。
