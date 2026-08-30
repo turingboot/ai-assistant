@@ -549,7 +549,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     execute: async (_id: string, params: { reason: string }) => {
       const outcome = await recordEscalation(db, { waId, reason: params.reason });
       if (outcome === "created") {
-        return text("A human follow-up ticket has been recorded. Tell the customer a colleague will contact them shortly; do not promise a specific time.");
+        return text("A human follow-up ticket has been recorded. Tell the customer a colleague will follow up; do not promise a response time.");
       }
       // 单子已经开着了。再让模型重复一遍「已经帮您提交了」,客户会觉得每一句都在被打发走 ——
       // 截图里的死循环有一半是这个感觉造成的。
