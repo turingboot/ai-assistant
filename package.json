@@ -15,6 +15,7 @@
     "build": "npm run admin:build && npm run typecheck",
     "db:seed": "tsx scripts/load-seed.ts",
     "db:export-seed": "tsx scripts/export-local-seed.ts",
+    "knowledge:rebuild": "tsx scripts/rebuild-knowledge.ts",
     "eval": "tsx scripts/chat-eval.ts",
     "eval:buyers": "tsx scripts/chat-eval.ts --scenarios=merchant-retatrutide,merchant-product-switch,merchant-aod-bulk",
     "deploy:local": "bash scripts/deploy-local.sh",

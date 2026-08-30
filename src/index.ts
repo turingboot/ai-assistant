@@ -9,6 +9,7 @@ import { createEvolutionClient } from "./channel/evolution.js";
 import { resolveModel } from "./brain/model.js";
 import { assertCustomerSkillsHealthy } from "./brain/skills/loader.js";
 import { createRuntime } from "./runtime.js";
+import { runKnowledgeMaintenance } from "./domain/postgres/knowledgeMaintenance.js";
 
 const config = loadConfig(process.env);
 const log = createLogger(config.logLevel);
@@ -35,6 +36,9 @@ const evolution = config.evolution
     baseUrl: config.evolution.baseUrl,
     apiKey: config.evolution.apiKey,
     instance: config.evolution.instance,
+    sendMinIntervalMs: config.evolution.sendMinIntervalMs,
+    breakerFailureThreshold: config.evolution.breakerFailureThreshold,
+    breakerCooldownMs: config.evolution.breakerCooldownMs,
   })
   : undefined;
 
@@ -68,4 +72,15 @@ serve({ fetch: app.fetch, port: config.port }, (info) => {
     { port: info.port, model: modelLabel },
     `ai-assistant listening — Meta webhook at /webhook${evolution ? ", Evolution webhook at /webhook/evolution" : ""}`,
   );
+  void runKnowledgeMaintenance(db)
+    .then((result) => {
+      if (result.status === "completed") {
+        log.info({ ...result }, "knowledge pipeline upgraded in background");
+      } else if (result.status === "busy") {
+        log.info({ ...result }, "knowledge pipeline upgrade already running on another instance");
+      } else {
+        log.debug({ version: result.version }, "knowledge pipeline is current");
+      }
+    })
+    .catch((error: unknown) => log.error({ err: error }, "background knowledge pipeline upgrade failed"));
 });
