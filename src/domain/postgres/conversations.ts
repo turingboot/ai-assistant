@@ -24,6 +24,7 @@ interface PendingInboundRow {
   wa_id: string;
   text: string;
   idempotency_key: string;
+  ts: string;
 }
 
 interface CompletedMessageRow extends MessageRow {
@@ -147,22 +148,29 @@ export interface PendingInboundMessage {
   waId: string;
   text: string;
   idempotencyKey: string;
+  timestamp: number;
 }
 
 /** Inbound rows remain recoverable until Dispatcher finishes their customer turn. */
 export async function listPendingInboundMessages(db: SqlClient): Promise<PendingInboundMessage[]> {
   const rows = (await db.query<PendingInboundRow>(
-    `SELECT wa_id, text, wamid AS idempotency_key
-     FROM messages
-     WHERE direction = 'in'
-       AND delivery_status = 'received'
-       AND wamid IS NOT NULL
-     ORDER BY id ASC`,
+    `SELECT m.wa_id, m.text, m.wamid AS idempotency_key, m.ts
+     FROM messages m
+     WHERE m.direction = 'in'
+       AND m.delivery_status = 'received'
+       AND m.wamid IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM outbound_jobs job
+         WHERE job.status IN ('pending', 'sending', 'failed')
+           AND m.wamid = ANY(job.inbound_wamids)
+       )
+     ORDER BY m.id ASC`,
   )).rows;
   return rows.map((row) => ({
     waId: row.wa_id,
     text: row.text,
     idempotencyKey: row.idempotency_key,
+    timestamp: Number(row.ts),
   }));
 }
 
@@ -178,6 +186,23 @@ export async function markInboundProcessed(
        AND delivery_status = 'received'
        AND wamid = ANY($1::text[])`,
     [idempotencyKeys],
+  );
+  return result.rowCount ?? 0;
+}
+
+export async function markInboundExpired(
+  db: SqlClient,
+  idempotencyKeys: readonly string[],
+  reason: string,
+): Promise<number> {
+  if (idempotencyKeys.length === 0) return 0;
+  const result = await db.query(
+    `UPDATE messages
+     SET delivery_status = 'expired', delivery_error = $1
+     WHERE direction = 'in'
+       AND delivery_status = 'received'
+       AND wamid = ANY($2::text[])`,
+    [reason.slice(0, 1_000), [...idempotencyKeys]],
   );
   return result.rowCount ?? 0;
 }
@@ -264,6 +289,9 @@ export async function getRecentMessages(db: SqlClient, waId: string, limit: numb
 
 /** Clear model-visible history for one customer without deleting channel metadata or tickets. */
 export async function clearConversationHistory(db: SqlClient, waId: string): Promise<number> {
+  // A reset must also cancel generated-but-unsent replies; otherwise the
+  // scheduler could deliver old conversation state after the operator reset.
+  await db.query("DELETE FROM outbound_jobs WHERE wa_id = $1", [waId]);
   const result = await db.query("DELETE FROM messages WHERE wa_id = $1", [waId]);
   return result.rowCount ?? 0;
 }
