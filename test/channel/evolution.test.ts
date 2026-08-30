@@ -134,4 +134,50 @@ describe("createEvolutionClient", () => {
     });
     await expect(client.sendText("8613800001111", "hello")).resolves.toMatchObject({ sent: false });
   });
+
+  it("opens its account circuit after repeated provider failures", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => new Response("down", { status: 503 }));
+    const client = createEvolutionClient({
+      baseUrl: "http://evolution.internal:8080",
+      apiKey: "key",
+      instance: "instance",
+      fetchImpl,
+      sendMinIntervalMs: 1,
+      breakerFailureThreshold: 3,
+      breakerCooldownMs: 60_000,
+    });
+
+    for (let index = 0; index < 3; index++) {
+      await expect(client.sendText("8613800001111", `hello ${index}`)).resolves.toMatchObject({
+        sent: false,
+        retryable: true,
+        code: "http_503",
+      });
+    }
+    await expect(client.sendText("8613800001111", "blocked")).resolves.toMatchObject({
+      sent: false,
+      retryable: true,
+      code: "circuit_open",
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(client.health?.()).toMatchObject({ circuitState: "open", consecutiveFailures: 3 });
+  });
+
+  it("propagates Retry-After when Evolution rate limits sending", async () => {
+    const client = createEvolutionClient({
+      baseUrl: "http://evolution.internal:8080",
+      apiKey: "key",
+      instance: "instance",
+      fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(new Response("slow down", {
+        status: 429,
+        headers: { "retry-after": "12" },
+      })),
+    });
+    await expect(client.sendText("8613800001111", "hello")).resolves.toMatchObject({
+      sent: false,
+      retryable: true,
+      retryAfterMs: 12_000,
+      code: "rate_limited",
+    });
+  });
 });
