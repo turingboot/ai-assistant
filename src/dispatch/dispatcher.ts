@@ -37,7 +37,7 @@ export interface DispatcherSettings extends DelaySettings {
 
 export interface DispatcherOptions {
   brainFor(waId: string): Promise<DispatcherBrain>;
-  send(waId: string, text: string): Promise<void>;
+  send(waId: string, text: string, messages: readonly InboundMessage[]): Promise<void>;
   typing(waId: string): Promise<void>;
   settings: DispatcherSettings;
   /** Acknowledge durable inbound rows only after their turn completes successfully. */
@@ -144,7 +144,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
         if (waitMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, waitMs));
         }
-        await send(waId, reply);
+        await send(waId, reply, messages);
       }
       await onProcessed?.([...messages]);
     } catch (error) {

@@ -1,5 +1,7 @@
 import type { SqlClient } from "../../db/postgres.js";
 import type { Escalation } from "../escalations.js";
+import { setConversationAutomationState } from "./conversationState.js";
+import { expirePendingJobsForConversation } from "./outboundJobs.js";
 
 interface EscalationRow {
   id: string;
@@ -35,6 +37,8 @@ export async function recordEscalation(
   input: { waId: string; reason: string; snapshot?: string },
 ): Promise<EscalationOutcome> {
   await createEscalation(db, input);
+  await setConversationAutomationState(db, input.waId, "human_requested", input.reason);
+  await expirePendingJobsForConversation(db, input.waId, "会话已转人工，取消此前尚未发送的自动回复");
   return "created";
 }
 
@@ -85,7 +89,19 @@ export async function listEscalationsPage(db: SqlClient, options: {
 }
 
 export async function setEscalationStatus(db: SqlClient, id: number, status: Escalation["status"]): Promise<void> {
-  await db.query("UPDATE escalations SET status = $1, handled_at = $2 WHERE id = $3", [status, status === "handled" ? Date.now() : null, id]);
+  const row = (await db.query<{ wa_id: string }>(
+    `UPDATE escalations SET status = $1, handled_at = $2 WHERE id = $3
+     RETURNING wa_id`,
+    [status, status === "handled" ? Date.now() : null, id],
+  )).rows[0];
+  if (row) {
+    await setConversationAutomationState(
+      db,
+      row.wa_id,
+      status === "handled" ? "active" : "human_requested",
+      status === "handled" ? "人工处理完成，恢复自动客服" : "人工工单重新打开",
+    );
+  }
 }
 
 export async function markEscalationHandled(db: SqlClient, id: number): Promise<void> {

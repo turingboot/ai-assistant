@@ -83,7 +83,7 @@ describe("调试对话页", () => {
     expect(html).toContain("load_skill");
   });
 
-  it("未经报价工具验证的金额连续改写失败时仍返回规格澄清", async () => {
+  it("未经报价工具验证的金额连续改写失败时返回中性报价失败提示", async () => {
     const app = await makeApp((f) => f.setScript([
       f.text("三个规格分别是 $75.00、$70.00 和 $68.00。"),
       f.text("价格还是 $75.00、$70.00 和 $68.00。"),
@@ -93,7 +93,8 @@ describe("调试对话页", () => {
     await ask(app, "第一种的所有价格是多少");
 
     const html = await transcriptText(app);
-    expect(html).toContain("具体规格");
+    expect(html).toContain("暂时无法准确确认");
+    expect(html).not.toContain("具体规格");
     expect(html).not.toContain("$75.00");
   });
 

@@ -233,7 +233,7 @@ describe("整链路:询价 → 规则报价 → 回复(AC1 骨架)", () => {
     const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       faux.setScript([
-        faux.toolCall("get_quote", { product_code: "SKU-001" }),
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
         faux.text("SKU-001 for 150 units is 9.00 CNY each, total 1350.00 CNY."),
         faux.toolCall("load_skill", { name: "knowledge-rag" }),
         faux.toolCall("retrieve_knowledge", { query: "Can you repair my spaceship?" }),
@@ -388,10 +388,12 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     await h.post(inbound("8613800007001", "单价 9.00 USD 对吗？"));
     await h.runtime.dispatcher.drain();
 
-    // 两次合规改写都没能通过 lint 时,客户拿到的是确定性的澄清话术
-    // (不含任何金额),同时升起转人工工单——不是「什么都不发」。
+    // 两次合规改写都没能通过 lint 时,客户拿到的是确定性的中性提示
+    // (不含任何金额),也不会谎称商品存在多个规格。
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.text).not.toMatch(/\d+\.\d{2}/);
+    expect(h.sent[0]!.text).toContain("暂时无法准确确认");
+    expect(h.sent[0]!.text).not.toContain("具体规格");
     expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
@@ -415,7 +417,7 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     expect(await listEscalations(db, "pending")).toHaveLength(0);
   });
 
-  it("模型说出工具没给过的价格 → 不发送金额,改为安全规格澄清并转人工", async () => {
+  it("模型说出工具没给过的价格且恢复失败 → 不发送金额,返回中性提示", async () => {
     const h = await makeHarness(() => {
       const faux = createFauxBrainModel();
       // 工具返回 9.00,模型却说 6 元——模拟被议价说动或幻觉
@@ -430,8 +432,49 @@ describe("整链路:出站价格护栏(第三道防线)", () => {
     await h.runtime.dispatcher.drain();
 
     expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.text).toContain("具体规格");
+    expect(h.sent[0]!.text).toContain("暂时无法准确确认");
+    expect(h.sent[0]!.text).not.toContain("具体规格");
     expect(await listEscalations(db, "pending")).toHaveLength(0);
+  });
+
+  it("模型说出错误价格 → 使用本轮 get_quote 的合法金额完成恢复", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+        faux.text("看您有诚意,给您按 6.00 元一个吧。"),
+        faux.text("150 个仍按 9.00 元一个,总价 1350.00 元。"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800007778", "150 个能便宜点吗"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("9.00");
+    expect(h.sent[0]!.text).toContain("1350.00");
+    expect(h.sent[0]!.text).not.toContain("具体规格");
+  });
+
+  it("恢复阶段新调用 get_quote → 新工具金额进入本轮授权集合", async () => {
+    const h = await makeHarness(() => {
+      const faux = createFauxBrainModel();
+      faux.setScript([
+        faux.text("150 个给您按 6.00 元一个。"),
+        faux.toolCall("get_quote", { product_code: "SKU-001", quantity: 150 }),
+        faux.text("150 个是 9.00 元一个,总价 1350.00 元。"),
+      ]);
+      return faux;
+    });
+
+    await h.post(inbound("8613800007779", "SKU-001 要 150 个多少钱"));
+    await h.runtime.dispatcher.drain();
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.text).toContain("9.00");
+    expect(h.sent[0]!.text).toContain("1350.00");
+    expect(h.sent[0]!.text).not.toContain("暂时无法准确确认");
   });
 
   it("模型转述工具给的价格 → 正常放行", async () => {
