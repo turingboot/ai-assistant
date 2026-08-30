@@ -27,6 +27,7 @@ import type { Database } from "../src/db/database.js";
 import { createBrainSession } from "../src/brain/agent.js";
 import { resolveModel } from "../src/brain/model.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
+import { createCustomerRuntimeExtension } from "../src/brain/pi/customerRuntimeExtension.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";
 import { getSetting } from "../src/domain/postgres/settings.js";
 import { listProducts, getPriceRules } from "../src/domain/postgres/products.js";
@@ -1483,6 +1484,7 @@ async function main(): Promise<void> {
       modelRuntime: resolved.modelRuntime,
       systemPrompt,
       tools: createCustomerTools({ db, waId }),
+      extensionFactories: [createCustomerRuntimeExtension({ db, waId })],
     });
     brain.session.subscribe((event: { type: string; toolCallId?: string; toolName?: string; args?: unknown; result?: unknown; isError?: boolean }) => {
       if (event.type === "tool_execution_start" && event.toolCallId && event.toolName) {

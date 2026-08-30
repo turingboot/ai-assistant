@@ -17,6 +17,7 @@ import { createLogger } from "./log.js";
 import type { Database } from "./db/database.js";
 import { createBrainSession } from "./brain/agent.js";
 import { createCustomerTools } from "./brain/tools/index.js";
+import { createCustomerRuntimeExtension } from "./brain/pi/customerRuntimeExtension.js";
 import { listFactTypes } from "./domain/postgres/documentTemplates.js";
 import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
@@ -275,6 +276,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           // 不是每轮 —— 后台新增的单据模板要等这个客户的会话被重建或逐出才进
           // 枚举。工具本身每次调用都查库,所以数据是新的,变的只是可选 kind。
           tools: createCustomerTools({ db, waId, factKinds: await listFactTypes(db), ...(semanticSearch ? { semanticSearch } : {}) }),
+          extensionFactories: [createCustomerRuntimeExtension({ db, waId })],
           initialHistory,
         });
         return { session, rebuildAt: sessionRebuildMessageLimit(replayLimit) };
@@ -684,6 +686,7 @@ function createDebugChat(deps: {
       modelRuntime,
       systemPrompt: await deps.getSystemPrompt(),
       tools: createCustomerTools({ db: deps.db, waId: sessionId, ...(deps.semanticSearch ? { semanticSearch: deps.semanticSearch } : {}) }),
+      extensionFactories: [createCustomerRuntimeExtension({ db: deps.db, waId: sessionId })],
     });
     sessions.set(key, brain);
     return brain;

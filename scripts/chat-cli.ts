@@ -17,6 +17,7 @@ import { createPostgresDb } from "../src/db/postgres.js";
 import { createBrainSession, type BrainSession } from "../src/brain/agent.js";
 import { resolveModel } from "../src/brain/model.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
+import { createCustomerRuntimeExtension } from "../src/brain/pi/customerRuntimeExtension.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";
 import { getSetting } from "../src/domain/postgres/settings.js";
 
@@ -49,6 +50,7 @@ async function newSession(): Promise<BrainSession> {
     modelRuntime,
     systemPrompt,
     tools: createCustomerTools({ db, waId }),
+    extensionFactories: [createCustomerRuntimeExtension({ db, waId })],
   });
 
   // 把工具调用打出来,便于理解模型的决策过程
