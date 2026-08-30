@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { defineTool } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { createPostgresTestDatabase } from "../helpers/postgres.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 import type { Database } from "../../src/db/database.js";
 import { createBrainSession } from "../../src/brain/agent.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
+import { createCustomerRuntimeExtension } from "../../src/brain/pi/customerRuntimeExtension.js";
 import { upsertProduct } from "../../src/domain/postgres/products.js";
 import {
   CONTEXT_TOOL_RESULT_CHARACTER_LIMIT,
@@ -97,23 +100,77 @@ describe("tool call replay", () => {
     expect(prose).toHaveLength(2);
   });
 
-  it("records a real tool call through createCustomerTools, but not load_skill", async () => {
+  it("records Pi tool-result events, but not load_skill playbook delivery", async () => {
     const waId = "8613800000014";
     await upsertProduct(db, { code: "SKU-R", name: "回放测试品", spec: "500ml", priceRules: [] });
     const tools = createCustomerTools({ db, waId });
+    const faux = createFauxBrainModel();
+    faux.setScript([
+      faux.toolCall("get_product_details", { product_code: "SKU-R" }),
+      faux.toolCall("load_skill", { name: "pricing" }),
+      faux.text("已确认产品信息。"),
+    ]);
+    const brain = await createBrainSession({
+      waId,
+      model: faux.model,
+      modelRuntime: faux.modelRuntime,
+      systemPrompt: "S",
+      tools,
+      extensionFactories: [createCustomerRuntimeExtension({ db, waId })],
+    });
 
-    const details = tools.find((tool) => tool.name === "get_product_details")!;
-    await details.execute("call_details", { product_code: "SKU-R" } as never, undefined, undefined, undefined as never);
-    const skill = tools.find((tool) => tool.name === "load_skill")!;
-    await skill.execute("call_skill", { name: "pricing" } as never, undefined, undefined, undefined as never);
+    await brain.session.prompt("帮我查一下 SKU-R");
 
     const rows = (await db.query<{ tool_name: string; tool_call_id: string; text: string }>(
       "SELECT tool_name, tool_call_id, text FROM messages WHERE wa_id = $1 AND direction = 'tool' ORDER BY id",
       [waId],
     )).rows;
     expect(rows.map((row) => row.tool_name)).toEqual(["get_product_details"]);
-    expect(rows[0]!.tool_call_id).toBe("call_details");
+    expect(rows[0]!.tool_call_id).toBeTruthy();
     expect(rows[0]!.text).toContain("SKU-R");
+    brain.dispose();
+  });
+
+  it("records failed tools through the same Pi lifecycle event", async () => {
+    const waId = "8613800000015";
+    const faux = createFauxBrainModel();
+    faux.setScript([
+      faux.toolCall("unstable_lookup", { query: "SKU-X" }),
+      faux.text("暂时没查到，我再帮您确认需要的信息。"),
+    ]);
+    const unstableLookup = defineTool({
+      name: "unstable_lookup",
+      label: "Unstable lookup",
+      description: "Test-only failing lookup.",
+      parameters: Type.Object({ query: Type.String() }),
+      execute: async () => {
+        throw new Error("backend unavailable");
+      },
+    });
+    const observed: Array<{ toolName: string; isError: boolean }> = [];
+    const brain = await createBrainSession({
+      waId,
+      model: faux.model,
+      modelRuntime: faux.modelRuntime,
+      systemPrompt: "S",
+      tools: [unstableLookup],
+      extensionFactories: [createCustomerRuntimeExtension({
+        db,
+        waId,
+        observer: { onToolResult: (event) => { observed.push(event); } },
+      })],
+    });
+
+    await brain.session.prompt("查 SKU-X");
+
+    const row = (await db.query<{ tool_name: string; tool_is_error: boolean; text: string }>(
+      "SELECT tool_name, tool_is_error, text FROM messages WHERE wa_id = $1 AND direction = 'tool'",
+      [waId],
+    )).rows[0];
+    expect(row).toMatchObject({ tool_name: "unstable_lookup", tool_is_error: true });
+    expect(row!.text).toContain("backend unavailable");
+    expect(observed).toMatchObject([{ toolName: "unstable_lookup", isError: true }]);
+    brain.dispose();
   });
 
   it("truncates an oversized tool result instead of dropping the pair", async () => {
