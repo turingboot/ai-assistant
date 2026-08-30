@@ -10,6 +10,7 @@
     "admin:build": "vite build --config vite.admin.config.ts",
     "start": "tsx src/index.ts",
     "test": "vitest run",
+    "test:pi-contract": "vitest run test/brain/pi-contract.test.ts",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.admin.json",
     "build": "npm run admin:build && npm run typecheck",
@@ -26,11 +27,11 @@
     "deploy:local:down": "bash scripts/deploy-local.sh --down"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19.0"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^0.80.10",
-    "@earendil-works/pi-coding-agent": "^0.80.10",
+    "@earendil-works/pi-ai": "0.80.10",
+    "@earendil-works/pi-coding-agent": "0.80.10",
     "@hono/node-server": "^2.0.10",
     "@radix-ui/react-dialog": "^1.1.23",
     "@radix-ui/react-tooltip": "^1.2.16",

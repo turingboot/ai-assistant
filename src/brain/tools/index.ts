@@ -214,6 +214,12 @@ function qualityResultText(value: string): string {
     return [label?.trim(), rest.join(":").trim()] as const;
   }).filter(([label, fieldValue]) => Boolean(label && fieldValue)));
   if (!fields.has("Specification") && !fields.has("Result") && !fields.has("Conclusion")) return value;
+  if (fields.has("Item") && fields.has("Specification") && fields.has("Result")) {
+    return [
+      `- ${fields.get("Item")}: spec ${fields.get("Specification")}; observed ${fields.get("Result")}`,
+      fields.get("Conclusion") ? `- overall conclusion: ${fields.get("Conclusion")}` : undefined,
+    ].filter((line): line is string => Boolean(line)).join("\n");
+  }
   const lines = [
     fields.get("Specification") ? `Specification: ${fields.get("Specification")}` : undefined,
     fields.get("Result") ? `Observed result: ${fields.get("Result")}` : undefined,
