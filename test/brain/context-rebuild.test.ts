@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createBrainSession } from "../../src/brain/agent.js";
-import { conversationMessageCount } from "../../src/runtime.js";
+import { conversationContextTokens, sessionRebuildTokenLimit } from "../../src/runtime.js";
 import {
   CONTEXT_MESSAGE_LIMIT,
   CONTEXT_MESSAGE_LIMIT_MAX,
   CONTEXT_MESSAGE_LIMIT_MIN,
   clampContextMessageLimit,
-  sessionRebuildMessageLimit,
 } from "../../src/domain/postgres/conversations.js";
 import { createFauxBrainModel } from "../helpers/fauxModel.js";
 
@@ -16,21 +15,19 @@ import { createFauxBrainModel } from "../helpers/fauxModel.js";
  * every turn throws away that turn's tool results, and the model is left with
  * only its own prose — which is what conversation drift looked like in practice.
  */
-describe("session rebuild threshold", () => {
-  it("stays strictly above the replay window it is derived from", () => {
-    for (const replay of [CONTEXT_MESSAGE_LIMIT_MIN, 10, CONTEXT_MESSAGE_LIMIT, 50, CONTEXT_MESSAGE_LIMIT_MAX]) {
-      expect(sessionRebuildMessageLimit(replay)).toBeGreaterThan(replay);
+describe("session rebuild token threshold", () => {
+  it("keeps provider headroom for the next model turn", () => {
+    for (const contextWindow of [8_192, 32_000, 128_000, 200_000]) {
+      const threshold = sessionRebuildTokenLimit(contextWindow);
+      expect(threshold).toBeLessThan(contextWindow);
+      expect(contextWindow - threshold).toBeGreaterThanOrEqual(Math.floor(contextWindow * 0.35));
     }
   });
 
-  it("leaves several turns of headroom, not merely one message", () => {
-    // One turn adds a customer message and an assistant reply, so K turns of
-    // headroom needs 2K messages. `threshold > replay` alone is not enough:
-    // replay + 2 would still rebuild on every single turn.
-    for (const replay of [CONTEXT_MESSAGE_LIMIT_MIN, 10, CONTEXT_MESSAGE_LIMIT, CONTEXT_MESSAGE_LIMIT_MAX]) {
-      const turnsBetweenRebuilds = (sessionRebuildMessageLimit(replay) - replay) / 2;
-      expect(turnsBetweenRebuilds).toBeGreaterThanOrEqual(5);
-    }
+  it("normalizes invalid or tiny provider windows", () => {
+    expect(sessionRebuildTokenLimit(Number.NaN)).toBe(1);
+    expect(sessionRebuildTokenLimit(0)).toBe(1);
+    expect(sessionRebuildTokenLimit(10)).toBe(6);
   });
 
   it("clamps operator input, including values written straight to the database", () => {
@@ -39,8 +36,6 @@ describe("session rebuild threshold", () => {
     expect(clampContextMessageLimit(9_999)).toBe(CONTEXT_MESSAGE_LIMIT_MAX);
     expect(clampContextMessageLimit(Number.NaN)).toBe(CONTEXT_MESSAGE_LIMIT);
     expect(clampContextMessageLimit(20.7)).toBe(20);
-    // A clamped-away value must still yield a usable threshold.
-    expect(sessionRebuildMessageLimit(0)).toBeGreaterThan(CONTEXT_MESSAGE_LIMIT_MIN);
   });
 
   it("does not immediately re-trigger after replaying a saturated window", async () => {
@@ -61,9 +56,9 @@ describe("session rebuild threshold", () => {
       initialHistory,
     });
 
-    const counted = conversationMessageCount(brain.session.agent.state.messages);
-    expect(counted).toBe(CONTEXT_MESSAGE_LIMIT);
-    expect(counted).toBeLessThan(sessionRebuildMessageLimit(CONTEXT_MESSAGE_LIMIT));
+    const tokens = conversationContextTokens(brain.session.messages);
+    expect(tokens).toBeGreaterThan(0);
+    expect(tokens).toBeLessThan(sessionRebuildTokenLimit(faux.model.contextWindow));
     brain.dispose();
   });
 });

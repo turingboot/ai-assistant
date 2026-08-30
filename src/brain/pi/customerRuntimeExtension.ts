@@ -1,6 +1,11 @@
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { SqlClient } from "../../db/database.js";
 import { recordToolCall } from "../../domain/postgres/conversations.js";
+import { mergeConversationAgentState } from "../../domain/postgres/conversationAgentState.js";
+import type {
+  ConversationAgentStatePatch,
+  ConversationStateToolDetails,
+} from "../../domain/conversationAgentState.js";
 import { createLogger } from "../../log.js";
 
 const log = createLogger(process.env.LOG_LEVEL ?? "info");
@@ -85,6 +90,15 @@ export function createCustomerRuntimeExtension(
           }
         }
 
+        const statePatch = !event.isError ? statePatchFrom(event.details) : undefined;
+        if (statePatch) {
+          try {
+            await mergeConversationAgentState(db, waId, statePatch);
+          } catch (error) {
+            log.warn({ err: error, waId, tool: event.toolName }, "conversation agent state not updated");
+          }
+        }
+
         await notifyObserver(() => observer?.onToolResult?.(observed), waId, "tool_result");
       });
 
@@ -105,6 +119,12 @@ export function createCustomerRuntimeExtension(
       });
     },
   };
+}
+
+function statePatchFrom(details: unknown): ConversationAgentStatePatch | undefined {
+  if (!details || typeof details !== "object") return undefined;
+  const patch = (details as ConversationStateToolDetails).statePatch;
+  return patch && typeof patch === "object" ? patch : undefined;
 }
 
 function textContent(content: readonly { type: string; text?: string }[]): string {

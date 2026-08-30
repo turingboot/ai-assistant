@@ -113,6 +113,40 @@ describe("createBrainSession — 系统提示替换", () => {
   });
 });
 
+describe("createBrainSession — 结构化会话状态", () => {
+  it("以隐藏 custom message 注入选择状态，不携带价格等易过期事实", async () => {
+    const faux = createFauxBrainModel();
+    const brain = await createBrainSession({
+      waId: "8613800000003-state",
+      model: faux.model,
+      modelRuntime: faux.modelRuntime,
+      systemPrompt: "SENTINEL",
+      tools: [],
+      initialState: {
+        schemaVersion: 1,
+        selectedProduct: { code: "RT10", specification: "10mg" },
+        quantity: 100,
+      },
+    });
+
+    const stateMessage = brain.session.messages[0] as unknown as {
+      role: string;
+      customType?: string;
+      content?: string;
+      display?: boolean;
+    };
+    expect(stateMessage).toMatchObject({
+      role: "custom",
+      customType: "customer-service-state",
+      display: false,
+    });
+    expect(stateMessage.content).toContain("Selected product code: RT10");
+    expect(stateMessage.content).toContain("Confirmed quantity: 100");
+    expect(stateMessage.content).not.toMatch(/unit price|total:/iu);
+    brain.dispose();
+  });
+});
+
 describe("createBrainSession — 服务端身份注入(FR7.4 / §3.1)", () => {
   it("工具执行拿到的是服务端闭包里的 wa_id,不是模型编的", async () => {
     const calls: string[] = [];
