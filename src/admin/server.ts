@@ -29,7 +29,6 @@ import {
 import { countFaqs, deleteFaq, getFaqById, indexFaq, listFaqs, listFaqsWithStatus, setFaqStatus, upsertFaq, type FaqAdminSort, type FaqAdminStatus } from "../domain/postgres/faqs.js";
 import {
   importKnowledgeDocument,
-  backfillKnowledgeDocumentTags,
   countKnowledgeDocuments,
   deleteKnowledgeDocument,
   getKnowledgeDocument,
@@ -51,7 +50,7 @@ import { extractKnowledgeDocumentText, extractPdfLinks, extractPricesFromRows, e
 import { deleteDocumentLink, listDocumentLinksForReview, saveDocumentLinks, updateDocumentLink } from "../domain/postgres/documentLinks.js";
 import { applyPriceReviewBatch, createPriceReviewBatch, getPriceReviewBatch, getPriceReviewBatchPage, getPriceReviewCandidate, updatePriceReviewCandidate, deletePriceReviewCandidate } from "../domain/postgres/priceReview.js";
 import type { ExtractedPrice } from "../domain/priceReview.js";
-import { analyzeDocument, backfillDocumentAnalyses, confirmDocumentFacts, getDocumentAnalysis, listDocumentFactsForReview, saveDocumentAnalysis } from "../domain/postgres/documentFacts.js";
+import { analyzeDocument, confirmDocumentFacts, getDocumentAnalysis, listDocumentFactsForReview, saveDocumentAnalysis } from "../domain/postgres/documentFacts.js";
 import { errorBox, escapeHtml, layout, okBox } from "./views.js";
 import { createChatRoutes, type ChatBackend } from "./chat.js";
 import { discardPricePdfDraft, importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
@@ -96,6 +95,9 @@ export interface AdminChannelStatus {
   state: string;
   lastEventAt?: number;
   error?: string;
+  circuitState?: "closed" | "open" | "half_open";
+  queueDepth?: number;
+  blockedUntil?: number;
 }
 
 const MAX_KNOWLEDGE_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -167,8 +169,6 @@ function normalizeConversationResetKey(raw: string): string | undefined {
 
 export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   const { db, password, username = "admin", chat, modelLabel = "未配置", onSettingsUpdated, onCatalogChanged, productDescriptions } = options;
-  await backfillDocumentAnalyses(db);
-  await backfillKnowledgeDocumentTags(db);
   const app = new Hono();
   const sessions = new Set<string>();
 
