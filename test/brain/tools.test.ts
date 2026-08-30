@@ -342,6 +342,63 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
     expect(out).toContain("Description directly supports");
   });
 
+  it("returns a description-grounded broad catalog overview ranked by family coverage", async () => {
+    for (let i = 0; i < 4; i += 1) {
+      await upsertProduct(db, {
+        code: `MAIN-${i}`,
+        name: "Main Family",
+        description: "运动营养与日常恢复方向",
+        spec: `${i}mg`,
+        priceRules: [],
+      });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      await upsertProduct(db, {
+        code: `SKIN-${i}`,
+        name: "Skin Family",
+        description: "护肤与日常保湿方向",
+        spec: `${i}ml`,
+        priceRules: [],
+      });
+    }
+
+    const out = await call("search_products", { query: "你们有什么产品", catalog_overview: true });
+    expect(out).toContain("INTERNAL catalog-overview candidates");
+    expect(out).toContain("ranked by SKU/specification coverage, not by sales");
+    expect(out).toContain("Family: Main Family");
+    expect(out).toContain("Catalog coverage: 4 SKUs");
+    expect(out).toContain("Description excerpt: 运动营养与日常恢复方向");
+    expect(out).toContain("Family: Skin Family");
+    expect(out.match(/Family: Main Family/gu)).toHaveLength(1);
+    expect(out.indexOf("Family: Main Family")).toBeLessThan(out.indexOf("Family: Skin Family"));
+  });
+
+  it("aggregates all lexical category matches by family before presenting candidates", async () => {
+    for (let i = 0; i < 12; i += 1) {
+      await upsertProduct(db, {
+        code: `SPORT-${String(i).padStart(2, "0")}`,
+        name: "Sports Family",
+        description: "运动营养品类",
+        spec: `${i}mg`,
+        priceRules: [],
+      });
+    }
+    await upsertProduct(db, {
+      code: "RECOVERY-1",
+      name: "Recovery Family",
+      description: "运动营养品类",
+      spec: "1mg",
+      priceRules: [],
+    });
+
+    const out = await call("search_products", { query: "你们有哪些运动营养类商品吗", category_search: true });
+    expect(out).toContain("category-family candidates aggregated");
+    expect(out).toContain("Family: Sports Family");
+    expect(out).toContain("SPORT-11 (11mg)");
+    expect(out).toContain("Family: Recovery Family");
+    expect(out.match(/Family: Sports Family/gu)).toHaveLength(1);
+  });
+
   it("marks explicit family expansion as verified catalog specifications", async () => {
     await upsertProduct(db, {
       code: "LC600",

@@ -200,10 +200,18 @@ function productQueryFromSentence(keyword: string): string {
     .replace(/\b\d+\s*(?:pcs?|units?)\b/giu, "")
     .replace(/\b(?:this|one|for|please)\b/giu, "")
     .replace(/[?？!！,，。.]+$/gu, "")
-    .replace(/^(?:你们|你家|店里|店内)?(?:有|有没有|是否有)/gu, "")
-    .replace(/(?:类)?(?:商品|产品|款式)?(?:吗|么)?$/gu, "")
+    .replace(/^(?:请问)?(?:你们家|你们|你家|店里|店内)?(?:都有哪些|有哪些|有没有什么|有没有|有什么|是否有|有)/gu, "")
+    .replace(/(?:类)?(?:的)?(?:商品|产品|款式)?(?:吗|么)?$/gu, "")
     .replace(/(?:啊|呀|呢|嘛|吧)+$/gu, "")
     .replace(/杯子/gu, "杯")
+    .trim();
+}
+
+function productCategoryQueryFromSentence(keyword: string): string {
+  return productQueryFromSentence(keyword)
+    .replace(/\b(?:what|which|do|does|you|your|have|offer|sell|carry|show|me|any|some|available|products?|items?|categories?|types?|kinds?|options?)\b/giu, " ")
+    .replace(/\b(?:qué|que|cuáles?|cuales?|tienen?|ofrecen?|venden?|productos?|categor[ií]as?|tipos?|opciones?|disponibles?)\b/giu, " ")
+    .replace(/\s+/gu, " ")
     .trim();
 }
 
@@ -214,7 +222,7 @@ function productQueryFromSentence(keyword: string): string {
  * retrieval makes the whole family visible to the model instead of asking the
  * prompt to infer catalog rows it never received.
  */
-function productFamilyKey(name: string): string {
+export function productFamilyKey(name: string): string {
   return name.normalize("NFKC").toLocaleLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
 }
 
@@ -222,9 +230,10 @@ export async function searchProductsByKeyword(
   db: SqlClient,
   keyword: string,
   limit = SEARCH_RESULT_LIMIT,
+  options: { categorySearch?: boolean } = {},
 ): Promise<Product[]> {
   const term = `%${keyword.trim()}%`;
-  const rows = (await db.query<ProductRow>(
+  const directRows = (await db.query<ProductRow>(
     `SELECT ${PRODUCT_COLUMNS} FROM products
      WHERE POSITION(UPPER(code) IN UPPER($1)) > 0 OR code ILIKE $2 OR name ILIKE $2 OR description ILIKE $2 OR spec ILIKE $2
         OR (description IS NOT NULL AND POSITION(LOWER(description) IN LOWER($1)) > 0)
@@ -232,13 +241,16 @@ export async function searchProductsByKeyword(
      ORDER BY code LIMIT $3`,
     [keyword, term, limit],
   )).rows;
-  if (rows.length > 0) return rows.map(toProduct);
 
-  // Nothing matched the sentence literally. Retry against the catalog with the
-  // conversational wrapper removed, preferring an exact name/code hit so a
-  // combination product is not displaced by one of its components.
-  const productQuery = productQueryFromSentence(keyword);
-  if (!productQuery) return [];
+  // Also search with the conversational wrapper removed. Do this even after a
+  // literal hit: a short Description such as "减肥" may be embedded verbatim in
+  // the customer's sentence while longer descriptions such as "用于减肥方向"
+  // still need the cleaned category term. Returning the first literal subset
+  // made those other category members disappear from aggregation.
+  const productQuery = options.categorySearch
+    ? productCategoryQueryFromSentence(keyword)
+    : productQueryFromSentence(keyword);
+  if (!productQuery) return directRows.map(toProduct);
   const compactQuery = productQuery.replace(/\s+/gu, "");
 
   const catalog = (await db.query<ProductRow>(
@@ -246,7 +258,7 @@ export async function searchProductsByKeyword(
   )).rows;
 
   const matches = catalog.filter((product) =>
-    [product.code, product.name, product.spec]
+    [product.code, product.name, product.spec, product.description]
       .filter((value): value is string => Boolean(value))
       .some((value) => {
         const normalized = value.toLowerCase();
@@ -261,7 +273,16 @@ export async function searchProductsByKeyword(
     product.name.toLowerCase().replace(/\s+/gu, "") === compactQuery
     || product.code.toLowerCase().replace(/\s+/gu, "") === compactQuery,
   );
-  return (exact.length ? exact : matches).slice(0, limit).map(toProduct);
+  if (exact.length) return exact.slice(0, limit).map(toProduct);
+  const seen = new Set<string>();
+  return [...directRows, ...matches]
+    .filter((product) => {
+      if (seen.has(product.id)) return false;
+      seen.add(product.id);
+      return true;
+    })
+    .slice(0, limit)
+    .map(toProduct);
 }
 
 /**
@@ -389,13 +410,32 @@ export async function searchProductsBySemantic(
   index: AsyncSemanticIndex,
   limit = 10,
 ): Promise<Product[]> {
-  const hits = await index.searchProduct(queryEmbedding, limit);
+  if (limit <= 0) return [];
+
+  // Product vectors are per SKU, while discovery results are consumed per
+  // product family. Asking the vector index for only `limit` rows lets ten
+  // specifications of one product crowd every other relevant family out of
+  // the result. Rank the indexed catalog once, then take the first `limit`
+  // distinct families. The tool can expand those representatives back to all
+  // catalogued specifications when the customer is browsing a category.
+  const catalog = await listProducts(db);
+  if (catalog.length === 0) return [];
+  const hits = await index.searchProduct(queryEmbedding, catalog.length);
   if (hits.length === 0) return [];
   const ids = hits.map((hit) => hit.productId);
-  const rows = (await db.query<ProductRow>(`SELECT ${PRODUCT_COLUMNS} FROM products
-    WHERE id = ANY($1::bigint[])`, [ids])).rows.map(toProduct);
-  const byId = new Map(rows.map((product) => [product.id, product]));
-  return ids.flatMap((id) => byId.get(id) ?? []);
+  const byId = new Map(catalog.map((product) => [product.id, product]));
+  const seenFamilies = new Set<string>();
+  const products: Product[] = [];
+  for (const id of ids) {
+    const product = byId.get(id);
+    if (!product) continue;
+    const family = productFamilyKey(product.name);
+    if (seenFamilies.has(family)) continue;
+    seenFamilies.add(family);
+    products.push(product);
+    if (products.length >= limit) break;
+  }
+  return products;
 }
 
 function overlapsTier(left: PriceRule, right: PriceRule): boolean {

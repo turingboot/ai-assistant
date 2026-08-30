@@ -7,12 +7,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
 import type { Database } from "../../src/db/database.js";
+import type { AsyncSemanticIndex } from "../../src/domain/postgres/semanticIndex.js";
 import {
   expandProductFamilies,
   getProductByCode,
   getPriceRules,
   listProducts,
   quoteForProduct,
+  searchProductsBySemantic,
   searchProductsByKeyword,
   upsertProduct,
 } from "../../src/domain/postgres/products.js";
@@ -199,6 +201,55 @@ describe("searchProductsByKeyword — 产品检索(FR5.5)", () => {
   it("matches a description embedded in a natural-language question", async () => {
     await upsertProduct(db, { code: "AP10", name: "Adipotide", description: "healing medicine", priceRules: [] });
     expect((await searchProductsByKeyword(db, "What about that healing medicine?")).map((p) => p.code)).toEqual(["AP10"]);
+  });
+
+  it("collects every description match for a natural-language category query when given the catalog-sized limit", async () => {
+    for (let i = 0; i < 12; i += 1) {
+      await upsertProduct(db, {
+        code: `WM-${String(i).padStart(2, "0")}`,
+        name: `体重管理产品 ${i}`,
+        description: i === 0 ? "体重管理" : "用于体重管理方向",
+        priceRules: [],
+      });
+    }
+
+    const hits = await searchProductsByKeyword(db, "请问你们有没有体重管理类的商品？", 50, { categorySearch: true });
+    expect(hits.filter((product) => product.code.startsWith("WM-"))).toHaveLength(12);
+  });
+
+  it("removes English category-browse wrappers before matching descriptions", async () => {
+    await upsertProduct(db, { code: "SPORT-A", name: "Sports A", description: "sports nutrition formula", priceRules: [] });
+    await upsertProduct(db, { code: "SPORT-B", name: "Sports B", description: "sports nutrition supplement", priceRules: [] });
+
+    const hits = await searchProductsByKeyword(db, "What sports nutrition products do you have?", 20, { categorySearch: true });
+    expect(hits.map((product) => product.code)).toEqual(expect.arrayContaining(["SPORT-A", "SPORT-B"]));
+  });
+
+  it("diversifies semantic results by product family before applying the limit", async () => {
+    for (let i = 0; i < 12; i += 1) {
+      await upsertProduct(db, {
+        code: `CROWD-${String(i).padStart(2, "0")}`,
+        name: "Crowded Family",
+        description: "category description",
+        spec: `${i}mg`,
+        priceRules: [],
+      });
+    }
+    await upsertProduct(db, { code: "SECOND", name: "Second Family", description: "category description", priceRules: [] });
+    await upsertProduct(db, { code: "THIRD", name: "Third Family", description: "category description", priceRules: [] });
+    const products = await listProducts(db);
+    const crowded = products.filter((product) => product.name === "Crowded Family");
+    const second = products.find((product) => product.code === "SECOND")!;
+    const third = products.find((product) => product.code === "THIRD")!;
+    const index = {
+      searchProduct: async () => [...crowded, second, third].map((product, position) => ({
+        productId: product.id,
+        distance: position,
+      })),
+    } as unknown as AsyncSemanticIndex;
+
+    expect((await searchProductsBySemantic(db, [1], index, 3)).map((product) => product.name))
+      .toEqual(["Crowded Family", "Second Family", "Third Family"]);
   });
 
   it("expands a direct description hit to punctuation-equivalent family specifications", async () => {
