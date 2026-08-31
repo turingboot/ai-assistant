@@ -123,9 +123,12 @@ describe("createBrainSession — 结构化会话状态", () => {
       systemPrompt: "SENTINEL",
       tools: [],
       initialState: {
-        schemaVersion: 1,
-        selectedProduct: { code: "RT10", specification: "10mg" },
-        quantity: 100,
+        schemaVersion: 2,
+        focus: {
+          product: { code: "RT10", name: "Retatrutide", specification: "10mg" },
+          quote: { quantity: 100 },
+          updatedAt: 1000,
+        },
       },
     });
 
@@ -140,8 +143,8 @@ describe("createBrainSession — 结构化会话状态", () => {
       customType: "customer-service-state",
       display: false,
     });
-    expect(stateMessage.content).toContain("Selected product code: RT10");
-    expect(stateMessage.content).toContain("Confirmed quantity: 100");
+    expect(stateMessage.content).toContain("Focused product code: RT10");
+    expect(stateMessage.content).toContain("Last quote quantity for this product: 100");
     expect(stateMessage.content).not.toMatch(/unit price|total:/iu);
     brain.dispose();
   });

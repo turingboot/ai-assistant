@@ -1,6 +1,7 @@
 import type { SqlClient } from "../../db/postgres.js";
 import type { StoredMessage } from "../conversations.js";
 import type { ChannelAddress, ChannelKind } from "../../channel/types.js";
+import { clearConversationAgentState } from "./conversationAgentState.js";
 
 interface ConversationRow {
   last_inbound_at: string | null;
@@ -237,10 +238,7 @@ export async function clearConversationHistory(db: SqlClient, waId: string): Pro
   // scheduler could deliver old conversation state after the operator reset.
   await db.query("DELETE FROM outbound_jobs WHERE wa_id = $1", [waId]);
   const result = await db.query("DELETE FROM messages WHERE wa_id = $1", [waId]);
-  await db.query(
-    "UPDATE conversations SET agent_state = '{\"schemaVersion\":1}'::jsonb, agent_state_updated_at = NULL WHERE wa_id = $1",
-    [waId],
-  );
+  await clearConversationAgentState(db, waId);
   return result.rowCount ?? 0;
 }
 
@@ -261,7 +259,8 @@ export async function getCompletedConversationHistory(
   if (!boundary) return [];
 
   // Tool rows remain an audit trail but are never replayed as current truth.
-  // Durable product/quantity/batch selection is restored from agent_state.
+  // Durable product focus is restored from agent_state. Quote quantity and
+  // quality batch are scoped to that exact product and are never live facts.
   const rows = (await db.query<CompletedMessageRow>(
     `SELECT id, direction, text, ts FROM messages
      WHERE wa_id = $1 AND id <= $2 AND ts >= $3 AND direction IN ('in','out')
