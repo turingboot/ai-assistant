@@ -1,11 +1,12 @@
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import type { SqlClient } from "../../db/database.js";
+import type { Database } from "../../db/database.js";
 import { recordToolCall } from "../../domain/postgres/conversations.js";
-import { mergeConversationAgentState } from "../../domain/postgres/conversationAgentState.js";
+import { applyConversationSelectionEvidence } from "../../domain/postgres/conversationAgentState.js";
 import type {
-  ConversationAgentStatePatch,
   ConversationStateToolDetails,
+  SelectionEvidence,
 } from "../../domain/conversationAgentState.js";
+import { normalizeSelectionEvidence } from "../../domain/conversationAgentState.js";
 import { createLogger } from "../../log.js";
 
 const log = createLogger(process.env.LOG_LEVEL ?? "info");
@@ -27,7 +28,7 @@ export interface CustomerRuntimeObserver {
 }
 
 export interface CustomerRuntimeExtensionOptions {
-  db: SqlClient;
+  db: Database;
   waId: string;
   observer?: CustomerRuntimeObserver;
 }
@@ -47,6 +48,11 @@ export function createCustomerRuntimeExtension(
     name: "customer-runtime",
     factory: (pi) => {
       const startedAt = new Map<string, number>();
+      let selectionEvidence: SelectionEvidence[] = [];
+
+      pi.on("agent_start", () => {
+        selectionEvidence = [];
+      });
 
       pi.on("turn_start", async (event) => {
         await notifyObserver(
@@ -90,14 +96,8 @@ export function createCustomerRuntimeExtension(
           }
         }
 
-        const statePatch = !event.isError ? statePatchFrom(event.details) : undefined;
-        if (statePatch) {
-          try {
-            await mergeConversationAgentState(db, waId, statePatch);
-          } catch (error) {
-            log.warn({ err: error, waId, tool: event.toolName }, "conversation agent state not updated");
-          }
-        }
+        const evidence = !event.isError ? selectionEvidenceFrom(event.details) : undefined;
+        if (evidence) selectionEvidence.push(evidence);
 
         await notifyObserver(() => observer?.onToolResult?.(observed), waId, "tool_result");
       });
@@ -111,6 +111,15 @@ export function createCustomerRuntimeExtension(
       });
 
       pi.on("agent_end", async (event) => {
+        const completedEvidence = selectionEvidence;
+        selectionEvidence = [];
+        if (completedEvidence.length > 0) {
+          try {
+            await applyConversationSelectionEvidence(db, waId, completedEvidence);
+          } catch (error) {
+            log.warn({ err: error, waId, evidence: completedEvidence.length }, "conversation agent focus not updated");
+          }
+        }
         await notifyObserver(
           () => observer?.onAgentEnd?.({ messageCount: event.messages.length }),
           waId,
@@ -121,10 +130,9 @@ export function createCustomerRuntimeExtension(
   };
 }
 
-function statePatchFrom(details: unknown): ConversationAgentStatePatch | undefined {
+function selectionEvidenceFrom(details: unknown): SelectionEvidence | undefined {
   if (!details || typeof details !== "object") return undefined;
-  const patch = (details as ConversationStateToolDetails).statePatch;
-  return patch && typeof patch === "object" ? patch : undefined;
+  return normalizeSelectionEvidence((details as ConversationStateToolDetails).selectionEvidence);
 }
 
 function textContent(content: readonly { type: string; text?: string }[]): string {

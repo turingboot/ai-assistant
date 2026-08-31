@@ -91,7 +91,7 @@ describe("tool lifecycle and durable customer state", () => {
     expect(prose).toHaveLength(2);
   });
 
-  it("records Pi tool-result events, but not load_skill playbook delivery", async () => {
+  it("audits Pi tool-result events but neither persists exploratory details nor load_skill", async () => {
     const waId = "8613800000014";
     await upsertProduct(db, { code: "SKU-R", name: "回放测试品", spec: "500ml", priceRules: [] });
     await recordInbound(db, { waId, wamid: `w-${waId}-state`, text: "帮我查一下 SKU-R", ts: Date.now() });
@@ -120,10 +120,56 @@ describe("tool lifecycle and durable customer state", () => {
     expect(rows.map((row) => row.tool_name)).toEqual(["get_product_details"]);
     expect(rows[0]!.tool_call_id).toBeTruthy();
     expect(rows[0]!.text).toContain("SKU-R");
-    await expect(getConversationAgentState(db, waId)).resolves.toMatchObject({
-      schemaVersion: 1,
-      selectedProduct: { code: "SKU-R", name: "回放测试品", specification: "500ml" },
+    await expect(getConversationAgentState(db, waId)).resolves.toEqual({ schemaVersion: 2 });
+    brain.dispose();
+  });
+
+  it("reduces authoritative tool evidence only when the complete agent run ends", async () => {
+    const waId = "8613800000014-quote";
+    await upsertProduct(db, { code: "SKU-Q", name: "报价测试品", spec: "250ml", priceRules: [] });
+    await recordInbound(db, { waId, wamid: `w-${waId}-state`, text: "SKU-Q 25个", ts: Date.now() });
+    const faux = createFauxBrainModel();
+    faux.setScript([
+      faux.toolCall("get_quote", { product_code: "SKU-Q", quantity: 25 }),
+      faux.text("当前没有可用报价。"),
+    ]);
+    const states: Array<{ event: string; state: unknown }> = [];
+    const brain = await createBrainSession({
+      waId,
+      model: faux.model,
+      modelRuntime: faux.modelRuntime,
+      systemPrompt: "S",
+      tools: createCustomerTools({ db, waId }),
+      extensionFactories: [createCustomerRuntimeExtension({
+        db,
+        waId,
+        observer: {
+          onToolResult: async () => {
+            states.push({ event: "tool_result", state: await getConversationAgentState(db, waId) });
+          },
+          onAgentEnd: async () => {
+            states.push({ event: "agent_end", state: await getConversationAgentState(db, waId) });
+          },
+        },
+      })],
     });
+
+    await brain.session.prompt("SKU-Q 25个");
+
+    expect(states).toEqual([
+      { event: "tool_result", state: { schemaVersion: 2 } },
+      {
+        event: "agent_end",
+        state: {
+          schemaVersion: 2,
+          focus: {
+            product: { code: "SKU-Q", name: "报价测试品", specification: "250ml" },
+            quote: { quantity: 25 },
+            updatedAt: expect.any(Number),
+          },
+        },
+      },
+    ]);
     brain.dispose();
   });
 
