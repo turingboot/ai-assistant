@@ -14,6 +14,38 @@ describe("formatForWhatsApp", () => {
     expect(formatForWhatsApp("## Results\n| Item | Result |\n| --- | --- |\n| **Aib** | **2.0** |"))
       .toBe("Results\nItem: *Aib* · Result: *2.0*");
   });
+
+  it("keeps product multiplication signs from breaking WhatsApp bold", () => {
+    expect(formatForWhatsApp(
+      "For **5 units of Retatrutide RT20 (20mg*10vials)**:\n\n" +
+      "· **Unit price:** USD 155.00\n" +
+      "· **Product total:** USD 775.00",
+    )).toBe(
+      "For *5 units of Retatrutide RT20 (20mg×10vials)*:\n\n" +
+      "1. *Unit price:* USD 155.00\n" +
+      "2. *Product total:* USD 775.00",
+    );
+  });
+
+  it("preserves text that already uses WhatsApp bold syntax", () => {
+    expect(formatForWhatsApp("*Product total:* USD 775.00"))
+      .toBe("*Product total:* USD 775.00");
+  });
+
+  it("converts customer-facing unordered lists to ordered WhatsApp lists", () => {
+    expect(formatForWhatsApp(
+      "Available options:\n· RT10 — 10 mg\n- RT20 — 20 mg\n* RT30 — 30 mg",
+    )).toBe(
+      "Available options:\n1. RT10 — 10 mg\n2. RT20 — 20 mg\n3. RT30 — 30 mg",
+    );
+  });
+
+  it("does not number a single item or renumber an existing ordered list", () => {
+    expect(formatForWhatsApp("Note:\n- Shipping is separate."))
+      .toBe("Note:\n- Shipping is separate.");
+    expect(formatForWhatsApp("1. RT10\n2. RT20"))
+      .toBe("1. RT10\n2. RT20");
+  });
 });
 
 describe("chunkText — 超长回复分段", () => {
