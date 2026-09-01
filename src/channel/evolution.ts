@@ -99,15 +99,22 @@ export function parseEvolutionWebhook(payload: unknown): EvolutionWebhookResult 
     const text = firstText(asRecord(item.message));
     if (!remoteJid || !externalMessageId || !text || !isDirectChat(remoteJid)) continue;
 
-    // Newer Baileys payloads may use an opaque @lid address. senderPn is the
-    // stable phone JID when Evolution exposes it; otherwise retain the LID.
+    // Keep the LID as the delivery address when Baileys exposes one. Converting
+    // it to the phone-number JID can make WhatsApp reject replies with async
+    // error 463 even after Evolution accepted the sendText request. The phone
+    // JID remains presentation-only so operators still see a familiar number.
+    const alternateJid = asString(key.remoteJidAlt) ?? asString(item.remoteJidAlt);
     const senderPn = asString(key.senderPn) ?? asString(item.senderPn);
-    const externalUserId = remoteJid.endsWith("@lid") && senderPn ? senderPn : remoteJid;
+    const externalUserId = [remoteJid, alternateJid]
+      .find((jid): jid is string => Boolean(jid?.endsWith("@lid"))) ?? remoteJid;
+    const displayJid = senderPn
+      ?? [remoteJid, alternateJid].find((jid): jid is string => Boolean(jid?.endsWith("@s.whatsapp.net")))
+      ?? externalUserId;
     const address: ChannelAddress = {
       channel: "evolution",
       accountId: instance,
       externalUserId,
-      displayPhone: displayPhoneFor(externalUserId),
+      displayPhone: displayPhoneFor(displayJid),
     };
     messages.push({
       ...address,
@@ -124,6 +131,18 @@ export function parseEvolutionWebhook(payload: unknown): EvolutionWebhookResult 
 function evolutionNumber(externalUserId: string): string {
   if (externalUserId.endsWith("@s.whatsapp.net")) return displayPhoneFor(externalUserId);
   return externalUserId;
+}
+
+function linkedLidFromChats(payload: unknown, phoneJid: string): string | undefined {
+  if (!Array.isArray(payload)) return undefined;
+  for (const entry of payload) {
+    const chat = asRecord(entry);
+    const lid = asString(chat.remoteJid);
+    if (!lid?.endsWith("@lid")) continue;
+    const messageKey = asRecord(asRecord(chat.lastMessage).key);
+    if (asString(messageKey.remoteJidAlt) === phoneJid) return lid;
+  }
+  return undefined;
 }
 
 export interface EvolutionClientOptions {
@@ -183,6 +202,7 @@ export function createEvolutionClient(options: EvolutionClientOptions): Evolutio
   } = options;
   const root = baseUrl.replace(/\/+$/u, "");
   const headers = { apikey: apiKey, "content-type": "application/json" };
+  const resolvedDeliveryTargets = new Map<string, string>();
   const gate = createOutboundGate({
     minIntervalMs: sendMinIntervalMs,
     failureThreshold: breakerFailureThreshold,
@@ -219,17 +239,44 @@ export function createEvolutionClient(options: EvolutionClientOptions): Evolutio
     }
   }
 
+  async function resolveDeliveryTarget(externalUserId: string): Promise<string> {
+    if (!externalUserId.endsWith("@s.whatsapp.net")) return evolutionNumber(externalUserId);
+    const cached = resolvedDeliveryTargets.get(externalUserId);
+    if (cached) return cached;
+
+    // Evolution v2.3.7 can replace an inbound LID with the phone JID in the
+    // webhook payload even though its chat store retains the correct mapping.
+    // Replies to that phone JID are accepted synchronously, then rejected by
+    // WhatsApp with error 463. Resolve and cache the linked LID before sending.
+    try {
+      const chats = await request(`/chat/findChats/${encodeURIComponent(instance)}`, {
+        method: "POST",
+        body: "{}",
+      });
+      const lid = linkedLidFromChats(chats, externalUserId);
+      if (lid) {
+        resolvedDeliveryTargets.set(externalUserId, lid);
+        return lid;
+      }
+    } catch {
+      // A lookup outage must not hide the original send result. Fall back to
+      // Evolution's documented plain-number input and let the send gate report.
+    }
+    return evolutionNumber(externalUserId);
+  }
+
   return {
     instance,
     async sendText(externalUserId, text): Promise<SendResult> {
       if (!text.trim()) return { sent: false, reason: "空消息不发送" };
       const messageIds: string[] = [];
       try {
+        const deliveryTarget = await resolveDeliveryTarget(externalUserId);
         for (const chunk of chunkText(formatForWhatsApp(text))) {
           const response = asRecord(await gate.execute(
             () => request(`/message/sendText/${encodeURIComponent(instance)}`, {
               method: "POST",
-              body: JSON.stringify({ number: evolutionNumber(externalUserId), text: chunk }),
+              body: JSON.stringify({ number: deliveryTarget, text: chunk }),
             }),
             (error) => {
               const requestError = error instanceof EvolutionRequestError ? error : undefined;
