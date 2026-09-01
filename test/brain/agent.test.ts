@@ -45,6 +45,7 @@ describe("createBrainSession — 能力白名单(SPEC §3.1)", () => {
     for (const forbidden of ["read", "bash", "edit", "write", "grep", "find", "ls"]) {
       expect(toolNames).not.toContain(forbidden);
     }
+    expect(brain.session.resourceLoader.getExtensions().extensions).toHaveLength(0);
     brain.dispose();
   });
 
@@ -58,6 +59,36 @@ describe("createBrainSession — 能力白名单(SPEC §3.1)", () => {
       tools: [],
     });
     expect(brain.session.agent.state.tools).toHaveLength(0);
+    brain.dispose();
+  });
+});
+
+describe("createBrainSession — Pi extension 隔离", () => {
+  it("只加载代码显式传入的 inline extension", async () => {
+    const faux = createFauxBrainModel();
+    faux.setScript([faux.text("ok")]);
+    const events: string[] = [];
+    const brain = await createBrainSession({
+      waId: "8613800000099",
+      model: faux.model,
+      modelRuntime: faux.modelRuntime,
+      systemPrompt: "SENTINEL",
+      tools: [],
+      extensionFactories: [{
+        name: "approved-customer-extension",
+        factory: (pi) => {
+          pi.on("turn_start", (event) => {
+            events.push(`turn:${event.turnIndex}`);
+          });
+        },
+      }],
+    });
+
+    const loaded = brain.session.resourceLoader.getExtensions().extensions;
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]?.path).toBe("<inline:approved-customer-extension>");
+    await brain.session.prompt("hello");
+    expect(events).toEqual(["turn:0"]);
     brain.dispose();
   });
 });
@@ -78,6 +109,43 @@ describe("createBrainSession — 系统提示替换", () => {
     // pi 默认提示里的编码助手措辞不得出现
     expect(prompt.toLowerCase()).not.toContain("coding agent");
     expect(prompt).not.toContain("AGENTS.md");
+    brain.dispose();
+  });
+});
+
+describe("createBrainSession — 结构化会话状态", () => {
+  it("以隐藏 custom message 注入选择状态，不携带价格等易过期事实", async () => {
+    const faux = createFauxBrainModel();
+    const brain = await createBrainSession({
+      waId: "8613800000003-state",
+      model: faux.model,
+      modelRuntime: faux.modelRuntime,
+      systemPrompt: "SENTINEL",
+      tools: [],
+      initialState: {
+        schemaVersion: 2,
+        focus: {
+          product: { code: "RT10", name: "Retatrutide", specification: "10mg" },
+          quote: { quantity: 100 },
+          updatedAt: 1000,
+        },
+      },
+    });
+
+    const stateMessage = brain.session.messages[0] as unknown as {
+      role: string;
+      customType?: string;
+      content?: string;
+      display?: boolean;
+    };
+    expect(stateMessage).toMatchObject({
+      role: "custom",
+      customType: "customer-service-state",
+      display: false,
+    });
+    expect(stateMessage.content).toContain("Focused product code: RT10");
+    expect(stateMessage.content).toContain("Last quote quantity for this product: 100");
+    expect(stateMessage.content).not.toMatch(/unit price|total:/iu);
     brain.dispose();
   });
 });

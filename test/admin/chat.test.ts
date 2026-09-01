@@ -70,6 +70,19 @@ async function transcriptText(app: Awaited<ReturnType<typeof makeApp>>): Promise
 }
 
 describe("调试对话页", () => {
+  it("模型首轮空回复时通过 Pi internal turn 真正恢复", async () => {
+    const app = await makeApp((f) => f.setScript([
+      f.empty(),
+      f.text("我在，刚才没有说完整。您想先了解哪款产品？"),
+    ]));
+
+    await ask(app, "你好");
+
+    const html = await transcriptText(app);
+    expect(html).toContain("我在，刚才没有说完整");
+    expect(html).not.toContain("模型没有返回文本");
+  });
+
   it("英文 price list 走 agent 引导单品询价", async () => {
     const app = await makeApp((f) => f.setScript([
       f.toolCall("load_skill", { name: "pricing" }),

@@ -6,11 +6,18 @@
  *  2. 客户身份(wa_id)由服务端在构造工具时闭包注入,工具参数里没有身份字段。
  *     客户在对话里自称任何人都改变不了工具看到的 id。
  */
+import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Database, SqlClient } from "../../db/database.js";
 import { extractQuotedAmounts } from "../../dispatch/priceLint.js";
 import { formatMinor } from "../../domain/quote.js";
 import type { Product } from "../../domain/products.js";
+import type {
+  ConversationStateToolDetails,
+  SelectedProductState,
+  SelectionEvidence,
+  SelectionEvidenceScope,
+} from "../../domain/conversationAgentState.js";
 import {
   expandProductFamilies,
   getPriceRules,
@@ -30,9 +37,7 @@ import { findConfirmedDocumentLinks } from "../../domain/postgres/documentLinks.
 import type { EmbeddingProvider } from "../../domain/embeddings.js";
 import type { AsyncSemanticIndex } from "../../domain/postgres/semanticIndex.js";
 import { recordEscalation } from "../../domain/postgres/escalations.js";
-import { recordToolCall } from "../../domain/postgres/conversations.js";
 import { getPublishedPrices } from "../../domain/postgres/priceVersions.js";
-import { createLogger } from "../../log.js";
 import type { BrainTool } from "../agent.js";
 import { CUSTOMER_SKILL_NAMES, formatLoadSkillResult } from "../skills/loader.js";
 
@@ -51,12 +56,66 @@ export interface CustomerToolContext {
   };
 }
 
-const log = createLogger(process.env.LOG_LEVEL ?? "info");
-
-const text = (body: string) => ({
+const text = (body: string, details: ConversationStateToolDetails = {}) => ({
   content: [{ type: "text" as const, text: body }],
-  details: {},
+  details,
 });
+
+const selectionDetails = (selectionEvidence?: SelectionEvidence): ConversationStateToolDetails =>
+  selectionEvidence ? { selectionEvidence } : {};
+
+function productSelectionEvidence(
+  product: Product,
+  scope: SelectionEvidenceScope,
+  options: { quantity?: number; batchNo?: string } = {},
+): SelectionEvidence {
+  return {
+    product: {
+      code: product.code,
+      name: product.name,
+      ...(product.spec ? { specification: product.spec } : {}),
+    },
+    scope,
+    ...(scope === "quote" && options.quantity !== undefined
+      && Number.isFinite(options.quantity) && options.quantity > 0
+      ? { quantity: options.quantity }
+      : {}),
+    ...(scope === "quality" && options.batchNo?.trim()
+      ? { batchNo: options.batchNo.trim() }
+      : {}),
+  };
+}
+
+function uniqueSelectionEvidence(
+  products: ReadonlyArray<Partial<SelectedProductState>>,
+  scope: SelectionEvidenceScope,
+  options: { quantity?: number; batchNo?: string } = {},
+): SelectionEvidence | undefined {
+  const canonical = products.flatMap((product) => {
+    const code = product.code?.trim();
+    const name = product.name?.trim();
+    const specification = product.specification?.trim();
+    return code && name ? [{ code, name, ...(specification ? { specification } : {}) }] : [];
+  });
+  const codes = new Set(canonical.map((product) => product.code.toLocaleUpperCase()));
+  if (codes.size !== 1) return undefined;
+  const product = canonical.sort((left, right) => {
+    const completeness = Number(Boolean(right.specification)) - Number(Boolean(left.specification));
+    if (completeness !== 0) return completeness;
+    return JSON.stringify(left).localeCompare(JSON.stringify(right));
+  })[0]!;
+  return {
+    product,
+    scope,
+    ...(scope === "quote" && options.quantity !== undefined
+      && Number.isFinite(options.quantity) && options.quantity > 0
+      ? { quantity: options.quantity }
+      : {}),
+    ...(scope === "quality" && options.batchNo?.trim()
+      ? { batchNo: options.batchNo.trim() }
+      : {}),
+  };
+}
 
 const NO_VERIFIED_EVIDENCE = "[NO_VERIFIED_EVIDENCE]";
 const SHIPPING_POLICY_PATTERN = /shipping|ship|delivery|freight|postage|free\s+shipping|运费|包邮|发货|配送|env[ií]o|entrega/iu;
@@ -186,6 +245,12 @@ function qualityResultText(value: string): string {
     return [label?.trim(), rest.join(":").trim()] as const;
   }).filter(([label, fieldValue]) => Boolean(label && fieldValue)));
   if (!fields.has("Specification") && !fields.has("Result") && !fields.has("Conclusion")) return value;
+  if (fields.has("Item") && fields.has("Specification") && fields.has("Result")) {
+    return [
+      `- ${fields.get("Item")}: spec ${fields.get("Specification")}; observed ${fields.get("Result")}`,
+      fields.get("Conclusion") ? `- overall conclusion: ${fields.get("Conclusion")}` : undefined,
+    ].filter((line): line is string => Boolean(line)).join("\n");
+  }
   const lines = [
     fields.get("Specification") ? `Specification: ${fields.get("Specification")}` : undefined,
     fields.get("Result") ? `Observed result: ${fields.get("Result")}` : undefined,
@@ -228,7 +293,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const { db, waId, semanticSearch } = ctx;
   const factKinds = ctx.factKinds?.length ? [...new Set([...ctx.factKinds, "report_link"])] : ["product", "quality_report", "report_link"];
 
-  const loadSkill: BrainTool = {
+  const loadSkill = defineTool({
     name: "load_skill",
     label: "Load skill playbook",
     description: `Load a customer-service skill playbook by name (${CUSTOMER_SKILL_NAMES.join(", ")}). Returns playbook text only; does not query business data.`,
@@ -242,10 +307,10 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         description: "Skill name, e.g. pricing or quality-coa",
       }),
     }),
-    execute: async (_id: string, params: { name: string }) => text(formatLoadSkillResult(params.name)),
-  };
+    execute: async (_id, params) => text(formatLoadSkillResult(params.name)),
+  });
 
-  const searchProducts: BrainTool = {
+  const searchProducts = defineTool({
     name: "search_products",
     label: "Search products",
     description: "Search catalog by name, code, specification, or need. Set catalog_overview=true for a broad request about what products/categories the shop carries; it returns representative product families with description evidence. Set category_search=true for a specific need, use-case, category, or effect so all lexical description matches are collected and SKU variants are aggregated by product family. Set include_family_variants=true only when the customer asks for a named product family's variants or available specifications. Use only one mode flag. Returns ranked retrieval candidates, not automatically confirmed need matches. Qualify category candidates only from their Description. Never use these results as authoritative quotes.",
@@ -261,7 +326,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         description: "Expand matched products to all catalogued specifications in the same normalized product family",
       })),
     }),
-    execute: async (_id: string, params: { query: string; catalog_overview?: boolean; category_search?: boolean; include_family_variants?: boolean }) => {
+    execute: async (_id, params) => {
       if (params.catalog_overview) {
         const products = await listProducts(db);
         if (products.length > 0) return text(formatCatalogOverview(products));
@@ -322,16 +387,16 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       }
       return text("[INTERNAL product-search result: no verified catalog match. Do not mention searching, keywords, categories, the catalog, tools, or a missing system record to the customer. Say politely that no exact matching product has been found yet, then ask for only one useful product name, code, specification, or intended-use detail. Do not escalate or promise later follow-up.]");
     },
-  };
+  });
 
-  const getProductDetails: BrainTool = {
+  const getProductDetails = defineTool({
     name: "get_product_details",
     label: "Product details",
     description: "Return catalog details for one product code: name, description, spec, image URL.",
     parameters: Type.Object({
       product_code: Type.String({ description: "Product code" }),
     }),
-    execute: async (_id: string, params: { product_code: string }) => {
+    execute: async (_id, params) => {
       const product = await getProductByCode(db, params.product_code);
       if (!product) {
         return text(`No product found with code ${params.product_code}.`);
@@ -346,9 +411,9 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
 
       return text(lines.join("\n"));
     },
-  };
+  });
 
-  const lookupVerifiedFact: BrainTool = {
+  const lookupVerifiedFact = defineTool({
     name: "lookup_verified_fact",
     label: "Look up verified fact",
     description:
@@ -363,22 +428,22 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       batch_no: Type.Optional(Type.String({ description: "Batch number; required for quality_report when the product has batches" })),
       field: Type.Optional(Type.String({ description: "Optional field name as printed on the report, e.g. specification, purity_hplc, cas_number" })),
     }),
-    execute: async (
-      _id: string,
-      params: {
-        kind: string;
-        product: string;
-        batch_no?: string;
-        field?: string;
-      },
-    ) => {
+    execute: async (_id, params) => {
       if (params.kind === "product") {
         const facts = (await listDocumentFacts(db, { product: params.product, factType: "product" }))
           .filter((fact) => !params.field || fact.field === params.field);
         if (!facts.length) {
           return text("[INTERNAL verified-fact result: no confirmed record for this product. Do not invent facts from this; either call retrieve_knowledge for supporting material or ask the customer for the product code/specification.]");
         }
-        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}: ${fact.value}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
+        const selectionEvidence = uniqueSelectionEvidence(facts.map((fact) => ({
+          code: fact.productCode ?? undefined,
+          name: fact.productName ?? undefined,
+          ...(fact.field === "specification" ? { specification: fact.value } : {}),
+        })), "product");
+        return text(
+          facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\n${fact.field}: ${fact.value}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"),
+          selectionDetails(selectionEvidence),
+        );
       }
 
       if (params.kind === "quality_report") {
@@ -405,7 +470,15 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (!facts.length) {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL quality result: no confirmed field found for this product/batch. Do not substitute another product’s data; confirm the product or batch with the customer, and escalate if needed.]`);
         }
-        return text(facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.scope?.batch ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"));
+        const batchNo = params.batch_no ?? facts[0]!.scope?.batch;
+        const selectionEvidence = uniqueSelectionEvidence(facts.map((fact) => ({
+          code: fact.productCode ?? undefined,
+          name: fact.productName ?? undefined,
+        })), "quality", { ...(batchNo ? { batchNo } : {}) });
+        return text(
+          facts.map((fact) => `Product: ${fact.productName ?? fact.productCode ?? params.product}\nBatch: ${fact.scope?.batch ?? "not recorded"}\n${fact.field}: ${factValueText(fact)}\nEvidence: ${fact.evidence}\nSource document: ${fact.documentId}`).join("\n\n"),
+          selectionDetails(selectionEvidence),
+        );
       }
 
       // 商家自配模板产出的事实类别走通用路径:同样只返回已确认的事实,
@@ -416,13 +489,20 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         if (!facts.length) {
           return text(`${NO_VERIFIED_EVIDENCE}\n[INTERNAL no confirmed "${params.kind}" fact for this product. Do not substitute another product's data or another kind of document; confirm with the customer, and escalate if needed.]`);
         }
-        return text(facts.map((fact) => [
-          `Product: ${fact.productName ?? fact.productCode ?? params.product}`,
-          ...Object.entries(fact.scope ?? {}).map(([dimension, value]) => `${dimension}: ${value}`),
-          `${fact.field}: ${factValueText(fact)}`,
-          `Evidence: ${fact.evidence}`,
-          `Source document: ${fact.documentId}`,
-        ].join("\n")).join("\n\n"));
+        const selectionEvidence = uniqueSelectionEvidence(facts.map((fact) => ({
+          code: fact.productCode ?? undefined,
+          name: fact.productName ?? undefined,
+        })), "product");
+        return text(
+          facts.map((fact) => [
+            `Product: ${fact.productName ?? fact.productCode ?? params.product}`,
+            ...Object.entries(fact.scope ?? {}).map(([dimension, value]) => `${dimension}: ${value}`),
+            `${fact.field}: ${factValueText(fact)}`,
+            `Evidence: ${fact.evidence}`,
+            `Source document: ${fact.documentId}`,
+          ].join("\n")).join("\n\n"),
+          selectionDetails(selectionEvidence),
+        );
       }
 
       // report_link
@@ -442,16 +522,32 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         return text(`[INTERNAL report coverage: no confirmed report link is associated with the requested product.\n${variants}\nTell the customer which codes were checked. Do not automatically escalate solely because no link is currently associated; only escalate if the customer asks for manual follow-up.]`);
       }
       if (catalogReports.length) {
-        return text(catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"));
+        const selectionEvidence = uniqueSelectionEvidence(catalogReports.map((report) => ({
+          code: report.code,
+          name: report.name,
+          ...(report.specification ? { specification: report.specification } : {}),
+        })), "product");
+        return text(
+          catalogReports.map((report) => `Product code:${report.code}\nProduct:${report.name}\nSpecification:${report.specification ?? "not recorded"}\nReport link:${report.url}\nNote: This is the published report link for this exact product code. Do not use it as evidence for another code.`).join("\n\n"),
+          selectionDetails(selectionEvidence),
+        );
       }
       if (!links.length) {
         return text("[INTERNAL report-link result: no confirmed report link for this product. Do not offer a similar product’s link, and do not claim the product passed testing.]");
       }
-      return text(links.map((link) => `Product: ${link.productName ?? link.productCode ?? params.product}\nSpecification: ${link.specification ?? "not recorded"}\nReport link: ${link.url}\nNote: the link is only a confirmed external report entry point; it contains no test values you may quote.`).join("\n\n"));
+      const selectionEvidence = uniqueSelectionEvidence(links.map((link) => ({
+        code: link.productCode ?? undefined,
+        name: link.productName ?? undefined,
+        ...(link.specification ? { specification: link.specification } : {}),
+      })), "product");
+      return text(
+        links.map((link) => `Product: ${link.productName ?? link.productCode ?? params.product}\nSpecification: ${link.specification ?? "not recorded"}\nReport link: ${link.url}\nNote: the link is only a confirmed external report entry point; it contains no test values you may quote.`).join("\n\n"),
+        selectionDetails(selectionEvidence),
+      );
     },
-  };
+  });
 
-  const retrieveKnowledgeTool: BrainTool = {
+  const retrieveKnowledgeTool = defineTool({
     name: "retrieve_knowledge",
     label: "Retrieve knowledge",
     description:
@@ -462,7 +558,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         Type.String({ description: "Chinese keywords summarising the question, e.g. 发货时间 / 定制 logo (the corpus is Chinese; this only improves recall)" }),
       ),
     }),
-    execute: async (_id: string, params: { query: string; query_zh?: string }) => {
+    execute: async (_id, params) => {
       const terms = [params.query, params.query_zh].filter((t): t is string => Boolean(t));
       let hits = await searchFaqs(db, terms);
       if (semanticSearch) {
@@ -537,16 +633,16 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         : "";
       return text(blocks.join("\n\n") + authorization + priceWarning);
     },
-  };
+  });
 
-  const escalateToHuman: BrainTool = {
+  const escalateToHuman = defineTool({
     name: "escalate_to_human",
     label: "Escalate to human",
     description: "Create a human-follow-up ticket for this conversation. Use only when the customer's latest message explicitly asks to create, place, submit, or confirm the order transaction itself, or explicitly asks for a human/live agent. Confirmation words inherit the object under discussion: confirming a quote, amount, product, specification, quantity, availability, or another fact is not order intent. Server injects customer identity.",
     parameters: Type.Object({
       reason: Type.String({ description: "Why a human is needed; briefly state what the customer wants" }),
     }),
-    execute: async (_id: string, params: { reason: string }) => {
+    execute: async (_id, params) => {
       const outcome = await recordEscalation(db, { waId, reason: params.reason });
       if (outcome === "created") {
         return text("A human follow-up ticket has been recorded. Tell the customer a colleague will follow up; do not promise a response time.");
@@ -557,9 +653,9 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         "[INTERNAL an open follow-up ticket already exists for this customer and now covers this request too. Do NOT tell the customer again that you are escalating or that a colleague will contact them — they were already told. Simply continue helping with whatever else they asked.]",
       );
     },
-  };
+  });
 
-  const getQuote: BrainTool = {
+  const getQuote = defineTool({
     name: "get_quote",
     label: "Get published quote",
     description: "Sole source of customer-facing prices. Query by SKU, product name, or spec; optional quantity for tier totals. When quantity is supplied and a quote succeeds, the customer-facing reply must state both the returned unit price and total, including when the customer asks for only one amount.",
@@ -568,7 +664,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       product_code: Type.Optional(Type.String({ description: "Legacy product code; prefer query for new calls" })),
       quantity: Type.Optional(Type.Number({ description: "Legacy quantity for tier totals" })),
     }),
-    execute: async (_id: string, params: { query?: string; product_code?: string; quantity?: number }) => {
+    execute: async (_id, params) => {
       const query = params.query ?? params.product_code ?? "";
       // product_code 优先当货号用;查不到再退回按整句解析,兼容模型把整句塞进 product_code
       const byCode = params.product_code ? await getProductByCode(db, params.product_code) : undefined;
@@ -593,6 +689,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       const product = resolution.product;
       if (params.quantity !== undefined) {
         const result = await quoteForProduct(db, product.code, params.quantity);
+        const quoteDetails = selectionDetails(productSelectionEvidence(product, "quote", { quantity: params.quantity }));
         switch (result.status) {
           case "ok":
             return text([
@@ -602,13 +699,13 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
               `Unit price: ${formatMinor(result.unitPriceMinor)} ${result.currency}`,
               `Total: ${formatMinor(result.totalMinor)} ${result.currency}`,
               result.moq !== null && result.moq > result.tier.minQty ? `MOQ: ${result.moq}` : null,
-            ].filter((line): line is string => line !== null).join("\n"));
+            ].filter((line): line is string => line !== null).join("\n"), quoteDetails);
           case "product_not_found":
             return text(`No product found with code ${result.code}; cannot quote.`);
           case "below_moq":
-            return text(`MOQ for this product is ${result.moq}; the requested quantity is below it, so no quote can be given.`);
+            return text(`MOQ for this product is ${result.moq}; the requested quantity is below it, so no quote can be given.`, quoteDetails);
           case "no_rule":
-            return text(`No price rule covers a quantity of ${result.qty}; cannot quote.`);
+            return text(`No price rule covers a quantity of ${result.qty}; cannot quote.`, quoteDetails);
           case "invalid_qty":
             return text("Invalid quantity; cannot quote. Ask the customer for the exact number of units.");
         }
@@ -616,16 +713,17 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
 
       // 没给数量:回整张档位表,模型据此报价并追问数量
       const rules = await getPriceRules(db, product.id);
+      const quoteDetails = selectionDetails(productSelectionEvidence(product, "quote"));
       if (rules.length === 0) {
-        return text(`No price rule is configured for ${product.code}; cannot quote. Do not escalate. Say politely that an accurate matching price is not available yet and ask for the exact specification if needed.`);
+        return text(`No price rule is configured for ${product.code}; cannot quote. Do not escalate. Say politely that an accurate matching price is not available yet and ask for the exact specification if needed.`, quoteDetails);
       }
       return text([
         `Product: ${product.name} (${product.code})`,
         product.spec ? `Specification: ${product.spec}` : null,
         ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}: ${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `, MOQ: ${rule.moq}` : ""}`),
-      ].filter((line): line is string => line !== null).join("\n"));
+      ].filter((line): line is string => line !== null).join("\n"), quoteDetails);
     },
-  };
+  });
 
   return [
     loadSkill,
@@ -635,58 +733,5 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
     lookupVerifiedFact,
     retrieveKnowledgeTool,
     escalateToHuman,
-  ].map((tool) => withCallRecording(tool, db, waId));
-}
-
-/**
- * Persist every tool call so a rebuilt session can replay it. Recording happens
- * here, around the real `execute`, rather than by parsing the turn's messages
- * afterwards: this sees the structured result the tool actually returned, and
- * `id` is the provider's tool-call id, which the replay needs to pair the
- * result back to its call.
- *
- * `load_skill` is skipped. Its output is playbook text already reachable from
- * the system prompt, so replaying it would spend the tool budget on something
- * the model can simply request again.
- */
-function withCallRecording(tool: BrainTool, db: Database | SqlClient, waId: string): BrainTool {
-  if (tool.name === "load_skill") return tool;
-  const execute = tool.execute.bind(tool);
-  return {
-    ...tool,
-    // Forward every argument: pi also passes the abort signal, the streaming
-    // update callback and the extension context, and swallowing them here
-    // would silently break cancellation.
-    execute: async (...args: Parameters<BrainTool["execute"]>) => {
-      const [id, params] = args;
-      const result = await execute(...args);
-      try {
-        await recordToolCall(db, {
-          waId,
-          toolCallId: id,
-          toolName: tool.name,
-          arguments: (params ?? {}) as Record<string, unknown>,
-          result: toolResultText(result),
-          isError: false,
-        });
-      } catch (error) {
-        // Losing a transcript row must never fail the customer's turn; the
-        // session simply replays with less grounding next time it rebuilds.
-        log.warn({ err: error, waId, tool: tool.name }, "tool call not recorded for replay");
-      }
-      return result;
-    },
-  } as BrainTool;
-}
-
-function toolResultText(result: unknown): string {
-  const content = (result as { content?: unknown })?.content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((block): block is { type: "text"; text: string } => {
-      const b = block as { type?: unknown; text?: unknown };
-      return b?.type === "text" && typeof b.text === "string";
-    })
-    .map((block) => block.text)
-    .join("\n");
+  ];
 }
