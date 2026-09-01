@@ -64,6 +64,32 @@ export function chunkText(text: string, limit = WHATSAPP_TEXT_LIMIT): string[] {
   return chunks;
 }
 
+function numberUnorderedLists(lines: string[]): string[] {
+  const output: string[] = [];
+  for (let index = 0; index < lines.length;) {
+    const first = lines[index]?.match(/^\s*[-+*•·]\s+(.+)$/u);
+    if (!first) {
+      output.push(lines[index]!);
+      index++;
+      continue;
+    }
+
+    const items: string[] = [];
+    while (index < lines.length) {
+      const match = lines[index]?.match(/^\s*[-+*•·]\s+(.+)$/u);
+      if (!match) break;
+      items.push(match[1]!);
+      index++;
+    }
+    if (items.length < 2) {
+      output.push(lines[index - 1]!);
+      continue;
+    }
+    output.push(...items.map((item, itemIndex) => `${itemIndex + 1}. ${item}`));
+  }
+  return output;
+}
+
 /**
  * WhatsApp supports inline emphasis but not Markdown headings or tables.
  * This is presentation-only: it never adds, removes, or changes facts.
@@ -93,8 +119,12 @@ export function formatForWhatsApp(text: string): string {
       formatted.push(row.map((value, column) => `${header[column] ?? `Column ${column + 1}`}: ${value}`).join(" · "));
     }
   }
-  return formatted.join("\n")
-    .replace(/\*\*([^*]+)\*\*/gu, "*$1*")
+  return numberUnorderedLists(formatted).join("\n")
+    // Asterisks between letters or digits are multiplication signs in product
+    // specifications (for example 20mg*10vials), not emphasis delimiters.
+    // Normalizing them first keeps them from breaking WhatsApp's *bold* syntax.
+    .replace(/(?<=[\p{L}\p{N}])\*(?=[\p{L}\p{N}])/gu, "×")
+    .replace(/\*\*([^\n]+?)\*\*/gu, "*$1*")
     .replace(/~~([^~]+)~~/gu, "~$1~")
     .replace(/\n{3,}/gu, "\n\n")
     .trim();

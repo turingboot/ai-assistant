@@ -161,6 +161,12 @@ describe("customer skills loader", () => {
     expect(conversation).toContain("Do not dump specifications, descriptions, SKUs, prices, or the full catalog");
   });
 
+  it("requires ordered customer-facing lists", () => {
+    const prompt = buildSystemPrompt({ shopName: "Test Shop" });
+    expect(prompt).toContain("use an ordered WhatsApp list");
+    expect(prompt).toContain("Keep each numbered item compact so the customer can reply by number");
+  });
+
   it("把「跟随客户语种」放在结构铁律第一条,而不是普通策略条目", () => {
     const prompt = buildSystemPrompt({ shopName: "Test Shop" });
     const structural = prompt.slice(prompt.indexOf("## Structural rules"));
