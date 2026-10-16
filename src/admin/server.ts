@@ -88,7 +88,7 @@ export interface AdminOptions {
 }
 
 export interface AdminChannelStatus {
-  channel: "meta" | "evolution";
+  channel: "meta" | "evolution" | "whatsapp-web";
   accountId: string;
   label: string;
   configured: boolean;
@@ -163,7 +163,7 @@ function multilineHtml(value: unknown): string {
 function normalizeConversationResetKey(raw: string): string | undefined {
   const phone = raw.replace(/[+\s()-]/gu, "");
   if (/^\d{6,20}$/u.test(phone)) return phone;
-  if (/^evolution:[^:\s]{1,120}:[^\s]{3,240}$/u.test(raw)) return raw;
+  if (/^(?:evolution|whatsapp-web):[^:\s]{1,120}:[^\s]{3,240}$/u.test(raw)) return raw;
   return undefined;
 }
 

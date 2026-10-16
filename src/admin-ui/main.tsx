@@ -35,6 +35,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Dialog as AlertDialog, DialogClose as AlertDialogCancel, DialogContent as AlertDialogContent, DialogDescription as AlertDialogDescription, DialogFooter as AlertDialogFooter, DialogHeader as AlertDialogHeader, DialogTitle as AlertDialogTitle } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
+import { MarkdownMessage } from "./components/markdown-message";
 import { Progress } from "./components/ui/progress";
 import { Skeleton } from "./components/ui/skeleton";
 import { Textarea } from "./components/ui/textarea";
@@ -342,7 +343,7 @@ function ChatPage(): React.JSX.Element {
                 {turn.role === "bot" && <div className="chat-avatar" aria-hidden="true"><Bot /></div>}
                 <div className="turn-content">
                   <div className="turn-label">{turn.role === "customer" ? "客户" : "客服助手"}</div>
-                  <div className="turn-bubble">{turn.text}</div>
+                  <div className="turn-bubble">{turn.role === "bot" ? <MarkdownMessage text={turn.text} /> : turn.text}</div>
                   {turn.role === "bot" && <div className="turn-meta">{turn.tools?.length ? `已使用：${turn.tools.join("、")}` : "直接回复"}{turn.ms !== undefined ? ` · ${turn.ms}ms` : ""}</div>}
                 </div>
               </article>

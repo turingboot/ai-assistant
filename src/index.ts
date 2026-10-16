@@ -5,6 +5,8 @@ import { createLogger } from "./log.js";
 import { createPostgresDb } from "./db/postgres.js";
 import type { Database } from "./db/database.js";
 import { createGraphClient } from "./channel/graph.js";
+import { createWhatsAppWebBridge } from "./channel/whatsappWeb.js";
+import qrcode from "qrcode-terminal";
 import { createEvolutionClient } from "./channel/evolution.js";
 import { resolveModel } from "./brain/model.js";
 import { assertCustomerSkillsHealthy } from "./brain/skills/loader.js";
@@ -43,10 +45,19 @@ const evolution = config.evolution
   : undefined;
 
 if (!config.whatsapp.accessToken || !config.whatsapp.phoneNumberId) {
-  log.warn("WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID 未配置,将无法发送消息");
+  log.warn("WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID 未配置,Meta 通道将无法发送消息");
 }
 
-const { app } = await createRuntime({
+const whatsappWeb = config.whatsappWeb ? createWhatsAppWebBridge({
+  config: config.whatsappWeb,
+  onQr: (qr) => {
+    log.info("WhatsApp Web: 在手机 WhatsApp → 已关联设备中扫描终端二维码");
+    qrcode.generate(qr, { small: true });
+  },
+  onError: (error) => log.error({ err: error }, "WhatsApp Web inbound failed"),
+}) : undefined;
+
+const { app, receiveMessage, dispatcher } = await createRuntime({
   config,
   db,
   shopName: config.shopName,
@@ -61,6 +72,7 @@ const { app } = await createRuntime({
     phoneNumberId: config.whatsapp.phoneNumberId ?? "",
   }),
   ...(evolution ? { evolution } : {}),
+  ...(whatsappWeb ? { whatsappWeb } : {}),
 });
 
 if (!config.adminUsername || !config.adminPassword) {
@@ -84,3 +96,18 @@ serve({ fetch: app.fetch, port: config.port }, (info) => {
     })
     .catch((error: unknown) => log.error({ err: error }, "background knowledge pipeline upgrade failed"));
 });
+
+if (whatsappWeb) {
+  void whatsappWeb.start(receiveMessage).catch((error: unknown) => {
+    log.error({ err: error }, "WhatsApp Web startup failed; restart after fixing the browser configuration");
+  });
+  let shuttingDown = false;
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      dispatcher.shutdown();
+      void whatsappWeb.stop().finally(() => process.exit(0));
+    });
+  }
+}
