@@ -29,6 +29,8 @@ import { buildSystemPrompt } from "./brain/prompt.js";
 import { createDispatcher, type Dispatcher, type DispatcherSettings } from "./dispatch/dispatcher.js";
 import { classifyInboundControl } from "./dispatch/inboundPolicy.js";
 import { CUSTOMER_SERVICE_WINDOW_MS, createSender, type GraphPayload } from "./channel/sender.js";
+import type { WhatsAppWebBridge } from "./channel/whatsappWeb.js";
+import type { NormalizedInboundMessage } from "./channel/types.js";
 import type { EvolutionClient } from "./channel/evolution.js";
 import { createChannelRouter } from "./channel/router.js";
 import {
@@ -91,6 +93,7 @@ export interface RuntimeOptions {
   fallbackModelFor?(waId: string): { model: Model<string>; modelRuntime: ModelRuntime };
   graph(payload: GraphPayload): Promise<{ messageId: string }>;
   evolution?: EvolutionClient;
+  whatsappWeb?: WhatsAppWebBridge;
   settingsOverride?: Partial<DispatcherSettings>;
   adminUsername?: string;
   adminPassword?: string;
@@ -100,6 +103,7 @@ export interface RuntimeOptions {
 export interface Runtime {
   app: Hono;
   dispatcher: Dispatcher;
+  receiveMessage(message: NormalizedInboundMessage): Promise<void>;
 }
 
 const OUTBOUND_JOB_POLL_MS = 15_000;
@@ -126,6 +130,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     fallbackModelFor,
     graph,
     evolution,
+    whatsappWeb,
     settingsOverride,
     adminUsername,
     adminPassword,
@@ -177,7 +182,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     lastInboundAt: async (waId) => getLastInboundAt(db, waId),
     lastInboundWamid: async (waId) => getLastInboundWamid(db, waId),
   });
-  const channelRouter = createChannelRouter({ db, meta: metaSender, ...(evolution ? { evolution } : {}) });
+  const channelRouter = createChannelRouter({ db, meta: metaSender, whatsappWeb, ...(evolution ? { evolution } : {}) });
 
   const deliveringOutboundJobs = new Set<number>();
 
@@ -349,81 +354,83 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   }, OUTBOUND_JOB_POLL_MS);
   outboundJobTimer.unref();
 
-  const app = createApp(config, {
-    onMessage: async (message) => {
-      const inserted = await recordInbound(db, {
-        waId: message.waId,
-        wamid: message.wamid,
-        idempotencyKey: message.idempotencyKey,
-        channel: message.channel,
-        accountId: message.accountId,
-        externalUserId: message.externalUserId,
-        ...(message.displayPhone ? { displayPhone: message.displayPhone } : {}),
-        text: message.text,
-        ts: message.timestamp,
-      });
-      if (!inserted) {
-        log.debug({ waId: message.waId, idempotencyKey: message.idempotencyKey }, "duplicate inbound ignored by database");
-        return;
-      }
+  const receiveMessage = async (message: NormalizedInboundMessage): Promise<void> => {
+    const inserted = await recordInbound(db, {
+      waId: message.waId,
+      wamid: message.wamid,
+      idempotencyKey: message.idempotencyKey,
+      channel: message.channel,
+      accountId: message.accountId,
+      externalUserId: message.externalUserId,
+      ...(message.displayPhone ? { displayPhone: message.displayPhone } : {}),
+      text: message.text,
+      ts: message.timestamp,
+    });
+    if (!inserted) {
+      log.debug({ waId: message.waId, idempotencyKey: message.idempotencyKey }, "duplicate inbound ignored by database");
+      return;
+    }
 
-      const control = classifyInboundControl(message.text);
-      if (control) {
-        if (control.action === "opt_out") {
-          await setConversationAutomationState(db, message.waId, "opted_out", "客户明确要求停止自动消息");
-          await expirePendingJobsForConversation(
-            db,
-            message.waId,
-            "客户已退订，取消此前尚未发送的自动回复",
-            { includeControlAcknowledgements: true },
-          );
-        } else if (control.action === "resume") {
-          await expirePendingJobsForConversation(
-            db,
-            message.waId,
-            "客户已恢复自动客服，取消此前尚未送达的状态通知",
-            { includeControlAcknowledgements: true },
-          );
-          await setConversationAutomationState(db, message.waId, "active", "客户明确恢复自动客服");
-        } else {
-          await expirePendingJobsForConversation(
-            db,
-            message.waId,
-            "客户转人工，取消此前尚未送达的自动消息",
-            { includeControlAcknowledgements: true },
-          );
-          await recordEscalation(db, {
-            waId: message.waId,
-            reason: `客户明确要求人工客服: ${message.text}`,
-          });
-        }
-        const delivered = await createAndDeliverOutbound({
+    const control = classifyInboundControl(message.text);
+    if (control) {
+      if (control.action === "opt_out") {
+        await setConversationAutomationState(db, message.waId, "opted_out", "客户明确要求停止自动消息");
+        await expirePendingJobsForConversation(
+          db,
+          message.waId,
+          "客户已退订，取消此前尚未发送的自动回复",
+          { includeControlAcknowledgements: true },
+        );
+      } else if (control.action === "resume") {
+        await expirePendingJobsForConversation(
+          db,
+          message.waId,
+          "客户已恢复自动客服，取消此前尚未送达的状态通知",
+          { includeControlAcknowledgements: true },
+        );
+        await setConversationAutomationState(db, message.waId, "active", "客户明确恢复自动客服");
+      } else {
+        await expirePendingJobsForConversation(
+          db,
+          message.waId,
+          "客户转人工，取消此前尚未送达的自动消息",
+          { includeControlAcknowledgements: true },
+        );
+        await recordEscalation(db, {
           waId: message.waId,
-          text: control.acknowledgement,
-          inboundWamids: [message.idempotencyKey],
-          bypassAutomationState: true,
+          reason: `客户明确要求人工客服: ${message.text}`,
         });
-        if (!delivered) {
-          log.warn({ waId: message.waId, action: control.action }, "control acknowledgement queued for later delivery");
-        }
-        return;
       }
-
-      const automation = await getConversationAutomationState(db, message.waId);
-      if (automation.state !== "active") {
-        // The inbound remains stored and visible to a human operator, but it
-        // must not start another automated Agent turn.
-        await markInboundProcessed(db, [message.idempotencyKey]);
-        log.info({ waId: message.waId, state: automation.state }, "automated reply suppressed by conversation state");
-        return;
-      }
-      dispatcher.enqueue({
+      const delivered = await createAndDeliverOutbound({
         waId: message.waId,
-        text: message.text,
-        wamid: message.wamid,
-        idempotencyKey: message.idempotencyKey,
+        text: control.acknowledgement,
+        inboundWamids: [message.idempotencyKey],
+        bypassAutomationState: true,
       });
-    },
+      if (!delivered) {
+        log.warn({ waId: message.waId, action: control.action }, "control acknowledgement queued for later delivery");
+      }
+      return;
+    }
+
+    const automation = await getConversationAutomationState(db, message.waId);
+    if (automation.state !== "active") {
+      // The inbound remains stored and visible to a human operator, but it
+      // must not start another automated Agent turn.
+      await markInboundProcessed(db, [message.idempotencyKey]);
+      log.info({ waId: message.waId, state: automation.state }, "automated reply suppressed by conversation state");
+      return;
+    }
+    dispatcher.enqueue({
+      waId: message.waId,
+      text: message.text,
+      wamid: message.wamid,
+      idempotencyKey: message.idempotencyKey,
+    });
+  };
+
+  const app = createApp(config, {
+    onMessage: receiveMessage,
     onEvolutionStatus: async (instance, state) => {
       evolution?.observeConnectionState?.(state);
       await upsertChannelInstanceStatus(db, { channel: "evolution", accountId: instance, state });
@@ -518,6 +525,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               });
             }
           }
+          if (whatsappWeb) {
+            channels.push({
+              channel: "whatsapp-web",
+              accountId: whatsappWeb.accountId,
+              label: "WhatsApp Web 本地浏览器",
+              configured: true,
+              ...whatsappWeb.status(),
+            });
+          }
           return channels;
         },
         onSettingsUpdated: () => {
@@ -579,7 +595,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     );
   }
 
-  return { app, dispatcher };
+  return { app, dispatcher, receiveMessage };
 }
 
 function createDebugChat(deps: {

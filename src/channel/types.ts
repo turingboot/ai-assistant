@@ -1,4 +1,4 @@
-export type ChannelKind = "meta" | "evolution";
+export type ChannelKind = "meta" | "evolution" | "whatsapp-web";
 
 export interface ChannelAddress {
   channel: ChannelKind;
@@ -24,7 +24,7 @@ export interface NormalizedInboundMessage extends ChannelAddress {
 /** Meta keeps its historical phone-number key; QR accounts are namespaced. */
 export function conversationKeyFor(address: ChannelAddress): string {
   if (address.channel === "meta") return address.externalUserId;
-  return `evolution:${encodeURIComponent(address.accountId)}:${address.externalUserId}`;
+  return `${address.channel}:${encodeURIComponent(address.accountId)}:${address.externalUserId}`;
 }
 
 export function idempotencyKeyFor(

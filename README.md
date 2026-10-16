@@ -24,3 +24,5 @@ WhatsApp 电商客服/导购 agent。全 TypeScript 单服务:Hono 收 webhook +
 | [CLAUDE.md](CLAUDE.md) | 架构速览与不变量,供 AI 编码助手使用 |
 
 历史架构/部署/培训文稿见 [docs/archive/](docs/archive/)。
+
+本地浏览器扫码接入：见 [WhatsApp Web 通道](docs/whatsapp-web.md)。

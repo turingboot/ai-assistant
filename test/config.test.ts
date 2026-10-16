@@ -119,3 +119,12 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...minimalEnv, EMBEDDING_API_URL: "https://embedding.example/v1/embeddings" })).toThrow(/EMBEDDING/);
   });
 });
+
+it("enables a local browser channel with validated account identity", () => {
+  expect(loadConfig({ ...minimalEnv, WHATSAPP_WEB_ENABLED: "true" }).whatsappWeb)
+    .toEqual({ accountId: "local", headless: false, executablePath: undefined });
+  expect(loadConfig({ ...minimalEnv, WHATSAPP_WEB_ENABLED: "true", WHATSAPP_WEB_HEADLESS: "true", WHATSAPP_WEB_ACCOUNT_ID: "desk-1" }).whatsappWeb)
+    .toMatchObject({ accountId: "desk-1", headless: true });
+  expect(() => loadConfig({ ...minimalEnv, WHATSAPP_WEB_ENABLED: "true", WHATSAPP_WEB_ACCOUNT_ID: "../other" })).toThrow(/WHATSAPP_WEB_ACCOUNT_ID/);
+  expect(loadConfig(minimalEnv).whatsappWeb).toBeUndefined();
+});
