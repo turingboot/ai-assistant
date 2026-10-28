@@ -9,9 +9,11 @@ $testRoot = Join-Path $env:RUNNER_TEMP ('assistant-install-' + [guid]::NewGuid()
 $installDir = Join-Path $testRoot 'AI Assistant'
 New-Item -ItemType Directory -Force $testRoot | Out-Null
 # NSIS requires /D to be last, without quotes, even for a path containing spaces.
+Write-Output 'Installing the delivered EXE outside the checkout (archive extraction may take several minutes)...'
 $installation = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$installDir" -PassThru -Wait
 if ($installation.ExitCode -ne 0) { throw "Installer exited with code $($installation.ExitCode)" }
 if (!(Test-Path (Join-Path $installDir 'AI Assistant.exe'))) { throw 'Installed application executable is missing' }
+Write-Output 'Installation complete; checking the installed runtime and then the desktop UI.'
 $env:DESKTOP_SMOKE_RESOURCES = Join-Path $installDir 'resources'
 $env:NODE_PATH = ''
 Push-Location $projectRoot
