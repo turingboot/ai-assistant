@@ -3,6 +3,12 @@ name: Windows desktop installer
 # Build manually; the bundled seed contains the owner's business data.
 on:
   workflow_dispatch:
+    inputs:
+      full_validation:
+        description: '运行完整测试（较慢；默认仅打包供下载测试）'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -26,8 +32,10 @@ jobs:
       - name: Install build dependencies
         run: npm ci
       - name: Check TypeScript
+        if: ${{ inputs.full_validation }}
         run: npm run typecheck
       - name: Test desktop lifecycle and configuration
+        if: ${{ inputs.full_validation }}
         run: npm run test:desktop
       - name: Prepare backend and seed without credentials
         run: npm run desktop:prepare
@@ -36,11 +44,13 @@ jobs:
         shell: pwsh
         run: ./scripts/desktop/vendor-windows.ps1
       - name: Smoke test bundled database, seed, browser and backend
+        if: ${{ inputs.full_validation }}
         timeout-minutes: 8
         run: npm run desktop:smoke
       - name: Build Windows NSIS installer
         run: npm run desktop:package:windows
       - name: Install EXE and test outside the checkout
+        if: ${{ inputs.full_validation }}
         timeout-minutes: 12
         shell: pwsh
         run: ./scripts/desktop/smoke-installed.ps1

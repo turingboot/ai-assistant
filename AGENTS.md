@@ -30,6 +30,7 @@ Deviating is allowed when pi's mechanism genuinely does not fit this channel, bu
 - `npm run test:watch`: rerun affected tests during development.
 - `npm run db:seed`: load `db/seed-data.sql` into `DATABASE_URL` (idempotent; `FORCE_SEED=1` re-imports).
 - `npm run deploy:local`: build and launch the stack (PostgreSQL + assistant) via `scripts/deploy-local.sh`.
+- Windows installer delivery defaults to fast packaging followed by a download link. Keep the workflow's `full_validation` input false unless the user requests full validation; do not add lengthy smoke tests or installation/UI tests to routine packaging. Preserve the built-in dependency and private-configuration packaging checks.
 
 ## Coding Style & Naming Conventions
 
