@@ -6,6 +6,8 @@
 
 ## 启动
 
+Windows 用户可直接使用根目录 `start-windows.cmd`，详见 [Windows 部署说明](WINDOWS-DEPLOY.md)。该入口自动查找本机 Chrome，并在 Docker Desktop 中启动数据库。
+
 在项目根目录 `.env` 中配置现有 DATABASE_URL、MODEL 和模型凭证，并增加：
 
 ```dotenv

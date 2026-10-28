@@ -26,3 +26,5 @@ WhatsApp 电商客服/导购 agent。全 TypeScript 单服务:Hono 收 webhook +
 历史架构/部署/培训文稿见 [docs/archive/](docs/archive/)。
 
 本地浏览器扫码接入：见 [WhatsApp Web 通道](docs/whatsapp-web.md)。
+
+Windows 本机部署：安装 Node.js、Docker Desktop 和 Chrome 后，双击根目录 `start-windows.cmd`。首次生成配置，再次启动时自动使用 `db/seed-data.sql` 初始化数据库，并运行后台与本地扫码通道；已有商品时跳过 seed。完整步骤见 [Windows 部署说明](docs/WINDOWS-DEPLOY.md)。
