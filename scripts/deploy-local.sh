@@ -109,7 +109,10 @@ ensure_env() {
   fi
 
   # Docker 本地栈最少需要的键；已有则绝不覆盖
-  ensure_env_key_if_missing "POSTGRES_PASSWORD" "REDACTED_SET_LOCALLY"
+  if ! grep -Eq '^[[:space:]]*POSTGRES_PASSWORD=' "$ENV_FILE"; then
+    command -v openssl >/dev/null 2>&1 || fail "生成数据库密码需要 openssl"
+    ensure_env_key_if_missing "POSTGRES_PASSWORD" "$(openssl rand -hex 24)"
+  fi
   ensure_env_key_if_missing "WHATSAPP_VERIFY_TOKEN" "local-verify-token"
   ensure_env_key_if_missing "PORT" "3000"
   ensure_env_key_if_missing "FORCE_SEED" "0"
