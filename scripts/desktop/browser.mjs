@@ -1,0 +1,17 @@
+import { createRequire } from 'node:module';
+import { dirname, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readFile, writeFile } from 'node:fs/promises';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const require = createRequire(import.meta.url);
+const puppeteerEntry = require.resolve('puppeteer', { paths: [require.resolve('whatsapp-web.js')] });
+const { PUPPETEER_REVISIONS } = await import(puppeteerEntry);
+const { install, Browser, BrowserPlatform } = await import(require.resolve('@puppeteer/browsers', { paths: [puppeteerEntry] }));
+const vendor = resolve(root, 'dist/desktop/vendor');
+const browser = await install({ browser: Browser.CHROME, buildId: PUPPETEER_REVISIONS.chrome, platform: BrowserPlatform.WIN64, cacheDir: resolve(vendor, 'browser') });
+const manifestPath = resolve(vendor, 'manifest.json');
+const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+manifest.chrome = relative(vendor, browser.executablePath).replaceAll('\\', '/');
+manifest.chromeVersion = PUPPETEER_REVISIONS.chrome;
+await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+console.log(`Bundled Chrome ${manifest.chromeVersion}`);

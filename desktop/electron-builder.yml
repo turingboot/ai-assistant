@@ -1,0 +1,38 @@
+appId: com.aiassistant.desktop
+productName: AI Assistant
+asar: true
+npmRebuild: false
+beforePack: ./scripts/desktop/before-pack.cjs
+directories:
+  app: desktop
+  output: dist/installer
+files:
+  - '*.mjs'
+  - '*.cjs'
+  - '*.html'
+  - '*.css'
+  - '*.js'
+  - package.json
+extraResources:
+  - from: dist/desktop/backend
+    to: backend
+    filter:
+      - '**/*'
+      - '!node_modules/.cache/**'
+  - from: dist/desktop/vendor
+    to: vendor
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: '${productName}-Setup-${version}-${arch}.${ext}'
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  installerLanguages: [zh_CN, en_US]

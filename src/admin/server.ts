@@ -235,14 +235,14 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.use(
     "/admin/ui/assets/*",
     serveStatic({
-      root: "./public",
+      root: process.env.APP_RESOURCE_DIR ? `${process.env.APP_RESOURCE_DIR}/public` : "./public",
       rewriteRequestPath: (path) => path.replace(/^\/admin\/ui/, "/admin-ui"),
     }),
   );
   app.use(
     "/admin/chat/assets/*",
     serveStatic({
-      root: "./public",
+      root: process.env.APP_RESOURCE_DIR ? `${process.env.APP_RESOURCE_DIR}/public` : "./public",
       rewriteRequestPath: (path) => path.replace(/^\/admin\/chat/, "/admin-ui"),
     }),
   );

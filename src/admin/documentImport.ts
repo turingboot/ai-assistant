@@ -572,6 +572,11 @@ async function extractBaiduOcrText(buffer: Buffer): Promise<string> {
 /** Knowledge imports use OCR only when a PDF has no meaningful text layer. */
 export async function extractKnowledgeDocumentText(buffer: Buffer, filename: string): Promise<KnowledgeTextExtraction> {
   const extension = filename.split(".").pop()?.toLowerCase();
+  // Reject mislabeled uploads before PDF workers or optional OCR runtimes start.
+  // Allow the leading bytes tolerated by PDF readers, but require a PDF header.
+  if (extension === "pdf" && !buffer.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
+    throw new Error("文件不是有效 PDF");
+  }
   let native = "";
   try {
     native = await extractDocumentText(buffer, filename);
