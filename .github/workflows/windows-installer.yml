@@ -34,7 +34,9 @@ jobs:
         env:
           DESKTOP_BOOTSTRAP_ENV: ${{ secrets.DESKTOP_BOOTSTRAP_ENV }}
       - name: Bundle Node, PostgreSQL, pgvector and Chrome
-        run: npm run desktop:vendor:windows
+        # Keep the runner's PowerShell 7 module paths and host together.
+        shell: pwsh
+        run: ./scripts/desktop/vendor-windows.ps1
       - name: Smoke test bundled database, seed, browser and backend
         run: npm run desktop:smoke
       - name: Build Windows NSIS installer
