@@ -51,7 +51,7 @@ it('rejects ancestor dependencies that could make a checkout smoke test falsely 
     await writeFile(join(backend, 'package.json'), JSON.stringify({ dependencies: { dotenv: '1.0.0' } }));
     await writeFile(join(external, 'package.json'), JSON.stringify({ name: 'dotenv', main: 'index.js' }));
     await writeFile(join(external, 'index.js'), 'module.exports = {};');
-    expect(createRequire(join(backend, 'package.json')).resolve('dotenv')).toBe(await realpath(join(external, 'index.js')));
+    expect(await realpath(createRequire(join(backend, 'package.json')).resolve('dotenv'))).toBe(await realpath(join(external, 'index.js')));
     await expect(assertBackendDependencies(backend)).rejects.toThrow('dotenv');
     await mkdir(join(backend, 'node_modules'));
     await symlink(external, join(backend, 'node_modules/dotenv'), 'junction');
