@@ -54,6 +54,8 @@ export class PrivateDatabase {
     if (normalize(reportedDir) !== normalize(this.cluster)) throw new Error('数据库身份校验失败');
     this.owned = true;
     const args = ['-h', '127.0.0.1', '-p', String(this.port), '-U', 'assistant', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
+    const vector = await this.execute(this.bin('psql'), [...args, '-Atc', "SELECT 1 FROM pg_available_extensions WHERE name='vector'"], this.options());
+    if (vector.trim() !== '1') throw new Error('本地 PostgreSQL 缺少 pgvector 向量扩展，请补齐数据库运行环境后重试；现有数据已保留');
     const found = await this.execute(this.bin('psql'), [...args, '-Atc', "SELECT 1 FROM pg_database WHERE datname='ai_assistant'"], this.options());
     if (found.trim() !== '1') await this.execute(this.bin('psql'), [...args, '-c', 'CREATE DATABASE ai_assistant'], this.options());
     return `postgresql://assistant:${this.password}@127.0.0.1:${this.port}/ai_assistant`;

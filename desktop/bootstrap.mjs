@@ -30,7 +30,10 @@ export async function loadOrBootstrapConfig(dataDir, bootstrapPath, secureStorag
   if (existing) return existing;
   let bootstrap;
   try { bootstrap = JSON.parse(await readFile(bootstrapPath, 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+  catch (error) {
+    if (error.code === 'ENOENT') throw new Error('未找到网站版预置配置，请重新构建或安装应用；开发时请使用 npm run desktop:dev');
+    throw error;
+  }
   const config = configFromBootstrap(bootstrap);
   await saveConfig(dataDir, config, secureStorage);
   return config;

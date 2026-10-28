@@ -73,7 +73,9 @@ Node、PostgreSQL、pgvector 下载有固定 SHA-256 校验。第三方组件随
 
 ## 开发与验证状态
 
-`npm run desktop:dev` 使用独立的 `AI Assistant Dev` 数据目录。开发时需要先准备 `dist/desktop/backend` 和 `dist/desktop/vendor/manifest.json`；manifest 的 `node`、`postgres`、`chrome` 在开发模式可指向本机运行时。Windows 打包校验明确拒绝 Mac/Linux 依赖或绝对运行时路径。
+`npm run desktop:dev` 使用独立的 `AI Assistant Dev` 数据目录，并在启动 Electron 前自动从网站版 `.env` 生成预置配置。开发时需要先准备 `dist/desktop/backend` 和 `dist/desktop/vendor/manifest.json`；manifest 的 `node`、`postgres`、`chrome` 在开发模式可指向本机运行时。所用 PostgreSQL 必须安装对应版本的 pgvector；启动时会提前检查，缺失时明确报错。Windows 打包校验明确拒绝 Mac/Linux 依赖或绝对运行时路径。
+
+修改桌面主进程代码后，要退出托盘中的应用再重新运行 `npm run desktop:dev`；只刷新窗口会更新页面，不会重新载入主进程的配置逻辑。macOS 开发数据默认位于 `~/Library/Application Support/AI Assistant Dev`，不放在临时预览目录中。
 
 本机验证：TypeScript 检查、桌面配置和生命周期测试、原 WhatsApp 回归测试；原生独立 PostgreSQL 初始化 / 重启保留；打包后台的临时数据库 seed 导入（226 商品）、管理 UI / 静态文件 / 认证、独立 WhatsApp 浏览器二维码、停止重启保留数据；Electron 控制台启动与隔离检查；自动导入网站配置后真实模型问候调用成功。
 
