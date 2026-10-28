@@ -23,16 +23,22 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run test:desktop
-      - run: npm run desktop:prepare
+      - name: Install build dependencies
+        run: npm ci
+      - name: Check TypeScript
+        run: npm run typecheck
+      - name: Test desktop lifecycle and configuration
+        run: npm run test:desktop
+      - name: Prepare backend and private bootstrap configuration
+        run: npm run desktop:prepare
         env:
           DESKTOP_BOOTSTRAP_ENV: ${{ secrets.DESKTOP_BOOTSTRAP_ENV }}
-      - run: npm run desktop:vendor:windows
+      - name: Bundle Node, PostgreSQL, pgvector and Chrome
+        run: npm run desktop:vendor:windows
       - name: Smoke test bundled database, seed, browser and backend
         run: npm run desktop:smoke
-      - run: npm run desktop:package:windows
+      - name: Build Windows NSIS installer
+        run: npm run desktop:package:windows
       - name: Check packaged resources
         shell: pwsh
         run: |
