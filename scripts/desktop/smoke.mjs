@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { newConfig } from '../../desktop/config.mjs';
 import { DesktopService } from '../../desktop/service.mjs';
-import { delay } from '../../desktop/process.mjs';
+import { delay, run } from '../../desktop/process.mjs';
+import { PrivateDatabase } from '../../desktop/database.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const resources = process.env.DESKTOP_SMOKE_RESOURCES || join(root, 'dist/desktop');
@@ -18,7 +19,16 @@ const paths = {
   pgDir: resolve(resources, 'vendor', manifest.postgres), chrome: resolve(resources, 'vendor', manifest.chrome),
 };
 const config = newConfig({ baseUrl: 'http://127.0.0.1:9/v1', model: 'smoke-test', apiKey: '', shopName: 'Installer smoke test', autoStart: false });
-const service = new DesktopService(paths, state => console.log(`[${state.phase}] ${state.message}`));
+const service = new DesktopService(paths, state => console.log(`[${state.phase}] ${state.message}`), options => new PrivateDatabase({
+  ...options,
+  execute: async (command, args, processOptions) => {
+    const label = `${basename(command)} ${args[0]}`;
+    console.log(`[database] Starting ${label}`);
+    const result = await run(command, args, processOptions);
+    console.log(`[database] Completed ${label}`);
+    return result;
+  },
+}));
 const require = createRequire(join(paths.backendDir, 'package.json'));
 const { Client } = require('pg');
 let failed = false;
@@ -60,6 +70,10 @@ try {
 } catch (error) {
   failed = true;
   console.error(error);
+  for (const file of ['postgres.log', 'backend.log']) {
+    const content = await readFile(join(dataDir, 'logs', file), 'utf8').catch(() => '');
+    if (content) console.error(`[${file}]\n${content.slice(-8000)}`);
+  }
   console.error(`Smoke logs retained at ${join(dataDir, 'logs')}`);
   process.exitCode = 1;
 } finally {

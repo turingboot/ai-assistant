@@ -36,10 +36,12 @@ jobs:
         shell: pwsh
         run: ./scripts/desktop/vendor-windows.ps1
       - name: Smoke test bundled database, seed, browser and backend
+        timeout-minutes: 8
         run: npm run desktop:smoke
       - name: Build Windows NSIS installer
         run: npm run desktop:package:windows
       - name: Check packaged resources
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $env:DESKTOP_SMOKE_RESOURCES = Join-Path $pwd 'dist/installer/win-unpacked/resources'

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { basename } from 'node:path';
 
 export function availablePort() {
   return new Promise((resolve, reject) => {
@@ -16,10 +17,23 @@ export function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { ...options, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
+    let settled = false, drainTimer;
+    const finish = (code, error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(drainTimer);
+      child.stdout.destroy(); child.stderr.destroy();
+      if (error) reject(error);
+      else if (code === 0) resolve(stdout);
+      else reject(new Error(`${basename(command)} 子进程退出 (${code}): ${stderr || stdout}`));
+    };
     child.stdout.on('data', data => { stdout = (stdout + data).slice(-16000); });
     child.stderr.on('data', data => { stderr = (stderr + data).slice(-16000); });
-    child.once('error', reject);
-    child.once('close', code => code === 0 ? resolve(stdout) : reject(new Error(`子进程退出 (${code}): ${stderr || stdout}`)));
+    child.once('error', error => finish(undefined, error));
+    child.once('close', code => finish(code));
+    // Windows pg_ctl can exit while the server retains inherited pipe handles.
+    // Allow buffered output to drain, but do not wait for the server to stop.
+    child.once('exit', code => { if (!settled) drainTimer = setTimeout(() => finish(code), 100); });
   });
 }
 
