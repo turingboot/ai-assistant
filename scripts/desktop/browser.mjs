@@ -1,12 +1,12 @@
 import { createRequire } from 'node:module';
 import { dirname, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFile, writeFile } from 'node:fs/promises';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const require = createRequire(import.meta.url);
 const puppeteerEntry = require.resolve('puppeteer', { paths: [require.resolve('whatsapp-web.js')] });
-const { PUPPETEER_REVISIONS } = await import(puppeteerEntry);
-const { install, Browser, BrowserPlatform } = await import(require.resolve('@puppeteer/browsers', { paths: [puppeteerEntry] }));
+const { PUPPETEER_REVISIONS } = await import(pathToFileURL(puppeteerEntry).href);
+const { install, Browser, BrowserPlatform } = await import(pathToFileURL(require.resolve('@puppeteer/browsers', { paths: [puppeteerEntry] })).href);
 const vendor = resolve(root, 'dist/desktop/vendor');
 const browser = await install({ browser: Browser.CHROME, buildId: PUPPETEER_REVISIONS.chrome, platform: BrowserPlatform.WIN64, cacheDir: resolve(vendor, 'browser') });
 const manifestPath = resolve(vendor, 'manifest.json');

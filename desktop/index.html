@@ -17,7 +17,7 @@
       <div class="actions"><button id="start" class="primary">启动服务</button><button id="admin">打开管理后台 ↗</button><button id="stop" class="quiet">停止服务</button></div>
     </section>
     <section class="settings-card">
-      <div class="section-title"><div><h2>AI 配置</h2><p>已预置网站版的运行配置。服务启动后，在弹出的 WhatsApp 窗口扫码即可。</p></div><span class="step">自动配置 → 扫码登录 → 开始接待</span></div>
+      <div class="section-title"><div><h2>AI 配置</h2><p>首次使用请填写你的模型配置。启动服务后，在弹出的 WhatsApp 窗口扫码即可。</p></div><span class="step">填写配置 → 扫码登录 → 开始接待</span></div>
       <form id="settings">
         <fieldset id="fields">
           <div class="grid"><label>店铺名称<input name="shopName" maxlength="100" placeholder="本店" /></label><label>模型名称<input name="model" required maxlength="200" placeholder="填写服务商提供的模型 ID" /></label></div>
@@ -26,7 +26,7 @@
           <div class="form-bottom"><label class="check"><input type="checkbox" name="autoStart" />登录 Windows 后自动启动</label><button type="submit" id="save">保存配置</button></div>
         </fieldset>
       </form>
-      <p class="hint">密钥由系统加密保存。修改配置前请先停止服务。</p>
+      <p class="hint">密钥仅在本机由系统加密保存。修改配置前请先停止服务。</p>
     </section>
     <div id="notice" role="status"></div>
     <footer><p>关闭窗口后继续在托盘运行。退出请使用托盘菜单。<br>首次启动自动导入预置资料，之后保留你的数据。</p><div><button id="credentials" class="text">复制后台账号</button><button id="logs" class="text">打开日志</button></div></footer>

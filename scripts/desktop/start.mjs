@@ -1,16 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { access, mkdir } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prepareBootstrap } from './bootstrap.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const backend = join(root, 'dist/desktop/backend');
-await mkdir(backend, { recursive: true });
-// Generate the website profile before Electron starts; a renderer reload alone
-// cannot load a newly added profile into an already running main process.
-await prepareBootstrap(root, backend);
 for (const file of ['src/index.js', 'db/seed-data.sql', 'node_modules/pg/package.json']) {
   await access(join(backend, file)).catch(() => { throw new Error('桌面后台尚未构建，请先运行 npm run desktop:prepare'); });
 }

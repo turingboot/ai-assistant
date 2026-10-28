@@ -22,6 +22,10 @@ extraResources:
     filter:
       - '**/*'
       - '!node_modules/.cache/**'
+      - '!bootstrap.json'
+      - '!**/.env'
+      - '!**/.env.*'
+      - '!**/settings.enc*'
   - from: dist/desktop/vendor
     to: vendor
 win:

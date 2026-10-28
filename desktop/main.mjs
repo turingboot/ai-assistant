@@ -2,9 +2,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safe
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { newConfig, publicSettings, saveConfig, validateSettings } from './config.mjs';
+import { newConfig, publicSettings, readConfig, saveConfig, validateSettings } from './config.mjs';
 import { DesktopService } from './service.mjs';
-import { loadOrBootstrapConfig } from './bootstrap.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const setupUrl = pathToFileURL(join(here, 'index.html')).href;
@@ -73,7 +72,7 @@ async function main() {
   // A damaged config must be reported, never replaced with a new database password.
   let configError;
   try {
-    config = await loadOrBootstrapConfig(paths.dataDir, join(paths.backendDir, 'bootstrap.json'), safeStorage);
+    config = await readConfig(paths.dataDir, safeStorage);
   } catch (error) { configError = error.message; }
   register('state', () => status());
   register('save', input => enqueue(async () => {

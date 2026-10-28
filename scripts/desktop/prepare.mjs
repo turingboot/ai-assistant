@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process';
 import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prepareBootstrap } from './bootstrap.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const output = join(root, 'dist', 'desktop', 'backend');
@@ -16,7 +15,6 @@ async function execute(file, args, cwd = root) {
 }
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-await prepareBootstrap(root, output);
 await execute(process.execPath, [join(root, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'vite.admin.config.ts']);
 await execute(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.desktop.json']);
 // Explicit allowlist: never bundle .env, a live database, browser sessions or the repository.

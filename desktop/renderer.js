@@ -6,8 +6,9 @@ const states = { stopped: '未连接', starting: '启动中', qr_required: '等�
 function notice(text, error = false) { $('notice').textContent = text; $('notice').className = error ? 'error' : ''; }
 function render(state) {
   $('version').textContent = `v${state.version}`;
-  $('phase').textContent = phases[state.phase] || state.phase;
-  $('message').textContent = state.message;
+  const needsSetup = !state.configured && state.phase === 'stopped';
+  $('phase').textContent = needsSetup ? '请先配置 AI' : (phases[state.phase] || state.phase);
+  $('message').textContent = needsSetup ? '填写下方 API 地址、模型名称和密钥，保存后即可启动。' : state.message;
   $('wa').textContent = `WhatsApp ${states[state.whatsapp] || state.whatsapp}`;
   $('wa').className = `pill ${state.whatsapp === 'connected' ? 'connected' : ''}`;
   const idle = ['stopped', 'failed'].includes(state.phase);

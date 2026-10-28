@@ -1,6 +1,6 @@
 # Windows 本机部署：双击启动 WhatsApp 客服
 
-需要不手动安装依赖、不编辑配置的版本，可使用 [Windows 私有安装包方案](WINDOWS-INSTALLER.md)。本页保留源码 + Docker 启动器的部署方式。
+需要不手动安装依赖的版本，可使用 [Windows 私有安装包方案](WINDOWS-INSTALLER.md)，安装后在界面填写模型配置。本页保留源码 + Docker 启动器的部署方式。
 
 适用场景：Windows 桌面电脑运行后台，通过本机 Chrome 扫码接入 `whatsapp-web.js`，模型使用现有 API 服务。
 

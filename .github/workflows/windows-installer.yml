@@ -29,10 +29,8 @@ jobs:
         run: npm run typecheck
       - name: Test desktop lifecycle and configuration
         run: npm run test:desktop
-      - name: Prepare backend and private bootstrap configuration
+      - name: Prepare backend and seed without credentials
         run: npm run desktop:prepare
-        env:
-          DESKTOP_BOOTSTRAP_ENV: ${{ secrets.DESKTOP_BOOTSTRAP_ENV }}
       - name: Bundle Node, PostgreSQL, pgvector and Chrome
         # Keep the runner's PowerShell 7 module paths and host together.
         shell: pwsh
