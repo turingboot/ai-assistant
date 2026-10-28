@@ -8,6 +8,7 @@ import { loadOrBootstrapConfig } from './bootstrap.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const setupUrl = pathToFileURL(join(here, 'index.html')).href;
+const appIconPath = join(here, 'assets', 'app-icon.png');
 let window, adminWindow, tray, config, service, quitting = false, queue = Promise.resolve();
 const enqueue = task => { const result = queue.then(task); queue = result.catch(() => {}); return result; };
 if (!app.isPackaged) app.setPath('userData', resolve(process.env.DESKTOP_USER_DATA || join(app.getPath('appData'), 'AI Assistant Dev')));
@@ -17,6 +18,7 @@ function showWindow() {
   if (window && !window.isDestroyed()) { window.show(); window.focus(); return; }
   window = new BrowserWindow({
     width: 1040, height: 820, minWidth: 800, minHeight: 680, title: 'AI Assistant', backgroundColor: '#f4f6fa',
+    icon: appIconPath,
     webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   window.setMenuBarVisibility(false);
@@ -49,7 +51,7 @@ function openAdmin() {
     else { delete headers.Authorization; delete headers.authorization; }
     callback({ requestHeaders: headers });
   });
-  adminWindow = new BrowserWindow({ width: 1320, height: 900, title: 'AI Assistant · 管理后台', webPreferences: { session: adminSession, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  adminWindow = new BrowserWindow({ width: 1320, height: 900, title: 'AI Assistant · 管理后台', icon: appIconPath, webPreferences: { session: adminSession, contextIsolation: true, sandbox: true, nodeIntegration: false } });
   adminWindow.setMenuBarVisibility(false);
   adminWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   adminWindow.webContents.on('will-navigate', (event, url) => { if (new URL(url).origin !== origin) event.preventDefault(); });
@@ -58,6 +60,9 @@ function openAdmin() {
 
 async function main() {
   await app.whenReady();
+  const appIcon = nativeImage.createFromPath(appIconPath);
+  if (appIcon.isEmpty()) throw new Error('应用图标文件缺失或损坏，请重新安装应用');
+  if (process.platform === 'darwin') app.dock?.setIcon(appIcon);
   const resources = app.isPackaged ? process.resourcesPath : resolve(here, '../dist/desktop');
   const manifest = JSON.parse(await readFile(join(resources, 'vendor', 'manifest.json'), 'utf8'));
   const paths = {
@@ -89,14 +94,8 @@ async function main() {
     if (!config) throw new Error('请先保存配置');
     clipboard.writeText(`账户：${config.adminUsername}\n密码：${config.adminPassword}`);
   });
-  // Small local icon: no remote images or renderer privileges are needed.
-  const pixels = Buffer.alloc(32 * 32 * 4);
-  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
-    const i = (y * 32 + x) * 4;
-    const eye = y >= 12 && y <= 16 && ((x >= 8 && x <= 11) || (x >= 20 && x <= 23));
-    pixels[i] = eye ? 255 : 190; pixels[i + 1] = eye ? 255 : 93; pixels[i + 2] = eye ? 255 : 38; pixels[i + 3] = 255;
-  }
-  tray = new Tray(nativeImage.createFromBitmap(pixels, { width: 32, height: 32 }));
+  const traySize = process.platform === 'darwin' ? 18 : 24;
+  tray = new Tray(appIcon.resize({ width: traySize, height: traySize }));
   tray.setToolTip('AI Assistant · 本地 WhatsApp 客服');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开控制台', click: showWindow },

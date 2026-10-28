@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>AI Assistant · 本地客服</title>
+  <link rel="icon" type="image/png" href="assets/app-icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <main>
-    <header><div class="mark">ai</div><div><p class="eyebrow">WHATSAPP · LOCAL WORKSPACE</p><h1>你的本地客服工作台</h1></div><span class="version" id="version"></span></header>
+    <header><img class="mark" src="assets/app-icon.png" alt="AI Assistant" /><div><p class="eyebrow">WHATSAPP · LOCAL WORKSPACE</p><h1>你的本地客服工作台</h1></div><span class="version" id="version"></span></header>
     <section class="status-card" aria-live="polite">
       <div class="status-top"><div><p class="eyebrow">服务状态</p><h2 id="phase">正在加载…</h2></div><span id="wa" class="pill">WhatsApp 未连接</span></div>
       <p id="message">正在读取配置</p>

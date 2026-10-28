@@ -13,6 +13,9 @@ files:
   - '*.css'
   - '*.js'
   - package.json
+  - assets/app-icon.png
+  - assets/app-icon.ico
+  - assets/app-icon.icns
 extraResources:
   - from: dist/desktop/backend
     to: backend
@@ -22,11 +25,14 @@ extraResources:
   - from: dist/desktop/vendor
     to: vendor
 win:
+  icon: desktop/assets/app-icon.ico
   target:
     - target: nsis
       arch: [x64]
   artifactName: '${productName}-Setup-${version}-${arch}.${ext}'
 nsis:
+  installerIcon: desktop/assets/app-icon.ico
+  uninstallerIcon: desktop/assets/app-icon.ico
   oneClick: false
   perMachine: false
   allowElevation: false
