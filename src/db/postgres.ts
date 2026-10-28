@@ -39,7 +39,7 @@ interface MigrationRow {
 }
 
 /** Apply each numbered SQL migration exactly once. PostgreSQL rolls back DDL on failure. */
-export async function applyPostgresMigrations(client: SqlClient & { withTransaction?<T>(op: (c: SqlClient) => Promise<T>): Promise<T> }, migrationsDir = resolve("db", "migrations")): Promise<void> {
+export async function applyPostgresMigrations(client: SqlClient & { withTransaction?<T>(op: (c: SqlClient) => Promise<T>): Promise<T> }, migrationsDir = resolve(process.env.APP_RESOURCE_DIR || ".", "db", "migrations")): Promise<void> {
   await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
     filename text PRIMARY KEY,
     applied_at timestamptz NOT NULL DEFAULT now()

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <title>AI Assistant · 本地客服</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main>
+    <header><div class="mark">ai</div><div><p class="eyebrow">WHATSAPP · LOCAL WORKSPACE</p><h1>你的本地客服工作台</h1></div><span class="version" id="version"></span></header>
+    <section class="status-card" aria-live="polite">
+      <div class="status-top"><div><p class="eyebrow">服务状态</p><h2 id="phase">正在加载…</h2></div><span id="wa" class="pill">WhatsApp 未连接</span></div>
+      <p id="message">正在读取配置</p>
+      <div class="actions"><button id="start" class="primary">启动服务</button><button id="admin">打开管理后台 ↗</button><button id="stop" class="quiet">停止服务</button></div>
+    </section>
+    <section class="settings-card">
+      <div class="section-title"><div><h2>AI 配置</h2><p>已预置网站版的运行配置。服务启动后，在弹出的 WhatsApp 窗口扫码即可。</p></div><span class="step">自动配置 → 扫码登录 → 开始接待</span></div>
+      <form id="settings">
+        <fieldset id="fields">
+          <div class="grid"><label>店铺名称<input name="shopName" maxlength="100" placeholder="本店" /></label><label>模型名称<input name="model" required maxlength="200" placeholder="填写服务商提供的模型 ID" /></label></div>
+          <label>API 地址<input name="baseUrl" type="url" required maxlength="2048" placeholder="https://api.example.com/v1" /></label>
+          <label>API Key<input name="apiKey" type="password" maxlength="8192" autocomplete="off" placeholder="填写你的 API Key；本地无需密钥的服务可留空" /></label>
+          <div class="form-bottom"><label class="check"><input type="checkbox" name="autoStart" />登录 Windows 后自动启动</label><button type="submit" id="save">保存配置</button></div>
+        </fieldset>
+      </form>
+      <p class="hint">密钥由系统加密保存。修改配置前请先停止服务。</p>
+    </section>
+    <div id="notice" role="status"></div>
+    <footer><p>关闭窗口后继续在托盘运行。退出请使用托盘菜单。<br>首次启动自动导入预置资料，之后保留你的数据。</p><div><button id="credentials" class="text">复制后台账号</button><button id="logs" class="text">打开日志</button></div></footer>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>

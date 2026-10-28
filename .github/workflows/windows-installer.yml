@@ -1,0 +1,56 @@
+name: Windows desktop installer
+
+# Build manually; the bundled seed contains the owner's business data.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+          cache: npm
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:desktop
+      - run: npm run desktop:prepare
+        env:
+          DESKTOP_BOOTSTRAP_ENV: ${{ secrets.DESKTOP_BOOTSTRAP_ENV }}
+      - run: npm run desktop:vendor:windows
+      - name: Smoke test bundled database, seed, browser and backend
+        run: npm run desktop:smoke
+      - run: npm run desktop:package:windows
+      - name: Check packaged resources
+        shell: pwsh
+        run: |
+          $env:DESKTOP_SMOKE_RESOURCES = Join-Path $pwd 'dist/installer/win-unpacked/resources'
+          npm run desktop:smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged runtime smoke test failed' }
+      - name: Installer checksum
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/installer/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content "$($_.FullName).sha256" -Encoding Ascii
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-assistant-windows-x64
+          path: |
+            dist/installer/*.exe
+            dist/installer/*.sha256
+          if-no-files-found: error
+          retention-days: 7
