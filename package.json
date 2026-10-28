@@ -29,7 +29,7 @@
     "desktop:prepare": "node scripts/desktop/prepare.mjs",
     "desktop:dev": "node scripts/desktop/start.mjs",
     "desktop:vendor:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop/vendor-windows.ps1",
-    "desktop:package:windows": "electron-builder --config desktop/electron-builder.yml --win --x64",
+    "desktop:package:windows": "electron-builder --config desktop/electron-builder.yml --win --x64 --publish never",
     "desktop:smoke": "node scripts/desktop/smoke.mjs",
     "test:desktop": "vitest run --dir test test/desktop"
   },
