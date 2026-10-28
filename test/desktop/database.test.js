@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { PrivateDatabase } from '../../desktop/database.mjs';
 const directories = [];
 afterEach(async () => { for (const dir of directories.splice(0)) await rm(dir, { recursive: true, force: true }); });
-async function fixture({ initFails = false, existing = false, version = '16.15', wrongCluster = false } = {}) {
+async function fixture({ initFails = false, existing = false, version = '16.15', wrongCluster = false, missingVector = false } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'assistant-pg-test-')); directories.push(dataDir);
   const calls = [];
   let running = false;
@@ -26,6 +26,7 @@ async function fixture({ initFails = false, existing = false, version = '16.15',
     }
     if (command === 'psql') {
       if (args.at(-1) === 'SHOW data_directory') return wrongCluster ? '/another/cluster' : join(dataDir, 'postgres');
+      if (args.at(-1).includes('pg_available_extensions')) return missingVector ? '' : '1';
       if (args.at(-1).startsWith('SELECT 1')) return '1';
     }
     return '';
@@ -34,6 +35,13 @@ async function fixture({ initFails = false, existing = false, version = '16.15',
   return { db, calls, dataDir };
 }
 describe('private database lifecycle', () => {
+  it('reports a missing vector runtime before seed import and allows safe shutdown', async () => {
+    const { db, calls, dataDir } = await fixture({ existing: true, missingVector: true });
+    await expect(db.start()).rejects.toThrow('缺少 pgvector');
+    await db.stop();
+    expect(calls.at(-1).args[0]).toBe('stop');
+    expect(await readFile(join(dataDir, 'postgres/sentinel'), 'utf8')).toBe('keep me');
+  });
   it('initializes with SCRAM and a temporary password file then removes it', async () => {
     const { db, calls, dataDir } = await fixture();
     const url = new URL(await db.start()); expect(url.hostname).toBe('127.0.0.1');

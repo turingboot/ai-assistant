@@ -51,3 +51,13 @@ it('imports the website profile automatically on first launch and preserves encr
     await expect(loadOrBootstrapConfig(dir, path, storage)).rejects.toThrow();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+it('reports a missing bootstrap instead of displaying an empty, disabled start screen', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { loadOrBootstrapConfig } = await import('../../desktop/bootstrap.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'assistant-missing-profile-'));
+  try {
+    await expect(loadOrBootstrapConfig(dir, join(dir, 'missing.json'), {})).rejects.toThrow('未找到网站版预置配置');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
