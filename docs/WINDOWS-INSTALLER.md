@@ -4,7 +4,7 @@
 
 ## 使用方式
 
-1. 运行 `AI Assistant-Setup-0.1.0-x64.exe`，按向导安装。
+1. 运行 `AI Assistant-Setup-0.1.1-x64.exe`，按向导安装。
 2. 启动 AI Assistant，在控制台填写 API 地址、模型名称和 API Key，保存配置。
 3. 点击「启动服务」。应用自动初始化独立数据库、导入 `db/seed-data.sql` 并启动后台；点击「打开管理后台」进入网站界面。
 4. 在弹出的 WhatsApp 浏览器窗口中扫码。关联设备登录后开始接待。
@@ -46,9 +46,11 @@ npm run desktop:smoke
 npm run desktop:package:windows
 ```
 
-输出：`dist/installer/AI Assistant-Setup-0.1.0-x64.exe`。
+输出：`dist/installer/AI Assistant-Setup-0.1.1-x64.exe`。
 
 `desktop:prepare` 清理旧构建目录，编译后台及网站 UI，复制用户 seed、迁移、剧本，按锁文件安装 Windows 生产依赖。它不导出模型配置或密钥；首次安装进入手动配置界面。
+
+后台的 `node_modules` 通过独立资源映射打包，保留嵌套依赖和原生模块。打包前、打包后和服务启动前均检查声明的依赖确实位于后台目录，禁止借用源码目录的依赖。0.1.1 修复了 0.1.0 安装后找不到 `dotenv` 的问题；升级时先从托盘退出旧程序，再运行新版安装包，原有配置和数据保留。
 
 `desktop:vendor:windows` 下载并打包：
 
@@ -68,7 +70,7 @@ Node、PostgreSQL、pgvector 下载有固定 SHA-256 校验。第三方组件随
 
 无需设置模型密钥或其他运行时 Secret。在私有仓库 Actions 页面选择该工作流，点击 Run workflow 即可。工作流没有密钥注入步骤；配置由安装后的用户在本机填写。
 
-工作流在 Windows 2022 上编译 pgvector，运行测试、全新数据库冒烟检查，再生成 NSIS 安装器。打包后还会直接从 `win-unpacked/resources` 再跑一次冒烟检查。通过后提供安装器和 SHA-256 文件，artifact 保留 7 天；不会自动发布 Release。
+工作流在 Windows 2022 上编译 pgvector，运行测试、全新数据库冒烟检查，再生成 NSIS 安装器。随后实际执行安装器，将应用安装到源码目录之外的临时目录（含空格路径），从安装后的资源启动后台并复测；还会启动安装后的 Electron，验证手动配置、Windows 加密保存、服务启动、WhatsApp 二维码、后台认证和停止服务。通过后提供安装器和 SHA-256 文件，artifact 保留 7 天；不会自动发布 Release。
 
 冒烟检查只使用临时空库和新的浏览器目录：迁移、导入 seed、pgvector 扩展、后台健康、管理页面与静态资源、认证拦截、WhatsApp 二维码、停止 / 重启 / 数据保留。不会扫码登录或发送 WhatsApp 消息。测试需要能访问 WhatsApp Web。
 
@@ -80,6 +82,6 @@ Node、PostgreSQL、pgvector 下载有固定 SHA-256 校验。第三方组件随
 
 本机验证：TypeScript 检查、桌面配置和生命周期测试、原 WhatsApp 回归测试；原生独立 PostgreSQL 初始化 / 重启保留；打包后台的临时数据库 seed 导入（226 商品）、管理 UI / 静态文件 / 认证、独立 WhatsApp 浏览器二维码、停止重启保留数据；Electron 控制台启动与隔离检查。配置测试覆盖首次手动填写、加密保存、重启保留和拒绝把遗留密钥文件打包。
 
-当前开发机器是 macOS，**Windows 原生构建、NSIS 安装 / 卸载、DPAPI 和 Windows 登录自启仍须在 Windows 实机或上述工作流验收**。没有把跨平台单元测试当成已完成 Windows 安装验证。
+当前开发机器是 macOS。Windows 原生构建、安装后的后台和桌面启动、DPAPI 由上述工作流验收；交互式安装 / 卸载和 Windows 登录自启仍须实机验收。没有把跨平台单元测试当成已完成 Windows 安装验证。
 
 技术参考：[Electron NSIS](https://www.electron.build/nsis.html)、[PostgreSQL Windows binaries](https://www.enterprisedb.com/download-postgresql-binaries)、[pgvector Windows 编译](https://github.com/pgvector/pgvector#windows)。

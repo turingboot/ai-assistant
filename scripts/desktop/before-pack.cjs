@@ -4,6 +4,8 @@ const assertNoPrivateConfig = require('./check-package-privacy.cjs');
 module.exports = async context => {
   if (context.electronPlatformName !== 'win32') throw new Error('This installer configuration targets Windows x64 only.');
   const resources = resolve(__dirname, '../../dist/desktop');
+  const { assertBackendDependencies } = await import('../../desktop/dependencies.mjs');
+  await assertBackendDependencies(join(resources, 'backend'));
   await assertNoPrivateConfig(join(resources, 'backend'));
   const manifest = JSON.parse(await readFile(join(resources, 'vendor/manifest.json'), 'utf8'));
   const backend = JSON.parse(await readFile(join(resources, 'backend/BUILD-INFO.json'), 'utf8'));

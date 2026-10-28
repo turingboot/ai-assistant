@@ -40,13 +40,10 @@ jobs:
         run: npm run desktop:smoke
       - name: Build Windows NSIS installer
         run: npm run desktop:package:windows
-      - name: Check packaged resources
-        timeout-minutes: 8
+      - name: Install EXE and test outside the checkout
+        timeout-minutes: 12
         shell: pwsh
-        run: |
-          $env:DESKTOP_SMOKE_RESOURCES = Join-Path $pwd 'dist/installer/win-unpacked/resources'
-          npm run desktop:smoke
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged runtime smoke test failed' }
+        run: ./scripts/desktop/smoke-installed.ps1
       - name: Installer checksum
         shell: pwsh
         run: |

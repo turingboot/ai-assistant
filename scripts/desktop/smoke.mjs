@@ -9,6 +9,7 @@ import { newConfig } from '../../desktop/config.mjs';
 import { DesktopService } from '../../desktop/service.mjs';
 import { delay, run } from '../../desktop/process.mjs';
 import { PrivateDatabase } from '../../desktop/database.mjs';
+import { assertBackendDependencies } from '../../desktop/dependencies.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const resources = process.env.DESKTOP_SMOKE_RESOURCES || join(root, 'dist/desktop');
@@ -18,6 +19,7 @@ const paths = {
   dataDir, backendDir: join(resources, 'backend'), node: resolve(resources, 'vendor', manifest.node),
   pgDir: resolve(resources, 'vendor', manifest.postgres), chrome: resolve(resources, 'vendor', manifest.chrome),
 };
+await assertBackendDependencies(paths.backendDir);
 const config = newConfig({ baseUrl: 'http://127.0.0.1:9/v1', model: 'smoke-test', apiKey: '', shopName: 'Installer smoke test', autoStart: false });
 const service = new DesktopService(paths, state => console.log(`[${state.phase}] ${state.message}`), options => new PrivateDatabase({
   ...options,

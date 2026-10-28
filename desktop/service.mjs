@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { backendEnv } from './config.mjs';
 import { PrivateDatabase } from './database.mjs';
 import { availablePort, run, stopChild } from './process.mjs';
+import { assertBackendDependencies } from './dependencies.mjs';
 
 export class DesktopService {
   constructor(paths, onStatus = () => {}, databaseFactory = options => new PrivateDatabase(options)) {
@@ -23,6 +24,7 @@ export class DesktopService {
       for (const file of [paths.node, paths.chrome, join(paths.backendDir, 'src', 'index.js'), join(paths.backendDir, 'db', 'seed-data.sql')]) {
         if (!existsSync(file)) throw new Error('运行环境不完整，请重新安装应用（数据目录会保留）');
       }
+      await assertBackendDependencies(paths.backendDir);
       await mkdir(join(paths.dataDir, 'logs'), { recursive: true });
       this.database = this.databaseFactory({ dataDir: paths.dataDir, pgDir: paths.pgDir, password: config.dbPassword });
       this.update({ message: '正在启动本地数据库…' });

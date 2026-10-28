@@ -3,6 +3,7 @@ productName: AI Assistant
 asar: true
 npmRebuild: false
 beforePack: ./scripts/desktop/before-pack.cjs
+afterPack: ./scripts/desktop/after-pack.cjs
 directories:
   app: desktop
   output: dist/installer
@@ -16,6 +17,7 @@ files:
   - assets/app-icon.png
   - assets/app-icon.ico
   - assets/app-icon.icns
+  - '!node_modules{,/**/*}'
 extraResources:
   - from: dist/desktop/backend
     to: backend
@@ -23,6 +25,17 @@ extraResources:
       - '**/*'
       - '!node_modules/.cache/**'
       - '!bootstrap.json'
+      - '!**/.env'
+      - '!**/.env.*'
+      - '!**/settings.enc*'
+  # electron-builder skips node_modules at a FileSet's root. Copy its contents
+  # explicitly so the standalone Node backend can resolve its own dependencies.
+  - from: dist/desktop/backend/node_modules
+    to: backend/node_modules
+    filter:
+      - '**/*'
+      - '!.cache{,/**}'
+      - '!.bin{,/**}'
       - '!**/.env'
       - '!**/.env.*'
       - '!**/settings.enc*'
