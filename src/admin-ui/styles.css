@@ -809,3 +809,37 @@ td a { color: var(--accent-text); text-decoration: underline; text-underline-off
 .product-dialog [name="testReportUrl"] { font-size: 12px; }
 .product-description { cursor: help; }
 .product-description-tooltip { max-width: min(560px, calc(100vw - 48px)); max-height: min(420px, calc(100vh - 120px)); overflow: auto; white-space: pre-line; }
+
+/* Admin import assistant: conversation and review stay visible together. */
+.import-assistant-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.import-assistant-chat { min-height: 620px; height: calc(100vh - 210px); max-height: 980px; }
+.import-assistant-chat .chat-log { flex: 1; min-height: 180px; overflow-y: auto; }
+.import-assistant-chat .turn-content { max-width: 100%; }
+.import-assistant-hint { color: var(--muted-foreground); font-size: 12px; line-height: 1.65; display: flex; align-items: center; gap: 6px; }
+.import-assistant-composer { padding: 16px; border-top: 1px solid var(--border); }
+.import-assistant-composer textarea { width: 100%; resize: vertical; }
+.import-assistant-compose-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0; }
+.import-upload-label { position: relative; display: flex; align-items: center; gap: 6px; max-width: 70%; color: var(--muted-foreground); cursor: pointer; font-size: 13px; }
+.import-upload-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-upload-label input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.import-source-label { display: flex; gap: 6px; align-items: center; font-size: 12px; margin-top: 8px; }
+.import-draft-panel { min-width: 0; }
+.import-draft-item { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+.import-draft-item summary { cursor: pointer; overflow-wrap: anywhere; }
+.import-draft-item summary strong { display: block; margin: 6px 0; font-size: 14px; }
+.import-change-kind { color: var(--muted-foreground); font-size: 12px; }
+.import-diff-field h4 { font-size: 12px; font-weight: 600; margin: 12px 0 6px; }
+.import-diff-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.import-diff-values > div { min-width: 0; background: var(--muted); border-radius: 6px; padding: 10px; }
+.import-diff-values span { font-size: 11px; color: var(--muted-foreground); }
+.import-diff-values pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 13px; line-height: 1.65; max-height: 360px; overflow-y: auto; margin: 4px 0 0; }
+.import-confirm { display: grid; gap: 12px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.import-confirm label { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.6; }
+.import-confirm input { margin-top: 4px; }
+.import-result-links { display: flex; gap: 16px; margin-top: 8px; text-decoration: underline; }
+@media (max-width: 1100px) { .import-assistant-grid { grid-template-columns: minmax(0, 1fr); } .import-assistant-chat { height: 620px; } }
+.import-assistant-chat h2 { display: flex; align-items: center; gap: 8px; }
+.import-draft-panel { display: flex; flex-direction: column; min-height: 620px; height: calc(100vh - 210px); max-height: 980px; }
+.import-draft-content { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.import-draft-changes { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
+@media (max-width: 1100px) { .import-draft-panel { height: 720px; } }

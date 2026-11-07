@@ -46,6 +46,8 @@ try {
        FROM information_schema.tables
       WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
         AND table_name <> 'schema_migrations'
+        -- Operator chats, attachments and review drafts stay on the source machine.
+        AND table_name NOT IN ('admin_import_sessions', 'admin_import_drafts')
       ORDER BY table_name`,
   )).rows;
   const dependencies = new Map(tables.map((table) => [table.name, new Set<string>()]));

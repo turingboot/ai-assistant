@@ -467,6 +467,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         ...(adminUsername ? { username: adminUsername } : {}),
         password: adminPassword,
         modelLabel: modelLabel ?? `${config.modelProvider}/${config.model}`,
+        importAssistantModelFor: () => modelFor("admin-import-assistant"),
         channelStatuses: async () => {
           const stored = await listChannelInstances(db);
           const channels: import("./admin/server.js").AdminChannelStatus[] = [{

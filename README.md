@@ -29,4 +29,10 @@ WhatsApp 电商客服/导购 agent。全 TypeScript 单服务:Hono 收 webhook +
 
 Windows 本机部署：安装 Node.js、Docker Desktop 和 Chrome 后，双击根目录 `start-windows.cmd`。首次生成配置，再次启动时自动使用 `db/seed-data.sql` 初始化数据库，并运行后台与本地扫码通道；已有商品时跳过 seed。完整步骤见 [Windows 部署说明](docs/WINDOWS-DEPLOY.md)。
 
-Windows 私有安装包：独立分支提供桌面安装器，内置运行环境、数据库、浏览器和用户 seed，自动沿用网站版的模型与后台配置。使用与构建步骤见 [Windows 安装包说明](docs/WINDOWS-INSTALLER.md)。
+Windows 私有安装包：独立分支提供桌面安装器，内置运行环境、数据库、浏览器和用户 seed，安装后在本机填写模型配置。使用与构建步骤见 [Windows 安装包说明](docs/WINDOWS-INSTALLER.md)。
+
+## AI 导入助手
+
+登录后台后，进入「内容管理 → AI 导入助手」（`/admin/import-assistant`）。描述导入需求，或上传 Excel / CSV / DOCX / PDF / TXT / Markdown；助手会生成商品、FAQ、知识资料的变更预览。可以继续对话修改草稿，核对后点击「确认导入」。每批最多 30 个商品、20 条 FAQ、5 份知识资料；文件最多 10 MB，提取内容最多 6 万字符。扫描 PDF 沿用现有 OCR 环境，未配置 OCR 时需提供文字版资料。
+
+后台助手共用现有模型配置，通过独立的 pi 会话和工具白名单工作，不把写入工具交给 WhatsApp 客服。商品未提供的字段和价格保留；知识库同标题替换全文并更新检索索引。确认时会检查预览后是否有其他修改，整批写入使用事务，重复确认不会重复导入。会话、附件文本及草稿保存在本机数据库，seed 导出排除这些运营记录。启动时自动执行新增的 `018_admin_import_assistant.sql` 迁移。

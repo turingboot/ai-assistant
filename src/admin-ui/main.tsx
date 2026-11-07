@@ -36,6 +36,7 @@ import { Dialog as AlertDialog, DialogClose as AlertDialogCancel, DialogContent 
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { MarkdownMessage } from "./components/markdown-message";
+import { ImportAssistantPage } from "./components/import-assistant";
 import { Progress } from "./components/ui/progress";
 import { Skeleton } from "./components/ui/skeleton";
 import { Textarea } from "./components/ui/textarea";
@@ -71,6 +72,7 @@ const navGroups = [
     items: [
       { href: "/admin/products", label: "产品列表", icon: Package },
       { href: "/admin/import", label: "知识库", icon: FileUp },
+      { href: "/admin/import-assistant", label: "AI 导入助手", icon: Sparkles },
       { href: "/admin/faqs", label: "常见问题", icon: CircleHelp },
     ],
   },
@@ -206,7 +208,7 @@ function useTheme(): [Theme, () => void] {
 function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
   const path = window.location.pathname.replace(/\/$/, "");
   const [theme, toggleTheme] = useTheme();
-  const activeNav = nav.find(({ href }) => path === href || (href !== "/admin/chat" && path.startsWith(href)));
+  const activeNav = nav.find(({ href }) => path === href || (href !== "/admin/chat" && path.startsWith(`${href}/`)));
   return (
     <TooltipProvider delayDuration={300}>
     <div className="console-shell">
@@ -221,7 +223,7 @@ function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
       <aside className="sidebar">
         <nav className="sidebar-nav" aria-label="管理后台导航">
           {navGroups.map((group) => <section className="nav-group" key={group.label}><p className="nav-title">{group.label}</p>{group.items.map(({ href, label, icon: Icon }) => (
-            <a key={href} href={href} className={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "nav-link active" : "nav-link"} aria-current={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "page" : undefined}>
+            <a key={href} href={href} className={path === href || (href !== "/admin/chat" && path.startsWith(`${href}/`)) ? "nav-link active" : "nav-link"} aria-current={path === href || (href !== "/admin/chat" && path.startsWith(`${href}/`)) ? "page" : undefined}>
               <Icon /><span>{label}</span>
             </a>
           ))}</section>)}
@@ -1214,6 +1216,7 @@ function App(): React.JSX.Element {
     if (path === "/admin/login") return <LoginPage />;
     if (path === "/admin/products") return <ProductsPage />;
     if (path === "/admin/import") return <ImportPage />;
+    if (path === "/admin/import-assistant") return <Shell><ImportAssistantPage /></Shell>;
     if (path === "/admin/products/price-review" || path === "/admin/products/price-review/by-document") return <PriceReviewPage />;
     if (path === "/admin/products/price-pdf") return <PricePdfImportPage />;
     if (path === "/admin/products/price-pdf/review") return <PricePdfReviewPage />;

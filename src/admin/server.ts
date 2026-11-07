@@ -53,6 +53,7 @@ import type { ExtractedPrice } from "../domain/priceReview.js";
 import { analyzeDocument, confirmDocumentFacts, getDocumentAnalysis, listDocumentFactsForReview, saveDocumentAnalysis } from "../domain/postgres/documentFacts.js";
 import { errorBox, escapeHtml, layout, okBox } from "./views.js";
 import { createChatRoutes, type ChatBackend } from "./chat.js";
+import { createImportAssistantRoutes, type ImportAssistantOptions } from "./importAssistant.js";
 import { discardPricePdfDraft, importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
 import { formatPriceValidationIssue, getAdminPriceVersion, getAdminPriceVersionItem, getPriceVersionDiff, getPriceVersionValidationIssues, listAdminPriceVersionItems, normalizePriceVersionSku, publishPriceVersion, refreshPriceVersionValidation } from "../domain/postgres/priceVersions.js";
 import type { ProductDescriptionService } from "./productDescriptions.js";
@@ -64,6 +65,7 @@ export interface AdminOptions {
   username?: string;
   /** 调试对话后端;不传则不挂载 /admin/chat */
   chat?: ChatBackend;
+  importAssistantModelFor?: ImportAssistantOptions["modelFor"];
   /** 显示在调试页上的模型标识 */
   modelLabel?: string;
   onSettingsUpdated?(): void;
@@ -250,6 +252,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/ui", (c) => c.redirect(chat ? "/admin/chat" : "/admin/products", 302));
   app.get("/admin/products", (c) => renderReactAdmin(c));
   app.get("/admin/import", (c) => renderReactAdmin(c));
+  app.get("/admin/import-assistant", (c) => renderReactAdmin(c));
   app.get("/admin/products/price-review", (c) => renderReactAdmin(c));
   app.get("/admin/products/price-review/by-document", (c) => renderReactAdmin(c));
   app.get("/admin/products/price-pdf", (c) => renderReactAdmin(c));
@@ -257,6 +260,36 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/faqs", (c) => renderReactAdmin(c));
   app.get("/admin/escalations", (c) => renderReactAdmin(c));
   app.get("/admin/settings", (c) => renderReactAdmin(c));
+
+  if (options.importAssistantModelFor) {
+    app.route("/", createImportAssistantRoutes({
+      db, modelLabel, modelFor: options.importAssistantModelFor,
+      afterApply: async (result) => {
+        const warnings: string[] = [];
+        if (result.productCodes.length) {
+          try { await onCatalogChanged?.(result.productCodes); }
+          catch { warnings.push("商品已导入，检索索引更新失败，请稍后重建。"); }
+        }
+        for (const id of result.documentIds) {
+          if (!options.knowledgeIndex) continue;
+          try { await options.knowledgeIndex.indexDocument(id); }
+          catch {
+            await options.knowledgeIndex.queue.enqueue(id, "AI 导入后索引失败，等待重试").catch(() => undefined);
+            warnings.push(`知识资料 #${id} 已导入，向量索引等待重试。`);
+          }
+        }
+        for (const id of result.faqIds) {
+          if (!options.faqIndex) continue;
+          try { await indexFaq(db, id, options.faqIndex.provider, options.faqIndex.semanticIndex); }
+          catch { warnings.push(`FAQ #${id} 已导入，向量索引暂未更新。`); }
+        }
+        if (result.documentIds.length || result.faqIds.length) options.onKnowledgeChanged?.();
+        return warnings;
+      },
+    }));
+  } else {
+    app.all("/admin/api/import-assistant/*", (c) => c.json({ error: "请先配置 AI 模型后使用导入助手" }, 503));
+  }
 
   app.get("/admin/api/products", async (c) => {
     const list = parseAdminListQuery((key) => c.req.query(key), { sort: "code", order: "asc" });

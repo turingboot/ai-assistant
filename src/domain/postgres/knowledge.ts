@@ -12,11 +12,15 @@ import type { AsyncSemanticIndex } from "./semanticIndex.js";
 import type { StoredDocumentAnalysis } from "../documentFacts.js";
 
 export async function importKnowledgeDocument(db: PostgresDatabase, input: { scope: KnowledgeScope; title: string; content: string }): Promise<number> {
+  return db.withTransaction((client) => importKnowledgeDocumentWithin(client, input));
+}
+
+/** Used by batch imports whose caller owns the transaction. */
+export async function importKnowledgeDocumentWithin(client: SqlClient, input: { scope: KnowledgeScope; title: string; content: string }): Promise<number> {
   const title = input.title.trim();
   const content = input.content.trim();
   if (!title || !content) throw new Error("Knowledge title and content are required");
   const now = Date.now();
-  return db.withTransaction(async (client) => {
     const existing = (await client.query<{ id: string }>("SELECT id FROM knowledge_documents WHERE scope = $1 AND title = $2", [input.scope, title])).rows[0];
     const documentId = existing ? Number(existing.id) : Number((await client.query<{ id: string }>(`INSERT INTO knowledge_documents
       (scope, title, content, status, created_at, updated_at) VALUES ($1, $2, $3, 'active', $4, $4) RETURNING id`, [input.scope, title, content, now])).rows[0]!.id);
@@ -46,7 +50,6 @@ export async function importKnowledgeDocument(db: PostgresDatabase, input: { sco
       for (const tag of chunk.tags) await client.query("INSERT INTO knowledge_chunk_tags (chunk_id, tag_type, tag_value) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [chunkId, tag.type, tag.value]);
     }
     return documentId;
-  });
 }
 
 /**
