@@ -1162,7 +1162,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       <div class="card"><table><tr><th>资料名称</th><th>状态</th><th>最近更新</th><th></th></tr>${rows || '<tr><td colspan="4" class="empty">还没有导入资料。</td></tr>'}</table></div>
       <div class="card"><h2>导入资料</h2><form method="post" action="${current}" enctype="multipart/form-data">
         <label>资料名称</label><input name="title" placeholder="例如：2026 退换货政策" required>
-        <label>选择文件</label><input type="file" name="file" accept=".txt,.md,.csv,.xlsx,.xls,.pdf,.docx">
+        <label>选择文件</label><input type="file" name="file" accept=".txt,.md,.csv,.xlsx,.xls,.pdf,.doc,.docx">
         <div class="hint">支持 PDF、Word、TXT、Markdown、CSV 和 Excel。产品资料中的清晰价格表可生成待确认报价，确认前不会影响客户报价。</div>
         <label>或直接粘贴资料内容</label><textarea name="content" placeholder="粘贴政策、产品说明或售后资料"></textarea>
         <button type="submit">导入并立即生效</button>
@@ -1228,7 +1228,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         }
       });
     </script>`;
-    return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form id="import-form" method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit" id="import-submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>${script}`);
+    return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form id="import-form" method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit" id="import-submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>${script}`);
   };
   app.post("/admin/import", async (c) => {
     try {

@@ -88,7 +88,7 @@ export function ImportAssistantPage(): React.JSX.Element {
     {state?.warnings?.map((warning) => <Alert key={warning}><AlertDescription>{warning}</AlertDescription></Alert>)}
     <div className="import-assistant-grid">
       <Card className="panel chat-panel import-assistant-chat">
-        <CardHeader><CardTitle><Bot size={18} /> 与导入助手对话</CardTitle><p className="import-assistant-hint">{state?.modelLabel || "正在连接…"} · 支持文字、Excel、CSV、Word、PDF</p></CardHeader>
+        <CardHeader><CardTitle><Bot size={18} /> 与导入助手对话</CardTitle><p className="import-assistant-hint">{state?.modelLabel || "正在连接…"} · 支持文字、Excel、CSV、Word（.doc / .docx）、PDF</p></CardHeader>
         <CardContent className="chat-log" role="log" aria-live="polite">
           {state?.messages.length === 0 && <div className="empty-state"><div className="empty-state-mark"><FileUp /></div><strong>把整理资料的工作交给助手</strong><span>例如：“按 SKU 补充商品描述，原价格保留；把配送政策整理成 FAQ。”</span></div>}
           {state?.messages.map((turn, index) => <article className={`chat-turn ${turn.role === "user" ? "customer" : "bot"}`} key={index}><div className="turn-content"><div className="turn-label">{turn.role === "user" ? "管理员" : "导入助手"}</div><div className="turn-bubble">{turn.role === "assistant" ? <MarkdownMessage text={turn.text} /> : turn.text}{turn.source && <div className="import-source-label"><FileUp size={14} /> {turn.source.filename}</div>}</div></div></article>)}
@@ -96,7 +96,7 @@ export function ImportAssistantPage(): React.JSX.Element {
         </CardContent>
         <form className="import-assistant-composer" onSubmit={(event) => void send(event)}>
           <Textarea aria-label="导入需求" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="描述需要导入或修改的内容，也可以继续补充、调整草稿…" rows={3} maxLength={12000} disabled={processing || !state} />
-          <div className="import-assistant-compose-actions"><label className="import-upload-label"><FileUp size={16} /><span>{file ? file.name : "上传资料"}</span><input ref={fileInput} aria-label="上传资料" type="file" accept=".xlsx,.xls,.csv,.docx,.pdf,.txt,.md" disabled={processing || !state} onChange={(e) => { const selected = e.target.files?.[0]; if (selected && selected.size > 10 * 1024 * 1024) { setError("文件不能超过 10 MB"); e.target.value = ""; setFile(undefined); } else { setFile(selected); setError(""); } }} /></label><Button type="submit" disabled={processing || !state || (!message.trim() && !file)}><SendHorizontal size={16} />发送</Button></div>
+          <div className="import-assistant-compose-actions"><label className="import-upload-label"><FileUp size={16} /><span>{file ? file.name : "上传资料"}</span><input ref={fileInput} aria-label="上传资料" type="file" accept=".xlsx,.xls,.csv,.doc,.docx,.pdf,.txt,.md" disabled={processing || !state} onChange={(e) => { const selected = e.target.files?.[0]; if (selected && selected.size > 10 * 1024 * 1024) { setError("文件不能超过 10 MB"); e.target.value = ""; setFile(undefined); } else { setFile(selected); setError(""); } }} /></label><Button type="submit" disabled={processing || !state || (!message.trim() && !file)}><SendHorizontal size={16} />发送</Button></div>
           <p className="import-assistant-hint">单个文件最多 10 MB、提取文字最多 6 万字符。每条消息可附一个文件。</p>
         </form>
       </Card>

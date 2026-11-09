@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readFile } from "node:fs/promises";
 import * as XLSX from "xlsx";
 import type { Database } from "../../src/db/database.js";
 import { createPostgresTestDatabase } from "../helpers/postgres.js";
@@ -145,4 +146,31 @@ describe("admin import assistant", () => {
       { sheet: "FAQ", rows: [{ 问题: "如何发货", 答案: "提供单号" }] },
     ]);
   });
+
+  it.each(["doc", "docx"])("reads Word .%s and revises packaging knowledge without changing SKU prices", async (extension) => {
+    const priceRules = [{ minQty: 1, maxQty: null, unitPriceMinor: 5000, currency: "USD", moq: null }];
+    const product = await upsertProduct(db, { code: "TEST-VIAL", name: "Test vial", spec: "5mg × 10 vials", priceRules });
+    if (!product.ok) throw new Error("Unable to create fixture product");
+    const knowledgeId = await importKnowledgeDocument(db, { scope: "general", title: "包装规则", content: "普通 vials：10 根一盒。发货后提供物流单号。" });
+    const revised = "普通 vials：10 根一盒；双腔卡式瓶：100 根一盒。双腔价格是普通 vials 的 2 倍；计价口径待确认，不用于直接报价。发货后提供物流单号。";
+    const faux = createFauxBrainModel();
+    const sessionId = await createImportSession(db);
+    faux.setScript([
+      faux.toolCall("read_import_source", {}),
+      faux.toolCall("lookup_existing_data", { query: "包装", knowledgeId }),
+      faux.toolCall("prepare_import", { ...empty, documents: [{ title: "包装规则", content: revised }] }),
+      faux.text("知识草稿已准备好，商品价格保持不变。2 倍是指每根还是每盒？"),
+    ]);
+    const buffer = await readFile(new URL(`../fixtures/word-import/packaging.${extension}`, import.meta.url));
+    await sendImportMessage({ db, modelFor: () => faux, modelLabel: "faux" }, sessionId, "补充包装知识，先不要修改商品价格。", new File([new Uint8Array(buffer)], `packaging.${extension}`));
+    const state = await getImportSession(db, sessionId);
+    expect(state.messages[0]?.source?.content).toContain("100 根一盒");
+    expect(state.draft?.changes).toHaveLength(1);
+    expect(state.draft?.changes[0]).toMatchObject({ kind: "document", before: { id: knowledgeId } });
+    expect((await getKnowledgeDocument(db, knowledgeId))?.content).not.toContain("双腔");
+    await applyImportDraft(db, sessionId, state.draft!.id);
+    expect((await getKnowledgeDocument(db, knowledgeId))?.content).toBe(revised);
+    expect(await getPriceRules(db, product.productId)).toEqual(priceRules);
+    expect((await getProductByCode(db, "TEST-VIAL"))?.spec).toBe("5mg × 10 vials");
+  }, 20000);
 });

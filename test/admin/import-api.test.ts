@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readFile } from "node:fs/promises";
 import { createAdminApp } from "../../src/admin/server.js";
 import type { Database } from "../../src/db/database.js";
 import { createPostgresTestDatabase } from "../helpers/postgres.js";
@@ -46,5 +47,32 @@ describe("knowledge import API", () => {
       body: new FormData(),
     });
     expect(upload.status).toBe(404);
+  });
+
+  it.each(["doc", "docx"])("imports Word .%s paragraphs and tables as searchable knowledge", async (extension) => {
+    const app = await createAdminApp({ db, password });
+    const body = new FormData();
+    const buffer = await readFile(new URL(`../fixtures/word-import/packaging.${extension}`, import.meta.url));
+    body.set("file", new File([new Uint8Array(buffer)], `packaging.${extension}`));
+    const upload = await app.request("/admin/api/imports", { method: "POST", headers: { authorization }, body });
+    expect(upload.status).toBe(200);
+    const result = await upload.json() as { type: string; documentId: number };
+    expect(result.type).toBe("knowledge");
+    const detail = await app.request(`/admin/api/imports/${result.documentId}`, { headers: { authorization } });
+    const { document } = await detail.json() as { document: { content: string; analysis: { sourceType: string } } };
+    for (const text of ["普通 vials", "双腔卡式瓶", "10 根一盒", "100 根一盒", "计价尚待确认"]) expect(document.content).toContain(text);
+    expect(document.analysis.sourceType).toBe(extension);
+    expect((await db.query("SELECT id FROM knowledge_chunks WHERE document_id = $1", [result.documentId])).rowCount).toBeGreaterThan(0);
+    expect((await db.query("SELECT id FROM products")).rowCount).toBe(0);
+  });
+
+  it.each(["doc", "docx"])("rejects invalid Word .%s without creating a knowledge record", async (extension) => {
+    const app = await createAdminApp({ db, password });
+    const body = new FormData();
+    body.set("file", new File(["not a Word file"], `broken.${extension}`));
+    const upload = await app.request("/admin/api/imports", { method: "POST", headers: { authorization }, body });
+    expect(upload.status).toBe(400);
+    expect(await upload.json()).toMatchObject({ errors: [expect.stringContaining("无法读取 Word")] });
+    expect((await db.query("SELECT id FROM knowledge_documents")).rowCount).toBe(0);
   });
 });
