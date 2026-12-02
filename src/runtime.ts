@@ -116,16 +116,6 @@ class DeferredOutboundError extends Error {
   }
 }
 
-const OUTBOUND_JOB_POLL_MS = 15_000;
-const OUTBOUND_AMBIGUOUS_RETRY_HOLD_MS = CUSTOMER_SERVICE_WINDOW_MS;
-
-class DeferredOutboundError extends Error {
-  constructor() {
-    super("outbound reply is safely queued but not yet delivered");
-    this.name = "DeferredOutboundError";
-  }
-}
-
 interface RuntimeSemanticSearch {
   index: AsyncSemanticIndex;
   provider: EmbeddingProvider;
