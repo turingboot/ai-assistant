@@ -189,6 +189,7 @@ function navGroup(label: string, rootLabel: string, href: string, children: Read
 export function layout(title: string, current: string, body: string): string {
   const nav = [
     navLink("/admin/chat", "调试对话", current, "chat"),
+    navLink("/admin/import-assistant", "AI 导入助手", current, "import"),
     navGroup("产品与价格", "产品列表", "/admin/products", [
       ["/admin/import", "知识库"],
     ], current),

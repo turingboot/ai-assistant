@@ -1,0 +1,61 @@
+appId: com.aiassistant.desktop
+productName: AI Assistant
+asar: true
+npmRebuild: false
+beforePack: ./scripts/desktop/before-pack.cjs
+afterPack: ./scripts/desktop/after-pack.cjs
+directories:
+  app: desktop
+  output: dist/installer
+files:
+  - '*.mjs'
+  - '*.cjs'
+  - '*.html'
+  - '*.css'
+  - '*.js'
+  - package.json
+  - assets/app-icon.png
+  - assets/app-icon.ico
+  - assets/app-icon.icns
+  - '!node_modules{,/**/*}'
+extraResources:
+  - from: dist/desktop/backend
+    to: backend
+    filter:
+      - '**/*'
+      - '!node_modules/.cache/**'
+      - '!bootstrap.json'
+      - '!**/.env'
+      - '!**/.env.*'
+      - '!**/settings.enc*'
+  # electron-builder skips node_modules at a FileSet's root. Copy its contents
+  # explicitly so the standalone Node backend can resolve its own dependencies.
+  - from: dist/desktop/backend/node_modules
+    to: backend/node_modules
+    filter:
+      - '**/*'
+      - '!.cache{,/**}'
+      - '!.bin{,/**}'
+      - '!**/.env'
+      - '!**/.env.*'
+      - '!**/settings.enc*'
+  - from: dist/desktop/vendor
+    to: vendor
+win:
+  icon: desktop/assets/app-icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: '${productName}-Setup-${version}-${arch}.${ext}'
+nsis:
+  installerIcon: desktop/assets/app-icon.ico
+  uninstallerIcon: desktop/assets/app-icon.ico
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  installerLanguages: [zh_CN, en_US]

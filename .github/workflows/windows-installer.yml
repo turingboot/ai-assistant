@@ -1,0 +1,71 @@
+name: Windows desktop installer
+
+# Build manually; the bundled seed contains the owner's business data.
+on:
+  workflow_dispatch:
+    inputs:
+      full_validation:
+        description: '运行完整测试（较慢；默认仅打包供下载测试）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+          cache: npm
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install build dependencies
+        run: npm ci
+      - name: Check TypeScript
+        if: ${{ inputs.full_validation }}
+        run: npm run typecheck
+      - name: Test desktop lifecycle and configuration
+        if: ${{ inputs.full_validation }}
+        run: npm run test:desktop
+      - name: Prepare backend and seed without credentials
+        run: npm run desktop:prepare
+      - name: Bundle Node, PostgreSQL, pgvector and Chrome
+        # Keep the runner's PowerShell 7 module paths and host together.
+        shell: pwsh
+        run: ./scripts/desktop/vendor-windows.ps1
+      - name: Smoke test bundled database, seed, browser and backend
+        if: ${{ inputs.full_validation }}
+        timeout-minutes: 8
+        run: npm run desktop:smoke
+      - name: Build Windows NSIS installer
+        run: npm run desktop:package:windows
+      - name: Install EXE and test outside the checkout
+        if: ${{ inputs.full_validation }}
+        timeout-minutes: 12
+        shell: pwsh
+        run: ./scripts/desktop/smoke-installed.ps1
+      - name: Installer checksum
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/installer/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content "$($_.FullName).sha256" -Encoding Ascii
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-assistant-windows-x64
+          path: |
+            dist/installer/*.exe
+            dist/installer/*.sha256
+          if-no-files-found: error
+          retention-days: 7

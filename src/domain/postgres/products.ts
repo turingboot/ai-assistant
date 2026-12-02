@@ -83,7 +83,7 @@ export async function upsertProduct(db: PostgresDatabase, input: ProductInput, p
 }
 
 /** Same write, but the caller owns the transaction. */
-export async function upsertProductWithin(client: SqlClient, input: ProductInput, publish: PricePublishContext = {}): Promise<UpsertResult> {
+export async function upsertProductWithin(client: SqlClient, input: ProductInput, publish: PricePublishContext = {}, options: { inheritDescription?: boolean } = {}): Promise<UpsertResult> {
   const errors: string[] = [];
   if (!input.code?.trim()) errors.push("Product code is required");
   if (!input.name?.trim()) errors.push("Product name is required");
@@ -104,7 +104,7 @@ export async function upsertProductWithin(client: SqlClient, input: ProductInput
     "SELECT name, description FROM products WHERE description IS NOT NULL AND btrim(description) <> ''",
   )).rows.filter((row) => normalizeProductName(row.name) === normalizedName);
   const uniqueDescriptions = [...new Set(existingDescriptions.map((row) => row.description.trim()))];
-  const storedDescription = input.description?.trim() || (uniqueDescriptions.length === 1 ? uniqueDescriptions[0] : null);
+  const storedDescription = input.description?.trim() || (options.inheritDescription !== false && uniqueDescriptions.length === 1 ? uniqueDescriptions[0] : null);
   const previous = (await client.query<{ name: string }>("SELECT name FROM products WHERE code = $1", [code])).rows[0];
   const product = (await client.query<{ id: string }>(`INSERT INTO products
       (code, name, description, spec, image_url, test_report_url, attrs, created_at, updated_at)

@@ -1,0 +1,10 @@
+{
+  "name": "ai-assistant-desktop",
+  "productName": "AI Assistant",
+  "version": "0.1.2",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "description": "本地 WhatsApp AI 客服",
+  "author": "AI Assistant"
+}

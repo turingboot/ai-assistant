@@ -53,6 +53,7 @@ import type { ExtractedPrice } from "../domain/priceReview.js";
 import { analyzeDocument, confirmDocumentFacts, getDocumentAnalysis, listDocumentFactsForReview, saveDocumentAnalysis } from "../domain/postgres/documentFacts.js";
 import { errorBox, escapeHtml, layout, okBox } from "./views.js";
 import { createChatRoutes, type ChatBackend } from "./chat.js";
+import { createImportAssistantRoutes, type ImportAssistantOptions } from "./importAssistant.js";
 import { discardPricePdfDraft, importPricePdf, reparseStoredPricePdf } from "./pricePdfImport.js";
 import { formatPriceValidationIssue, getAdminPriceVersion, getAdminPriceVersionItem, getPriceVersionDiff, getPriceVersionValidationIssues, listAdminPriceVersionItems, normalizePriceVersionSku, publishPriceVersion, refreshPriceVersionValidation } from "../domain/postgres/priceVersions.js";
 import type { ProductDescriptionService } from "./productDescriptions.js";
@@ -64,6 +65,7 @@ export interface AdminOptions {
   username?: string;
   /** 调试对话后端;不传则不挂载 /admin/chat */
   chat?: ChatBackend;
+  importAssistantModelFor?: ImportAssistantOptions["modelFor"];
   /** 显示在调试页上的模型标识 */
   modelLabel?: string;
   onSettingsUpdated?(): void;
@@ -88,7 +90,7 @@ export interface AdminOptions {
 }
 
 export interface AdminChannelStatus {
-  channel: "meta" | "evolution";
+  channel: "meta" | "evolution" | "whatsapp-web";
   accountId: string;
   label: string;
   configured: boolean;
@@ -163,7 +165,7 @@ function multilineHtml(value: unknown): string {
 function normalizeConversationResetKey(raw: string): string | undefined {
   const phone = raw.replace(/[+\s()-]/gu, "");
   if (/^\d{6,20}$/u.test(phone)) return phone;
-  if (/^evolution:[^:\s]{1,120}:[^\s]{3,240}$/u.test(raw)) return raw;
+  if (/^(?:evolution|whatsapp-web):[^:\s]{1,120}:[^\s]{3,240}$/u.test(raw)) return raw;
   return undefined;
 }
 
@@ -235,14 +237,14 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.use(
     "/admin/ui/assets/*",
     serveStatic({
-      root: "./public",
+      root: process.env.APP_RESOURCE_DIR ? `${process.env.APP_RESOURCE_DIR}/public` : "./public",
       rewriteRequestPath: (path) => path.replace(/^\/admin\/ui/, "/admin-ui"),
     }),
   );
   app.use(
     "/admin/chat/assets/*",
     serveStatic({
-      root: "./public",
+      root: process.env.APP_RESOURCE_DIR ? `${process.env.APP_RESOURCE_DIR}/public` : "./public",
       rewriteRequestPath: (path) => path.replace(/^\/admin\/chat/, "/admin-ui"),
     }),
   );
@@ -250,6 +252,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/ui", (c) => c.redirect(chat ? "/admin/chat" : "/admin/products", 302));
   app.get("/admin/products", (c) => renderReactAdmin(c));
   app.get("/admin/import", (c) => renderReactAdmin(c));
+  app.get("/admin/import-assistant", (c) => renderReactAdmin(c));
   app.get("/admin/products/price-review", (c) => renderReactAdmin(c));
   app.get("/admin/products/price-review/by-document", (c) => renderReactAdmin(c));
   app.get("/admin/products/price-pdf", (c) => renderReactAdmin(c));
@@ -257,6 +260,36 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
   app.get("/admin/faqs", (c) => renderReactAdmin(c));
   app.get("/admin/escalations", (c) => renderReactAdmin(c));
   app.get("/admin/settings", (c) => renderReactAdmin(c));
+
+  if (options.importAssistantModelFor) {
+    app.route("/", createImportAssistantRoutes({
+      db, modelLabel, modelFor: options.importAssistantModelFor,
+      afterApply: async (result) => {
+        const warnings: string[] = [];
+        if (result.productCodes.length) {
+          try { await onCatalogChanged?.(result.productCodes); }
+          catch { warnings.push("商品已导入，检索索引更新失败，请稍后重建。"); }
+        }
+        for (const id of result.documentIds) {
+          if (!options.knowledgeIndex) continue;
+          try { await options.knowledgeIndex.indexDocument(id); }
+          catch {
+            await options.knowledgeIndex.queue.enqueue(id, "AI 导入后索引失败，等待重试").catch(() => undefined);
+            warnings.push(`知识资料 #${id} 已导入，向量索引等待重试。`);
+          }
+        }
+        for (const id of result.faqIds) {
+          if (!options.faqIndex) continue;
+          try { await indexFaq(db, id, options.faqIndex.provider, options.faqIndex.semanticIndex); }
+          catch { warnings.push(`FAQ #${id} 已导入，向量索引暂未更新。`); }
+        }
+        if (result.documentIds.length || result.faqIds.length) options.onKnowledgeChanged?.();
+        return warnings;
+      },
+    }));
+  } else {
+    app.all("/admin/api/import-assistant/*", (c) => c.json({ error: "请先配置 AI 模型后使用导入助手" }, 503));
+  }
 
   app.get("/admin/api/products", async (c) => {
     const list = parseAdminListQuery((key) => c.req.query(key), { sort: "code", order: "asc" });
@@ -1129,7 +1162,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       <div class="card"><table><tr><th>资料名称</th><th>状态</th><th>最近更新</th><th></th></tr>${rows || '<tr><td colspan="4" class="empty">还没有导入资料。</td></tr>'}</table></div>
       <div class="card"><h2>导入资料</h2><form method="post" action="${current}" enctype="multipart/form-data">
         <label>资料名称</label><input name="title" placeholder="例如：2026 退换货政策" required>
-        <label>选择文件</label><input type="file" name="file" accept=".txt,.md,.csv,.xlsx,.xls,.pdf,.docx">
+        <label>选择文件</label><input type="file" name="file" accept=".txt,.md,.csv,.xlsx,.xls,.pdf,.doc,.docx">
         <div class="hint">支持 PDF、Word、TXT、Markdown、CSV 和 Excel。产品资料中的清晰价格表可生成待确认报价，确认前不会影响客户报价。</div>
         <label>或直接粘贴资料内容</label><textarea name="content" placeholder="粘贴政策、产品说明或售后资料"></textarea>
         <button type="submit">导入并立即生效</button>
@@ -1195,7 +1228,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         }
       });
     </script>`;
-    return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form id="import-form" method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit" id="import-submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>${script}`);
+    return layout("统一资料导入", "/admin/import", `${errorBox(errors)}${okBox(notice)}<div class="card"><h2>统一资料导入</h2><p class="hint">明确价格表进入人工审核；其他资料会进入下方列表，并按内容分块建立检索索引。</p><form id="import-form" method="post" action="/admin/import" enctype="multipart/form-data"><label>文件</label><input type="file" name="file" accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.xls" required><label>普通资料标题（可选）</label><input name="title"><button type="submit" id="import-submit">开始导入</button></form></div><div class="card"><h2>已导入资料</h2><form method="get" action="/admin/import" class="search-form"><label for="import-search">搜索资料</label><input id="import-search" name="q" value="${escapeHtml(query)}" placeholder="资料名称或内容"><button type="submit">搜索</button>${query ? '<a class="cancel-link" href="/admin/import">清除</a>' : ""}</form><table><tr><th>资料名称</th><th>真实状态</th><th>最近更新</th><th>操作</th></tr>${rows || '<tr><td colspan="4" class="empty">没有匹配的普通资料。</td></tr>'}</table>${pagination}</div>${script}`);
   };
   app.post("/admin/import", async (c) => {
     try {

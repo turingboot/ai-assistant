@@ -76,7 +76,7 @@ if (!process.env.DATABASE_URL) {
 }
 
 const force = process.env.FORCE_SEED === "1" || process.env.FORCE_SEED === "true";
-const seedPath = resolve("db", "seed-data.sql");
+const seedPath = resolve(process.env.APP_RESOURCE_DIR || ".", "db", "seed-data.sql");
 const db = await createPostgresDb(process.env.DATABASE_URL);
 
 try {
@@ -125,7 +125,9 @@ try {
 
   console.log(`Importing ${seedPath} (${(rawSql.length / 1024 / 1024).toFixed(1)} MiB)...`);
   const started = Date.now();
-  await db.query(sql);
+  // A failed/terminated first import must leave an empty database so the next
+  // desktop launch can retry; partial products would otherwise skip the seed.
+  await db.withTransaction(async (client) => { await client.query(sql); });
   await db.query("SELECT pg_catalog.set_config('search_path', 'public', false)");
 
   const after = (

@@ -54,7 +54,7 @@ export interface StoredDocumentAnalysis {
   documentType: DocumentType;
   extractionStatus: ExtractionStatus;
   sourceFilename: string | null;
-  sourceType: "native_pdf" | "ocr_pdf" | "baidu_ocr_pdf" | "docx" | "text" | "manual";
+  sourceType: "native_pdf" | "ocr_pdf" | "baidu_ocr_pdf" | "doc" | "docx" | "text" | "manual";
   summary: string;
   createdAt: number;
   updatedAt: number;

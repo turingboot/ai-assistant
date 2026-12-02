@@ -14,9 +14,11 @@ import { createInterface } from "node:readline/promises";
 import "dotenv/config";
 import { loadOpenAiCompatProvider, parseModel } from "../src/config.js";
 import { createPostgresDb } from "../src/db/postgres.js";
-import { createBrainSession, type BrainSession } from "../src/brain/agent.js";
+import { createBrainSession } from "../src/brain/agent.js";
 import { resolveModel } from "../src/brain/model.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
+import { createCustomerRuntimeExtension } from "../src/brain/pi/customerRuntimeExtension.js";
+import { createCustomerTurnRunner, type CustomerTurnRunner } from "../src/brain/turnRunner.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";
 import { getSetting } from "../src/domain/postgres/settings.js";
 
@@ -42,49 +44,26 @@ const systemPrompt = buildSystemPrompt({
   shopName: await getSetting(db, "shopName"),
 });
 
-async function newSession(): Promise<BrainSession> {
-  const brain = await createBrainSession({
+async function newSession(): Promise<CustomerTurnRunner> {
+  return createCustomerTurnRunner({
     waId,
-    model,
-    modelRuntime,
-    systemPrompt,
-    tools: createCustomerTools({ db, waId }),
+    db,
+    throwOnModelError: true,
+    createSession: async ({ observer }) => {
+      const brain = await createBrainSession({
+        waId,
+        model,
+        modelRuntime,
+        systemPrompt,
+        tools: createCustomerTools({ db, waId }),
+        extensionFactories: [createCustomerRuntimeExtension({ db, waId, observer })],
+      });
+      return { brain };
+    },
   });
-
-  // 把工具调用打出来,便于理解模型的决策过程
-  brain.session.subscribe((event: { type: string; toolName?: string; isError?: boolean }) => {
-    if (event.type === "tool_execution_start") {
-      console.log(`\x1b[90m  · 调用工具 ${event.toolName}\x1b[0m`);
-    }
-    if (event.type === "tool_execution_end" && event.isError) {
-      console.log(`\x1b[31m  · 工具出错\x1b[0m`);
-    }
-  });
-
-  return brain;
 }
 
-function lastAssistantText(messages: readonly unknown[]): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i] as { role?: string; content?: unknown };
-    if (message?.role !== "assistant") continue;
-    const content = message.content;
-    if (typeof content === "string") return content;
-    if (Array.isArray(content)) {
-      const text = content
-        .filter((b): b is { type: string; text: string } => {
-          const block = b as { type?: string; text?: unknown };
-          return block?.type === "text" && typeof block.text === "string";
-        })
-        .map((b) => b.text)
-        .join("");
-      if (text.trim()) return text;
-    }
-  }
-  return "(无回复)";
-}
-
-let brain = await newSession();
+let runner = await newSession();
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 
 console.log(`\n\x1b[1m客服对话调试\x1b[0m  数据库 PostgreSQL  模型 ${modelLabel}  客户号 ${waId}`);
@@ -96,23 +75,24 @@ for (;;) {
   if (!input) continue;
   if (input === "/quit") break;
   if (input === "/new") {
-    brain.dispose();
-    brain = await newSession();
+    runner.dispose();
+    runner = await newSession();
     console.log("\x1b[90m(已重开会话)\x1b[0m\n");
     continue;
   }
 
-  const started = Date.now();
   try {
-    await brain.session.prompt(input);
-    const reply = lastAssistantText(brain.session.agent.state.messages);
-    console.log(`\x1b[32m客服 >\x1b[0m ${reply}`);
-    console.log(`\x1b[90m       (${Date.now() - started}ms)\x1b[0m\n`);
+    const outcome = await runner.run(input);
+    for (const tool of outcome.tools) {
+      console.log(`${tool.isError ? "\x1b[31m" : "\x1b[90m"}  · 调用工具 ${tool.toolName}${tool.isError ? "（失败）" : ""}\x1b[0m`);
+    }
+    console.log(`\x1b[32m客服 >\x1b[0m ${outcome.reply}`);
+    console.log(`\x1b[90m       (${outcome.ms}ms)\x1b[0m\n`);
   } catch (error) {
     console.error(`\x1b[31m出错:${error instanceof Error ? error.message : String(error)}\x1b[0m\n`);
   }
 }
 
-brain.dispose();
+runner.dispose();
 rl.close();
 await db.close();

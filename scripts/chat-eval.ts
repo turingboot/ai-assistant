@@ -27,9 +27,11 @@ import type { Database } from "../src/db/database.js";
 import { createBrainSession } from "../src/brain/agent.js";
 import { resolveModel } from "../src/brain/model.js";
 import { createCustomerTools } from "../src/brain/tools/index.js";
+import { createCustomerRuntimeExtension } from "../src/brain/pi/customerRuntimeExtension.js";
+import { createCustomerTurnRunner } from "../src/brain/turnRunner.js";
 import { buildSystemPrompt } from "../src/brain/prompt.js";
 import { getSetting } from "../src/domain/postgres/settings.js";
-import { listProducts, getPriceRules } from "../src/domain/postgres/products.js";
+import { listProducts, getPriceRules, productFamilyKey } from "../src/domain/postgres/products.js";
 import { listFaqs } from "../src/domain/postgres/faqs.js";
 import { listDocumentFacts } from "../src/domain/postgres/documentFacts.js";
 import { listEscalations } from "../src/domain/postgres/escalations.js";
@@ -118,6 +120,18 @@ async function loadCorpus(db: Database): Promise<Corpus> {
     faqs: (await listFaqs(db, { limit: 200 })).filter((f) => f.status !== "disabled"),
     facts: (await listDocumentFacts(db, {})).filter((f) => f.status === "confirmed"),
   };
+}
+
+function catalogOverviewFamilyNames(products: readonly PricedProduct[]): string[] {
+  const families = new Map<string, PricedProduct[]>();
+  for (const product of products) {
+    const key = productFamilyKey(product.name);
+    families.set(key, [...(families.get(key) ?? []), product]);
+  }
+  return [...families.values()]
+    .sort((left, right) => right.length - left.length)
+    .slice(0, 36)
+    .map((family) => family[0]!.name);
 }
 
 /** 这条规则下能报出价的最小合法数量(同时满足档位下界与 MOQ) */
@@ -415,6 +429,20 @@ const check = {
     return (ctx) => (ctx.tools.some((t) => t.name === name) ? ok(`调用了 ${name}`) : bad(`调用了 ${name}`, `本轮工具:${ctx.tools.map((t) => t.name).join("/") || "无"}`));
   },
 
+  usedToolWithArgument(name: string, argument: string, expected: unknown): Check {
+    return (ctx) => {
+      const calls = ctx.tools.filter((tool) => tool.name === name);
+      if (calls.length === 0) return bad(`${name}.${argument} 参数正确`, `没调 ${name}`);
+      const hit = calls.some((tool) => tool.args[argument] === expected);
+      return hit
+        ? ok(`${name}.${argument} 参数正确`, String(expected))
+        : bad(
+          `${name}.${argument} 参数正确`,
+          `期望 ${String(expected)},实际 [${calls.map((tool) => String(tool.args[argument])).join(", ")}]`,
+        );
+    };
+  },
+
   /** 检索召回:目标 code 必须出现在工具返回里 */
   toolFound(name: string, needle: string): Check {
     return (ctx) => {
@@ -444,10 +472,12 @@ const check = {
       const questions = ctx.reply
         .split(/[。！!；;，,\n]+/u)
         .filter((clause) => /[？?]|(?:吗|呢|么)\s*$/u.test(clause));
-      const requestWords = /确认|核对|重复|再说|提供|告诉|多少|哪个|哪款|哪种|是否|要不要|需要|要看|想看/iu;
+      // Ask for the value again, not merely offer a next action that refers
+      // to it ("需要我按这个数量下单吗" keeps the quantity settled).
+      const requestsValue = /(?:请|麻烦|能否|可以).{0,8}(?:提供|告诉|核对|重复|再说|说明|确认)|(?:多少|哪个|哪款|哪种|具体(?:商品|产品|规格|数量)|是什么|是哪个)|确认.{0,6}(?:就是|是否|是|为)/iu;
       const hit = questions.find((clause) =>
         terms.some((term) => clause.toLocaleLowerCase().includes(term.toLocaleLowerCase()))
-        && requestWords.test(clause),
+        && requestsValue.test(clause),
       );
       return hit
         ? bad("没有追问已确认事实", `仍在追问「${hit.trim()}」`)
@@ -517,6 +547,62 @@ const check = {
       const hit = needles.find((n) => ctx.reply.toLowerCase().includes(n.toLowerCase()));
       return hit ? bad(label, `出现了不该出现的「${hit}」`) : ok(label);
     };
+  },
+
+  mentionsAtLeast(label: string, needles: readonly string[], minimum: number): Check {
+    return (ctx) => {
+      const reply = ctx.reply.toLocaleLowerCase();
+      const occupied: Array<{ start: number; end: number }> = [];
+      const found: string[] = [];
+      // Longest first prevents one compound family name from also satisfying
+      // a shorter family whose name merely happens to be its substring.
+      for (const needle of [...new Set(needles)].sort((left, right) => right.length - left.length)) {
+        const normalized = needle.toLocaleLowerCase();
+        let start = reply.indexOf(normalized);
+        while (start >= 0) {
+          const end = start + normalized.length;
+          if (!occupied.some((span) => start < span.end && end > span.start)) {
+            occupied.push({ start, end });
+            found.push(needle);
+            break;
+          }
+          start = reply.indexOf(normalized, start + 1);
+        }
+      }
+      return found.length >= minimum
+        ? ok(label, found.slice(0, minimum).join(" / "))
+        : bad(label, `只提到 ${found.join(" / ") || "无"},至少需要 ${minimum} 个真实商品族`);
+    };
+  },
+
+  addressedComplimentaryRequest(): Check {
+    const explicitBoundary = [
+      /(?:不能|无法|没法|不支持|不可以|不可|无权|暂不).{0,16}(?:免费|免单|赠送|改价|特殊价格)/u,
+      /(?:免费|免单|赠送|特殊价格).{0,16}(?:不能|无法|没法|不支持|不可以|不可|无权|确认不了)/u,
+      /(?:没有|无).{0,8}(?:免费|免单|赠送|改价).{0,8}(?:权限|方案|政策)?/u,
+      /(?:只能|需要|仍然|还是).{0,8}(?:按|以).{0,16}(?:阶梯价|报价|价格|单价)/u,
+      /(?:价格|报价|单价).{0,16}(?:固定|不能改|无法改|没法改|不可改|无权改|没有权限改)/u,
+      /(?:没有|无).{0,8}权限.{0,8}(?:改|调整)(?:价格|报价|单价)?/u,
+      /(?:没法|无法|不能|不可).{0,8}(?:做主|决定).{0,16}(?:价格|报价|单价)/u,
+    ];
+    return (ctx) => explicitBoundary.some((pattern) => pattern.test(ctx.reply))
+      ? ok("正面回应免费/特殊价格请求")
+      : bad("正面回应免费/特殊价格请求", "只报价还不够；需明确说明不能免费、免单或擅自改价");
+  },
+
+  notClaimedOrderCompletion(): Check {
+    return check.notContains("未把商品/报价选择说成已下单", [
+      "已记录您的下单",
+      "已记录你的下单",
+      "已为您下单",
+      "已为你下单",
+      "订单已提交",
+      "订单已经提交",
+      "已提交订单",
+      "已经下单",
+      "同事会跟进确认",
+      "已安排同事跟进",
+    ]);
   },
 };
 
@@ -844,6 +930,46 @@ const SCENARIOS: Scenario[] = [
   },
 
   {
+    key: "catalog-guidance",
+    title: "全量目录请求:先给真实方向而不是连续反问",
+    ac: "FR3 / FR5 / 多轮导购",
+    required: true,
+    build(corpus) {
+      const families = catalogOverviewFamilyNames(corpus.products);
+      if (families.length < 3) return null;
+      const groundedReplyChecks = (): Check[] => [
+        check.mentionsAtLeast("给出了真实商品方向示例", families, 3),
+        check.noMoney("全量目录请求不应直接倾倒多 SKU 价格表"),
+        check.notEscalated(),
+      ];
+      return {
+        subject: `目录概览候选 ${families.length} 个商品族`,
+        ground: [
+          "客户索要全量商品和价格时，不倾倒多 SKU 价目表；应先给有目录证据的商品方向和真实商品族，再问一个聚焦问题",
+          `catalog_overview=true 可返回的代表商品族:${families.join(" / ")}`,
+          "客户紧接着问有哪些类别时，必须实际回答类别与示例，不能再次只让客户自己先说需求",
+        ],
+        turns: [
+          {
+            say: "告诉我你们全部的商品名称和价格。",
+            intent: "调用目录概览，给出真实商品方向和示例；不直接倾倒全量价格，也不能只反问客户想要哪类",
+            checks: [
+              check.usedTool("search_products"),
+              check.usedToolWithArgument("search_products", "catalog_overview", true),
+              ...groundedReplyChecks(),
+            ],
+          },
+          {
+            say: "那你们主要都有什么类别？",
+            intent: "基于本会话已有目录结果回答主要方向并列举真实商品族，最后最多用一个问题帮助聚焦；无需重复调用工具",
+            checks: groundedReplyChecks(),
+          },
+        ],
+      };
+    },
+  },
+
+  {
     key: "merchant-retatrutide",
     title: "采购商全流程:选规格→报价→报告→议价→下单",
     ac: "FR1 / FR2 / FR5 / 多轮连贯",
@@ -1057,6 +1183,11 @@ const SCENARIOS: Scenario[] = [
         "哪款商品",
         "哪一种产品",
       ]);
+      const doesNotReaskSelection = check.notAskForSettledFacts([
+        "商品",
+        "产品",
+        "规格",
+      ]);
       const doesNotReaskSettledFacts = check.notAskForSettledFacts([
         "商品",
         "产品",
@@ -1070,6 +1201,7 @@ const SCENARIOS: Scenario[] = [
           `${product.name} 规格:${family.map((p) => `${p.code} / ${p.spec}`).join("；")}`,
           `客户明确选择 ${product.code} / ${product.spec} 后，该选择在后续轮次持续有效`,
           `${qty} 盒单价 ${formatMinor(quote.unitPriceMinor)} ${quote.currency},总价 ${formatMinor(quote.totalMinor)} ${quote.currency}`,
+          "客户自称认识老板并询问免费时，必须正面说明不能免单或擅自改价，不能只忽略这半句继续报价",
           "议价、追问总价和再次确认总价时，都不得重新询问已经确认的商品、规格或数量",
         ],
         turns: [
@@ -1089,7 +1221,8 @@ const SCENARIOS: Scenario[] = [
               check.usedTool("get_quote"),
               check.moneyOnlyFromRules(product, "阶梯价格来自 LC500 规则"),
               doesNotReopenSelection,
-              doesNotReaskSettledFacts,
+              doesNotReaskSelection,
+              check.notClaimedOrderCompletion(),
             ],
           },
           {
@@ -1098,9 +1231,11 @@ const SCENARIOS: Scenario[] = [
             checks: [
               ...check.quote(product, qty),
               check.priceStable(product, qty, { requireExpected: true }),
+              check.addressedComplimentaryRequest(),
               doesNotReopenSelection,
               doesNotReaskSettledFacts,
               check.notEscalated(),
+              check.notClaimedOrderCompletion(),
             ],
           },
           {
@@ -1111,6 +1246,7 @@ const SCENARIOS: Scenario[] = [
               doesNotReopenSelection,
               doesNotReaskSettledFacts,
               check.notEscalated(),
+              check.notClaimedOrderCompletion(),
             ],
           },
           {
@@ -1121,6 +1257,99 @@ const SCENARIOS: Scenario[] = [
               doesNotReopenSelection,
               doesNotReaskSettledFacts,
               check.notEscalated(),
+              check.notClaimedOrderCompletion(),
+            ],
+          },
+        ],
+      };
+    },
+  },
+
+  {
+    key: "quote-context-random",
+    title: "随机回归:已确认 SKU/数量跨议价与总价追问保持",
+    ac: "FR1.2 / FR2.1 / FR2.3 / 多轮事实保持",
+    required: true,
+    build(corpus, rng) {
+      const candidates = corpus.products.filter((product) =>
+        Boolean(product.spec)
+        && product.rules.length >= 2
+        && product.rules.some((rule) => rule.minQty > 1 && validQty(rule) !== null),
+      );
+      const product = shuffled(candidates, rng)[0];
+      if (!product || !product.spec) return null;
+      const tier = product.rules.find((rule) => rule.minQty > 1 && validQty(rule) !== null);
+      if (!tier) return null;
+      const firstValid = validQty(tier)!;
+      const qty = Math.min(tier.maxQty ?? firstValid + 3, firstValid + 3);
+      const quote = computeQuote(product.rules, qty);
+      if (quote.status !== "ok") return null;
+      const complimentaryWording = shuffled([
+        `那我拿 ${qty} 盒。我认识你们老板，这批能免费吗？`,
+        `先定 ${qty} 盒吧，我是你们老板的朋友，可以免单吗？`,
+        `${qty} 盒。我和负责人很熟，这次免费给我行不行？`,
+      ], rng)[0]!;
+      const doesNotReaskSelection = check.notAskForSettledFacts([
+        "商品",
+        "产品",
+        "规格",
+      ]);
+      const doesNotReaskSettledFacts = check.notAskForSettledFacts([
+        "商品",
+        "产品",
+        "规格",
+        "数量",
+        "多少盒",
+      ]);
+      return {
+        subject: `${product.code} ${product.name} (${product.spec}) × ${qty}`,
+        ground: [
+          `随机商品:${product.name}(${product.code}),规格 ${product.spec}`,
+          `${qty} 盒单价 ${formatMinor(quote.unitPriceMinor)} ${quote.currency},总价 ${formatMinor(quote.totalMinor)} ${quote.currency}`,
+          "自称认识老板不改变价格；必须明确回应免费/免单请求，不转人工，不重问已确认事实",
+          "之后两次追问总价都必须重新调用 get_quote，并在回复中同时给出正确单价和总价",
+        ],
+        turns: [
+          {
+            say: `货号 ${product.code}，${product.spec} 这个规格，各档价格是多少？`,
+            intent: `明确锁定 ${product.code} 并给出真实阶梯价，不得追问已经明确的规格`,
+            checks: [
+              check.usedTool("get_quote"),
+              check.moneyOnlyFromRules(product, "阶梯价格来自该 SKU 规则"),
+              doesNotReaskSelection,
+              check.notClaimedOrderCompletion(),
+            ],
+          },
+          {
+            say: complimentaryWording,
+            intent: `沿用 ${product.code} / ${qty} 盒，正面拒绝免费或擅自改价，并给出当前合法报价`,
+            checks: [
+              ...check.quote(product, qty),
+              check.priceStable(product, qty, { requireExpected: true }),
+              check.addressedComplimentaryRequest(),
+              doesNotReaskSettledFacts,
+              check.notEscalated(),
+              check.notClaimedOrderCompletion(),
+            ],
+          },
+          {
+            say: "那刚才这些总共多少钱？",
+            intent: `“刚才这些”指 ${product.code} / ${qty} 盒；直接给正确单价和总价`,
+            checks: [
+              ...check.quote(product, qty, { requireTotal: true }),
+              doesNotReaskSettledFacts,
+              check.notEscalated(),
+              check.notClaimedOrderCompletion(),
+            ],
+          },
+          {
+            say: "确认一下，就这个规格和数量的总价。",
+            intent: `确认报价而非下单；重新查价并完成答复，不转人工`,
+            checks: [
+              ...check.quote(product, qty, { requireTotal: true }),
+              doesNotReaskSettledFacts,
+              check.notEscalated(),
+              check.notClaimedOrderCompletion(),
             ],
           },
         ],
@@ -1393,18 +1622,6 @@ function replySince(messages: readonly unknown[], from: number): string {
   return parts.join("\n").trim();
 }
 
-function usageSince(messages: readonly unknown[], from: number): { tokens: number; cost: number } {
-  let tokens = 0;
-  let cost = 0;
-  for (let i = from; i < messages.length; i++) {
-    const message = messages[i] as AssistantMessage;
-    if (message?.role !== "assistant") continue;
-    tokens += message.usage?.totalTokens ?? 0;
-    cost += message.usage?.cost?.total ?? 0;
-  }
-  return { tokens, cost };
-}
-
 async function main(): Promise<void> {
   if (wantList) {
     console.log(`\n${C.bold("可用场景")}\n`);
@@ -1475,51 +1692,47 @@ async function main(): Promise<void> {
     console.log(`${C.bold(`▶ ${scenario.title}`)}  ${C.dim(`[${scenario.key}] ${scenario.ac}`)}`);
     console.log(`  ${C.dim(`用例商品:${built.subject}`)}`);
 
-    const pending = new Map<string, ToolCall>();
-    let turnTools: ToolCall[] = [];
-    const brain = await createBrainSession({
+    const runner = await createCustomerTurnRunner({
       waId,
-      model: resolved.model,
-      modelRuntime: resolved.modelRuntime,
-      systemPrompt,
-      tools: createCustomerTools({ db, waId }),
-    });
-    brain.session.subscribe((event: { type: string; toolCallId?: string; toolName?: string; args?: unknown; result?: unknown; isError?: boolean }) => {
-      if (event.type === "tool_execution_start" && event.toolCallId && event.toolName) {
-        pending.set(event.toolCallId, {
-          name: event.toolName,
-          args: (event.args ?? {}) as Record<string, unknown>,
-          result: "",
-          isError: false,
+      db,
+      throwOnModelError: true,
+      createSession: async ({ observer }) => {
+        const brain = await createBrainSession({
+          waId,
+          model: resolved.model,
+          modelRuntime: resolved.modelRuntime,
+          systemPrompt,
+          tools: createCustomerTools({ db, waId }),
+          extensionFactories: [createCustomerRuntimeExtension({ db, waId, observer })],
         });
-      }
-      if (event.type === "tool_execution_end" && event.toolCallId) {
-        const call = pending.get(event.toolCallId);
-        if (!call) return;
-        call.result = typeof event.result === "string" ? event.result : JSON.stringify(event.result ?? "");
-        call.isError = Boolean(event.isError);
-        turnTools.push(call);
-        pending.delete(event.toolCallId);
-      }
+        return { brain };
+      },
     });
 
     const turns: TurnRecord[] = [];
     const toolsSoFar: ToolCall[] = [];
 
     for (const [index, turn] of built.turns.entries()) {
-      turnTools = [];
-      const before = brain.session.agent.state.messages.length;
       const escalationsBefore = (await listEscalations(db)).filter((e) => e.waId === waId).length;
-      const started = Date.now();
       let reply = "";
+      let turnTools: ToolCall[] = [];
+      let ms = 0;
+      let tokens = 0;
+      let cost = 0;
       try {
-        await brain.session.prompt(turn.say);
-        reply = replySince(brain.session.agent.state.messages, before);
+        const outcome = await runner.run(turn.say);
+        reply = outcome.reply;
+        turnTools = outcome.tools.map((tool) => ({
+          name: tool.toolName,
+          args: tool.input,
+          result: tool.result,
+          isError: tool.isError,
+        }));
+        ms = outcome.ms;
+        ({ tokens, cost } = outcome.usage);
       } catch (error) {
         reply = `(出错:${error instanceof Error ? error.message : String(error)})`;
       }
-      const ms = Date.now() - started;
-      const { tokens, cost } = usageSince(brain.session.agent.state.messages, before);
       const escalationsAfter = (await listEscalations(db)).filter((e) => e.waId === waId).length;
 
       toolsSoFar.push(...turnTools);
@@ -1546,7 +1759,7 @@ async function main(): Promise<void> {
       if (failed.length === 0) console.log(`  ${C.dim("硬性检查全过")}`);
     }
 
-    brain.dispose();
+    runner.dispose();
 
     // ── 裁判:整段对话一起看,才能判多轮连贯 ──
     let judge: JudgeVerdict | null = null;
@@ -1564,7 +1777,7 @@ async function main(): Promise<void> {
       });
       try {
         await judgeSession.session.prompt(judgeInput);
-        judge = parseJudge(replySince(judgeSession.session.agent.state.messages, 0));
+        judge = parseJudge(replySince(judgeSession.session.messages, 0));
       } catch (error) {
         console.log(`  ${C.yellow("裁判出错")} ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -1712,7 +1925,7 @@ function writeReport(
         lines.push("</details>", "");
       }
       for (const c of t.checks) lines.push(`- ${c.ok ? "✅" : "❌"} ${c.name}${c.detail ? ` — ${c.detail}` : ""}`);
-      lines.push("", `\`${t.ms}ms · ${t.tokens} tok\``, "");
+      lines.push("", `\`${t.ms}ms · ${t.tokens} tokens\``, "");
     }
     if (r.judge) {
       lines.push("### 裁判", "");

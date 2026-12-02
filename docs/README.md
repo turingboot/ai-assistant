@@ -3,6 +3,7 @@
 | 文件 | 说明 |
 |------|------|
 | [SPEC.md](./SPEC.md) | 需求规格（FR / AC 唯一来源） |
+| [WINDOWS-DEPLOY.md](./WINDOWS-DEPLOY.md) | Windows 双击启动后台、PostgreSQL 与 WhatsApp Web |
 | [SKILLS-TOOLS-ROUTING.md](./SKILLS-TOOLS-ROUTING.md) | Skill-first 大脑与工具路由（已落地） |
 | [DOCUMENT-PARSE-ADAPTERS.md](./DOCUMENT-PARSE-ADAPTERS.md) | 文档解析 Port/Adapter（设计，含本地脚本与外部 API） |
 | [REVIEW-2026-07-29.md](./REVIEW-2026-07-29.md) | 整改决议（10 项逐项结论）+ §6 需甲方确认事项 |

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist/desktop/backend",
+    "rootDir": ".",
+    "sourceMap": false,
+    "declaration": false
+  },
+  "include": ["src/**/*", "scripts/load-seed.ts"],
+  "exclude": ["src/admin-ui/**/*", "test/**/*"]
+}

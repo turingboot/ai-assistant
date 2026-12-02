@@ -35,6 +35,8 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Dialog as AlertDialog, DialogClose as AlertDialogCancel, DialogContent as AlertDialogContent, DialogDescription as AlertDialogDescription, DialogFooter as AlertDialogFooter, DialogHeader as AlertDialogHeader, DialogTitle as AlertDialogTitle } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
+import { MarkdownMessage } from "./components/markdown-message";
+import { ImportAssistantPage } from "./components/import-assistant";
 import { Progress } from "./components/ui/progress";
 import { Skeleton } from "./components/ui/skeleton";
 import { Textarea } from "./components/ui/textarea";
@@ -70,6 +72,7 @@ const navGroups = [
     items: [
       { href: "/admin/products", label: "产品列表", icon: Package },
       { href: "/admin/import", label: "知识库", icon: FileUp },
+      { href: "/admin/import-assistant", label: "AI 导入助手", icon: Sparkles },
       { href: "/admin/faqs", label: "常见问题", icon: CircleHelp },
     ],
   },
@@ -205,7 +208,7 @@ function useTheme(): [Theme, () => void] {
 function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
   const path = window.location.pathname.replace(/\/$/, "");
   const [theme, toggleTheme] = useTheme();
-  const activeNav = nav.find(({ href }) => path === href || (href !== "/admin/chat" && path.startsWith(href)));
+  const activeNav = nav.find(({ href }) => path === href || (href !== "/admin/chat" && path.startsWith(`${href}/`)));
   return (
     <TooltipProvider delayDuration={300}>
     <div className="console-shell">
@@ -220,7 +223,7 @@ function Shell({ children }: { children: React.ReactNode }): React.JSX.Element {
       <aside className="sidebar">
         <nav className="sidebar-nav" aria-label="管理后台导航">
           {navGroups.map((group) => <section className="nav-group" key={group.label}><p className="nav-title">{group.label}</p>{group.items.map(({ href, label, icon: Icon }) => (
-            <a key={href} href={href} className={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "nav-link active" : "nav-link"} aria-current={path === href || (href !== "/admin/chat" && path.startsWith(href)) ? "page" : undefined}>
+            <a key={href} href={href} className={path === href || (href !== "/admin/chat" && path.startsWith(`${href}/`)) ? "nav-link active" : "nav-link"} aria-current={path === href || (href !== "/admin/chat" && path.startsWith(`${href}/`)) ? "page" : undefined}>
               <Icon /><span>{label}</span>
             </a>
           ))}</section>)}
@@ -342,7 +345,7 @@ function ChatPage(): React.JSX.Element {
                 {turn.role === "bot" && <div className="chat-avatar" aria-hidden="true"><Bot /></div>}
                 <div className="turn-content">
                   <div className="turn-label">{turn.role === "customer" ? "客户" : "客服助手"}</div>
-                  <div className="turn-bubble">{turn.text}</div>
+                  <div className="turn-bubble">{turn.role === "bot" ? <MarkdownMessage text={turn.text} /> : turn.text}</div>
                   {turn.role === "bot" && <div className="turn-meta">{turn.tools?.length ? `已使用：${turn.tools.join("、")}` : "直接回复"}{turn.ms !== undefined ? ` · ${turn.ms}ms` : ""}</div>}
                 </div>
               </article>
@@ -775,7 +778,7 @@ function ImportPage(): React.JSX.Element {
           </CardHeader>
           <CardContent>
             <form className="upload-form upload-form-modern" onSubmit={upload}>
-              <label className="upload-dropzone" htmlFor="knowledge-file" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files.item(0); if (file) setSelectedFile(file); }}><div className="upload-dropzone-icon"><FileUp /></div><div className="upload-dropzone-copy"><strong>{selectedFile?.name ?? "选择或拖入资料文件"}</strong><span>{selectedFile ? `已选择 ${formatBytes(selectedFile.size)}，可开始上传` : "PDF、DOCX、TXT、MD、CSV、XLSX、XLS"}</span></div><Input id="knowledge-file" className="upload-file-input" type="file" name="file" accept=".pdf,.docx,.txt,.md,.csv,.xlsx,.xls" required onChange={(event) => setSelectedFile(event.currentTarget.files?.item(0) ?? null)} /></label>
+              <label className="upload-dropzone" htmlFor="knowledge-file" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files.item(0); if (file) setSelectedFile(file); }}><div className="upload-dropzone-icon"><FileUp /></div><div className="upload-dropzone-copy"><strong>{selectedFile?.name ?? "选择或拖入资料文件"}</strong><span>{selectedFile ? `已选择 ${formatBytes(selectedFile.size)}，可开始上传` : "Word（.doc / .docx）、PDF、TXT、MD、CSV、Excel"}</span></div><Input id="knowledge-file" className="upload-file-input" type="file" name="file" accept=".pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.xls" required onChange={(event) => setSelectedFile(event.currentTarget.files?.item(0) ?? null)} /></label>
               <label className="upload-title-field">资料标题<span>可选，默认使用文件名</span><Input name="title" placeholder="例如：2025 产品知识手册" /></label>
               <div className="upload-actions"><Button type="submit" disabled={uploading}>{uploading ? <Loader2 className="spin" /> : <FileUp />} {uploading ? "处理中" : "上传并处理"}</Button>{uploading && <div className="upload-progress"><div><span>正在解析并建立索引</span><UiBadge variant="secondary">处理中</UiBadge></div><Progress value={58} /></div>}</div>
             </form>
@@ -1213,6 +1216,7 @@ function App(): React.JSX.Element {
     if (path === "/admin/login") return <LoginPage />;
     if (path === "/admin/products") return <ProductsPage />;
     if (path === "/admin/import") return <ImportPage />;
+    if (path === "/admin/import-assistant") return <Shell><ImportAssistantPage /></Shell>;
     if (path === "/admin/products/price-review" || path === "/admin/products/price-review/by-document") return <PriceReviewPage />;
     if (path === "/admin/products/price-pdf") return <PricePdfImportPage />;
     if (path === "/admin/products/price-pdf/review") return <PricePdfReviewPage />;

@@ -48,6 +48,12 @@ export interface AppConfig {
     phoneNumberId: string | undefined;
     appSecret: string | undefined;
   };
+  /** Optional local browser channel using a persistent LocalAuth session. */
+  whatsappWeb?: {
+    accountId: string;
+    headless: boolean;
+    executablePath?: string;
+  };
   /** Optional self-hosted QR channel. The official Meta channel remains enabled. */
   evolution: {
     baseUrl: string;
@@ -163,6 +169,19 @@ function optionalEvolutionConfig(env: Env): AppConfig["evolution"] {
   };
 }
 
+function optionalWhatsAppWebConfig(env: Env): AppConfig["whatsappWeb"] {
+  if (env.WHATSAPP_WEB_ENABLED !== "true") return undefined;
+  const accountId = env.WHATSAPP_WEB_ACCOUNT_ID?.trim() || "local";
+  if (!/^[a-zA-Z0-9_-]{1,80}$/u.test(accountId)) {
+    throw new Error("WHATSAPP_WEB_ACCOUNT_ID 只允许 1–80 位字母、数字、下划线和连字符");
+  }
+  return {
+    accountId,
+    headless: env.WHATSAPP_WEB_HEADLESS === "true",
+    executablePath: env.WHATSAPP_WEB_EXECUTABLE_PATH?.trim() || undefined,
+  };
+}
+
 export function loadConfig(env: Env): AppConfig {
   const portRaw = env.PORT ?? "3000";
   const port = Number(portRaw);
@@ -220,5 +239,6 @@ export function loadConfig(env: Env): AppConfig {
       appSecret: env.WHATSAPP_APP_SECRET,
     },
     evolution: optionalEvolutionConfig(env),
+    whatsappWeb: optionalWhatsAppWebConfig(env),
   };
 }

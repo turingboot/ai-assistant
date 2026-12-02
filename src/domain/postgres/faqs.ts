@@ -16,8 +16,15 @@ function toFaq(row: FaqRow): Faq & { status: "active" | "disabled"; productCode:
   return { id: Number(row.id), question: row.question, answer: row.answer, status: row.status, productCode: row.product_code };
 }
 
-function normalizeQuestion(question: string): string {
+export function normalizeQuestion(question: string): string {
   return question.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+}
+
+/** Exact write identity; unlike the admin list this must not be paginated. */
+export async function getFaqByQuestion(db: SqlClient, question: string): Promise<ReturnType<typeof toFaq> | undefined> {
+  const rows = (await db.query<FaqRow>("SELECT id, question, answer, status, product_code FROM faqs ORDER BY updated_at DESC, id DESC")).rows;
+  const existing = rows.find((faq) => normalizeQuestion(faq.question) === normalizeQuestion(question));
+  return existing ? toFaq(existing) : undefined;
 }
 
 export async function upsertFaq(db: SqlClient, input: { id?: number; question: string; answer: string; productCode?: string | null }): Promise<number> {
@@ -26,8 +33,7 @@ export async function upsertFaq(db: SqlClient, input: { id?: number; question: s
     await db.query("UPDATE faqs SET question = $1, answer = $2, product_code = $3, updated_at = $4 WHERE id = $5", [input.question, input.answer, input.productCode ?? null, now, input.id]);
     return input.id;
   }
-  const rows = (await db.query<{ id: string; question: string }>("SELECT id, question FROM faqs ORDER BY updated_at DESC, id DESC")).rows;
-  const existing = rows.find((faq) => normalizeQuestion(faq.question) === normalizeQuestion(input.question));
+  const existing = await getFaqByQuestion(db, input.question);
   if (existing) {
     await db.query("UPDATE faqs SET question = $1, answer = $2, product_code = $3, updated_at = $4 WHERE id = $5", [input.question, input.answer, input.productCode ?? null, now, existing.id]);
     return Number(existing.id);

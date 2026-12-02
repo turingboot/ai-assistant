@@ -1,4 +1,5 @@
 import mammoth from "mammoth";
+import WordExtractor from "word-extractor";
 import { PDFParse } from "pdf-parse";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -303,7 +304,21 @@ export function isExplicitPriceTable(text: string, prices = extractPricesFromTex
 
 export async function extractDocumentText(buffer: Buffer, filename: string): Promise<string> {
   const extension = filename.split(".").pop()?.toLowerCase();
-  if (extension === "docx") return (await mammoth.extractRawText({ buffer })).value.trim();
+  if (extension === "doc" || extension === "docx") {
+    let content: string;
+    try {
+      if (extension === "docx") content = (await mammoth.extractRawText({ buffer })).value;
+      else {
+        // Pure JS OLE reader: the Windows installer does not need Office or LibreOffice.
+        const document = await new WordExtractor().extract(buffer);
+        content = [document.getBody(), document.getHeaders(), document.getFootnotes(), document.getEndnotes(), document.getTextboxes()].filter(Boolean).join("\n\n");
+      }
+    } catch {
+      throw new Error("无法读取 Word 文件，请检查文件是否损坏或加密；可在 Word 中另存为未加密的 .docx 后上传");
+    }
+    if (!content.trim()) throw new Error("Word 文件没有可读取的文字；图片或扫描件请先转为文字文档后上传");
+    return content.trim();
+  }
   if (extension === "pdf") {
     const parser = new PDFParse({ data: buffer });
     try {
@@ -316,7 +331,7 @@ export async function extractDocumentText(buffer: Buffer, filename: string): Pro
   throw new Error("当前仅支持 PDF、Word、TXT、Markdown、CSV 和 Excel 文件");
 }
 
-export type KnowledgeSourceType = "native_pdf" | "ocr_pdf" | "baidu_ocr_pdf" | "docx" | "text";
+export type KnowledgeSourceType = "native_pdf" | "ocr_pdf" | "baidu_ocr_pdf" | "doc" | "docx" | "text";
 
 export interface KnowledgeTextExtraction {
   content: string;
@@ -572,6 +587,11 @@ async function extractBaiduOcrText(buffer: Buffer): Promise<string> {
 /** Knowledge imports use OCR only when a PDF has no meaningful text layer. */
 export async function extractKnowledgeDocumentText(buffer: Buffer, filename: string): Promise<KnowledgeTextExtraction> {
   const extension = filename.split(".").pop()?.toLowerCase();
+  // Reject mislabeled uploads before PDF workers or optional OCR runtimes start.
+  // Allow the leading bytes tolerated by PDF readers, but require a PDF header.
+  if (extension === "pdf" && !buffer.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
+    throw new Error("文件不是有效 PDF");
+  }
   let native = "";
   try {
     native = await extractDocumentText(buffer, filename);
@@ -579,7 +599,7 @@ export async function extractKnowledgeDocumentText(buffer: Buffer, filename: str
     if (extension !== "pdf") throw error;
   }
   if (extension !== "pdf") {
-    return { content: native, sourceType: extension === "docx" ? "docx" : "text" };
+    return { content: native, sourceType: extension === "doc" || extension === "docx" ? extension : "text" };
   }
   const templateCoa = await extractSupplierCoaMarkdown(buffer).catch(() => undefined);
   if (templateCoa) return { content: templateCoa, sourceType: "native_pdf" };
