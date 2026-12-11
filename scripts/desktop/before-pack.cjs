@@ -3,6 +3,8 @@ const { resolve, join, isAbsolute } = require('node:path');
 const assertNoPrivateConfig = require('./check-package-privacy.cjs');
 module.exports = async context => {
   if (context.electronPlatformName !== 'win32') throw new Error('This installer configuration targets Windows x64 only.');
+  const { readReleaseVersion } = await import('./build-update-manifest.mjs');
+  await readReleaseVersion();
   const resources = resolve(__dirname, '../../dist/desktop');
   const { assertBackendDependencies } = await import('../../desktop/dependencies.mjs');
   await assertBackendDependencies(join(resources, 'backend'));

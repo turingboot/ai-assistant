@@ -1,10 +1,10 @@
-# Windows 私有安装包
+# Windows 桌面安装包
 
 分支：`codex/windows-desktop-installer`。第一版使用 Electron + NSIS 安装器，后台和管理界面继续使用现有网站版，WhatsApp 通道继续使用 `whatsapp-web.js`。
 
 ## 使用方式
 
-1. 运行 `AI Assistant-Setup-0.1.1-x64.exe`，按向导安装。
+1. 下载对应版本的 Windows x64 安装器（Release 文件名为 `AI-Assistant-Setup-<version>-x64.exe`），按向导安装。
 2. 启动 AI Assistant，在控制台填写 API 地址、模型名称和 API Key，保存配置。
 3. 点击「启动服务」。应用自动初始化独立数据库、导入 `db/seed-data.sql` 并启动后台；点击「打开管理后台」进入网站界面。
 4. 在弹出的 WhatsApp 浏览器窗口中扫码。关联设备登录后开始接待。
@@ -15,7 +15,7 @@
 
 应用使用 Windows 当前用户的系统凭据加密能力保存手动填写的设置。已有设置不会因重装/升级而被覆盖。桌面内打开后台会自动认证，控制台也可复制本机生成的账号。
 
-**业务 seed 仍随包提供，因此仓库和安装包保持私有。** 构建不导出网站密钥，不需要任何模型服务的 GitHub Secret。打包检查会拒绝遗留的 `bootstrap.json`、`.env` 和本机加密设置文件；密钥在安装后手动填写，仅保存在本机。
+**安装包包含业务 seed。** 公开 Release 的下载者可以读取这份数据，发布前需确认当前 seed 适合交付给该受众。打包检查会拒绝遗留的 `bootstrap.json`、`.env` 和本机加密设置文件。模型密钥在安装后由用户填写并保存在本机。
 
 ## 日常使用和数据
 
@@ -28,7 +28,15 @@
 - 正常启动固定 `FORCE_SEED=0`。已有商品时跳过 seed；首次导入使用事务，失败可重新启动重试。
 - 需要手动备份时，先从托盘完全退出应用，再复制整个数据目录。加密配置绑定当前系统用户，迁移到另一台电脑需要重新导入配置并扫码。
 
-第一版面向 Windows x64。Python 价格 PDF 解析和扫描件 OCR 组件暂未内置；已有 seed 的资料和网站版基本管理、AI 对话、WhatsApp 通道可使用。第一版也没有自动更新服务或代码签名证书。
+安装包面向 Windows x64。Python 价格 PDF 解析和扫描件 OCR 组件暂未内置；已有 seed 的资料和网站版基本管理、AI 对话、WhatsApp 通道可使用。当前安装器未使用 Windows Authenticode 证书签名。
+
+## 在线升级
+
+安装版启动后会在后台检查更新。也可从控制台或托盘选择「检查更新」，查看新版说明后点击「下载更新」。下载可取消，稍后继续时，支持 HTTP Range 的服务器可以续传。下载完成后程序校验大小和 SHA-256，并在安装前再次校验安装包。
+
+点击「重启并安装」并确认后，应用关闭管理窗口，按后台、WhatsApp Chrome、PostgreSQL 的顺序停止服务，再启动 NSIS 安装向导。停止服务失败会中止安装。升级保留数据库、加密设置和 WhatsApp 登录目录。若控制台提示当前版本低于在线升级门槛，请从发布方取得新版安装器，完全退出旧程序后手动升级。
+
+默认清单位于 `https://github.com/turingboot/ai-assistant/releases/latest/download/manifest.json`。客户端使用匿名下载，默认源需要公开可读的 Release。设置中的「更新源」可填写镜像的完整 HTTPS 清单地址，留空恢复默认值。本地调试也可使用 HTTP 回环地址（`127.0.0.1`、`localhost` 或 `[::1]`）。环境变量 `DESKTOP_UPDATE_URL` 优先于已保存地址。镜像需按原名提供清单、清单指定的安装包及启用签名时的 `manifest.json.sig`，并保留清单原始字节。
 
 ## 生成安装包：本地 Windows 构建
 
@@ -41,9 +49,10 @@ npm ci
 npm run desktop:prepare
 npm run desktop:vendor:windows
 npm run desktop:package:windows
+node scripts/desktop/build-update-manifest.mjs
 ```
 
-输出：`dist/installer/AI Assistant-Setup-0.1.1-x64.exe`。
+构建输出在 `dist/installer/`，其中包含 `AI Assistant-Setup-<version>-x64.exe` 和 `manifest.json`。根目录与 `desktop/` 下两个 `package.json` 的版本必须相同。生成器支持 `--dir` 指定仅含一个安装器的输出目录，`--notes` 或环境变量 `RELEASE_NOTES` 提供逐行发布说明，`--min-version` 或环境变量 `MIN_UPGRADEABLE_VERSION` 指定允许在线升级的最低客户端版本。
 
 日常默认直接打包供下载安装测试。需要完整验证时，再额外运行 `npm run typecheck`、`npm run test:desktop` 和 `npm run desktop:smoke`；GitHub Actions 也提供完整验证开关。
 
@@ -65,15 +74,26 @@ Node、PostgreSQL、pgvector 下载有固定 SHA-256 校验。第三方组件随
 
 ## GitHub Actions 构建
 
-工作流：`.github/workflows/windows-installer.yml`，手动触发 `Windows desktop installer`。
+在 Actions 中选择 `Windows desktop installer` 并点击 Run workflow。默认快速打包，`full_validation` 与 `publish_release` 均关闭。工作流在 Windows 2022 上编译后台、准备运行环境、检查依赖和私有配置，生成 NSIS 安装器与更新清单。下载用 artifact 保留 7 天，包含安装器、`.sha256`、`manifest.json` 及可选签名。CI 将文件名中的空格替换为连字符，确保清单中的文件名与 Release 附件一致。
 
-无需设置模型密钥或其他运行时 Secret。在私有仓库 Actions 页面选择该工作流，点击 Run workflow 即可。工作流没有密钥注入步骤；配置由安装后的用户在本机填写。
-
-**默认快速打包**：保持 `full_validation` 不勾选。工作流在 Windows 2022 上编译后台、准备 Node / PostgreSQL / pgvector / Chrome，生成 NSIS 安装器后直接上传，提供安装器和 SHA-256 文件。默认跳过独立 TypeScript 检查、桌面测试、数据库 / 浏览器冒烟检查和实际安装验证，方便下载后快速实机测试。构建所需的编译、依赖完整性和私有配置排除检查仍会执行。artifact 保留 7 天；不会自动发布 Release。
+需要发布时，手动勾选 `publish_release`，可在 `release_notes` 填写逐行更新说明。推送匹配 `v*` 的标签也会触发打包和发布，标签必须等于 `v<package.json 版本>`。工作流使用 `GITHUB_TOKEN` 的内容写权限创建或更新该标签的 GitHub Release 并上传上述文件。Release 的可见性由仓库决定。若构建仓库私有，可将相同文件放在客户端可匿名读取的可信 HTTPS 镜像上。
 
 **可选完整验证**：仅在需要时勾选 `full_validation`。它会额外运行上述测试，实际执行安装器，将应用安装到源码目录之外的临时目录（含空格路径），从安装后的资源启动后台并复测；还会启动安装后的 Electron，验证手动配置、Windows 加密保存、服务启动、WhatsApp 二维码、后台认证和停止服务。完整验证通过后上传产物。
 
 冒烟检查只使用临时空库和新的浏览器目录：迁移、导入 seed、pgvector 扩展、后台健康、管理页面与静态资源、认证拦截、WhatsApp 二维码、停止 / 重启 / 数据保留。不会扫码登录或发送 WhatsApp 消息。测试需要能访问 WhatsApp Web。
+
+### 可选的 Ed25519 清单签名
+
+默认公钥为空，客户端通过 HTTPS 获取清单，并按清单中的大小和 SHA-256 校验安装器。若要让客户端验证发布方身份，先用 OpenSSL 在受控环境生成密钥对。
+
+```sh
+openssl genpkey -algorithm ED25519 -out update-private.pem
+openssl pkey -in update-private.pem -pubout -out update-public.pem
+```
+
+将 SPKI 公钥 PEM 内置到 `desktop/updater.mjs` 的 `DEFAULT_UPDATE_PUBLIC_KEY_PEM`，再构建分发给客户的桌面程序。把 PKCS8 私钥 PEM 原文（含换行）保存到 Actions Secret `UPDATE_SIGNING_PRIVATE_KEY`，仅生成清单的步骤读取私钥。本地生成签名时可通过同名环境变量传入。私钥应保存在源码、安装包与发布附件之外。
+
+生成器对 `manifest.json` 的实际 UTF-8 字节签名，将 Base64 编码的分离签名写入 `manifest.json.sig`。内置公钥的客户端对每次检查强制验签，缺少签名或校验失败会阻止更新。轮换密钥时，先用旧私钥签署包含新公钥的过渡版本，让客户端先安装该版本，再切换到新私钥签署后续发布。
 
 ## 开发与验证状态
 

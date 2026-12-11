@@ -17,6 +17,20 @@ describe('desktop configuration boundary', () => {
       expect(() => validateSettings({ ...settings, baseUrl })).toThrow();
     }
   });
+  it('normalizes an optional update feed and exposes it in public settings', () => {
+    const url = 'https://mirror.example.com/releases/manifest.json';
+    expect(validateSettings(settings).updateUrl).toBe('');
+    expect(publicSettings(settings).updateUrl).toBe('');
+    expect(validateSettings({ ...settings, updateUrl: '   ' }).updateUrl).toBe('');
+    const config = newConfig(validateSettings({ ...settings, updateUrl: ` ${url} ` }));
+    expect(publicSettings(config).updateUrl).toBe(url);
+    for (const secret of ['apiKey', 'dbPassword', 'adminPassword', 'verifyToken']) {
+      expect(publicSettings(config)).not.toHaveProperty(secret);
+    }
+    for (const updateUrl of ['file:///tmp/feed', 'http://mirror.example.com/feed', `${url}#fragment`, 'https://user:pass@example.com/feed']) {
+      expect(() => validateSettings({ ...settings, updateUrl })).toThrow();
+    }
+  });
   it('keeps host model settings, reset flags and CLI credentials out of the backend', () => {
     const config = newConfig(validateSettings(settings));
     const paths = { dataDir: '/private/user', backendDir: '/readonly/backend', chrome: '/readonly/browser/chrome' };

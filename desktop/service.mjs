@@ -59,7 +59,7 @@ export class DesktopService {
         child.once('error', onError); child.once('exit', onExit); child.on('message', onMessage);
       });
       child.once('exit', () => {
-        if (this.child !== child) return;
+        if (this.child !== child || this.state.phase === 'stopping') return;
         this.child = undefined;
         clearInterval(this.poller);
         this.update({ phase: 'failed', message: '后台意外退出，请查看日志后重新启动', whatsapp: 'stopped', url: undefined });
@@ -93,13 +93,21 @@ export class DesktopService {
       if (this.child === child && this.state.phase === 'running') this.update({ whatsapp: 'unknown', message: '暂时无法读取连接状态，可查看日志或重启服务' });
     }
   }
-  async stop() {
+  async stop(options) {
     clearInterval(this.poller);
     this.update({ phase: 'stopping', message: '正在停止服务…', url: undefined });
     const child = this.child;
-    this.child = undefined;
-    await stopChild(child);
-    await this.database?.stop();
+    try {
+      // The backend's shutdown IPC closes WhatsApp Chrome and its database pool.
+      // Wait for that acknowledgement (a clean exit) before stopping PostgreSQL for an upgrade.
+      await stopChild(child, options);
+      this.child = undefined;
+      await this.database?.stop();
+    } catch (error) {
+      if (child && (child.exitCode !== null || child.signalCode !== null)) this.child = undefined;
+      this.update({ phase: this.child ? 'running' : 'failed', message: `停止服务失败：${error.message}`, whatsapp: 'unknown' });
+      throw error;
+    }
     this.origin = undefined;
     this.update({ phase: 'stopped', message: '服务已停止，数据和登录状态已保留', whatsapp: 'stopped' });
   }

@@ -23,6 +23,14 @@ it('returns when a launcher exits even if a daemon retains its output pipes', as
   expect(performance.now() - started).toBeLessThan(2000);
 });
 
+it('aborts an upgrade shutdown if the backend reports that it failed to close cleanly', async () => {
+  const child = spawn(process.execPath, ['-e', "process.on('message', () => process.exit(1)); process.send('ready');"], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  await once(child, 'message');
+  await expect(stopChild(child, { requireGraceful: true })).rejects.toThrow('后台未正常关闭');
+});
+
 it('reports failed and timed-out child processes', async () => {
   await expect(run(process.execPath, ['-e', 'console.error("startup failed"); process.exit(2)'])).rejects.toThrow('startup failed');
   await expect(run(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeout: 100 })).rejects.toThrow('子进程退出');

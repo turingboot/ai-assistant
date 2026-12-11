@@ -39,17 +39,24 @@ export function run(command, args, options = {}) {
 
 export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function stopChild(child) {
+export async function stopChild(child, { requireGraceful = false } = {}) {
   if (!child || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  const closed = new Promise(resolve => child.once('close', resolve));
+  if (requireGraceful && !child.connected) throw new Error('后台控制连接已关闭，请先退出并重新启动服务');
+  let onClose;
+  const closed = new Promise(resolve => { onClose = resolve; child.once('close', onClose); });
   if (child.connected) child.send({ type: 'shutdown' }, () => {});
   else child.kill('SIGTERM');
   let timer;
   await Promise.race([closed, new Promise(resolve => { timer = setTimeout(resolve, 15000); })]);
   clearTimeout(timer);
   if (child.exitCode === null && child.signalCode === null) {
+    if (requireGraceful) {
+      child.off('close', onClose);
+      throw new Error('后台未能及时关闭 WhatsApp 和数据库连接，请稍后重试');
+    }
     if (process.platform === 'win32') await run('taskkill.exe', ['/PID', String(child.pid), '/T', '/F']).catch(() => {});
     else child.kill('SIGKILL');
     await closed;
   }
+  if (requireGraceful && child.exitCode !== 0) throw new Error('后台未正常关闭，请查看日志');
 }

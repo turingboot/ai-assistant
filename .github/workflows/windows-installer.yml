@@ -1,6 +1,5 @@
 name: Windows desktop installer
 
-# Build manually; the bundled seed contains the owner's business data.
 on:
   workflow_dispatch:
     inputs:
@@ -9,9 +8,19 @@ on:
         type: boolean
         required: false
         default: false
+      publish_release:
+        description: '将安装包、校验值和更新清单发布到 GitHub Release'
+        type: boolean
+        default: false
+      release_notes:
+        description: '发布说明（每行一条）'
+        type: string
+        default: ''
+  push:
+    tags: ['v*']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   installer:
@@ -49,6 +58,19 @@ jobs:
         run: npm run desktop:smoke
       - name: Build Windows NSIS installer
         run: npm run desktop:package:windows
+      - name: Prepare release filename
+        shell: pwsh
+        run: |
+          # GitHub normalizes special characters in asset names. Sign the published name.
+          Get-ChildItem dist/installer/*.exe | ForEach-Object {
+            $name = $_.Name -replace '[ +]', '-'
+            if ($name -ne $_.Name) { Rename-Item -LiteralPath $_.FullName -NewName $name }
+          }
+      - name: Build update manifest
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/desktop/build-update-manifest.mjs
       - name: Install EXE and test outside the checkout
         if: ${{ inputs.full_validation }}
         timeout-minutes: 12
@@ -67,5 +89,38 @@ jobs:
           path: |
             dist/installer/*.exe
             dist/installer/*.sha256
+            dist/installer/manifest.json
+            dist/installer/manifest.json.sig
           if-no-files-found: error
           retention-days: 7
+      - name: Publish Windows release
+        if: ${{ inputs.publish_release == true || startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          $manifest = Get-Content -Raw dist/installer/manifest.json | ConvertFrom-Json
+          $tag = "v$($manifest.version)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "Tag $env:GITHUB_REF_NAME must match package version $tag"
+          }
+          $installer = Join-Path dist/installer $manifest.windowsX64.installer.url
+          $assets = @($installer, "$installer.sha256", 'dist/installer/manifest.json')
+          $signature = 'dist/installer/manifest.json.sig'
+          if (Test-Path $signature) { $assets += $signature }
+          $notesFile = Join-Path $env:RUNNER_TEMP 'windows-release-notes.txt'
+          Set-Content -LiteralPath $notesFile -Value ([string]$env:RELEASE_NOTES) -NoNewline -Encoding utf8
+          $remoteAssets = gh release view $tag --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target $env:GITHUB_SHA --title $tag --draft --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create release $tag" }
+          } elseif ($remoteAssets -contains 'manifest.json.sig' -and !(Test-Path $signature)) {
+            gh release delete-asset $tag manifest.json.sig --yes
+            if ($LASTEXITCODE -ne 0) { throw "Failed to remove obsolete signature" }
+          }
+          gh release upload $tag @assets --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets" }
+          $editArgs = @('--draft=false')
+          if ($env:RELEASE_NOTES) { $editArgs += @('--notes-file', $notesFile) }
+          gh release edit $tag @editArgs

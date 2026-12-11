@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { portableEnv } from './profile-env.mjs';
+import { validateUpdateFeedUrl } from './updater.mjs';
 
 export function validateSettings(input) {
   if (!input || typeof input !== 'object') throw new Error('请填写模型配置');
@@ -17,7 +18,10 @@ export function validateSettings(input) {
   }
   const model = text('model', 200);
   if (!model || /[\r\n\0]/.test(model)) throw new Error('请填写服务商提供的模型名称');
-  return { baseUrl, model, apiKey: text('apiKey', 8192), shopName: text('shopName', 100) || '本店', autoStart: input.autoStart === true };
+  return {
+    baseUrl, model, apiKey: text('apiKey', 8192), shopName: text('shopName', 100) || '本店',
+    autoStart: input.autoStart === true, updateUrl: validateUpdateFeedUrl(input.updateUrl),
+  };
 }
 
 export function newConfig(settings) {
@@ -54,7 +58,7 @@ export async function saveConfig(dataDir, config, secureStorage) {
 export function publicSettings(config) {
   return config ? {
     baseUrl: config.baseUrl, model: config.model, shopName: config.shopName,
-    autoStart: config.autoStart, hasApiKey: !!config.apiKey,
+    autoStart: config.autoStart, hasApiKey: !!config.apiKey, updateUrl: config.updateUrl || '',
   } : undefined;
 }
 

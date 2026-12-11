@@ -10,7 +10,22 @@
 </head>
 <body>
   <main>
-    <header><img class="mark" src="assets/app-icon.png" alt="AI Assistant" /><div><p class="eyebrow">WHATSAPP · LOCAL WORKSPACE</p><h1>你的本地客服工作台</h1></div><span class="version" id="version"></span></header>
+    <header><img class="mark" src="assets/app-icon.png" alt="AI Assistant" /><div><p class="eyebrow">WHATSAPP · LOCAL WORKSPACE</p><h1>你的本地客服工作台</h1></div><span class="version" id="version"></span><button id="check-update">检查更新</button></header>
+    <section id="update-card" class="update-card" aria-labelledby="update-title" hidden>
+      <h2 id="update-title">软件更新</h2>
+      <p id="update-message" role="status"></p>
+      <ul id="update-notes" hidden></ul>
+      <div id="update-progress" hidden>
+        <progress id="update-bar" max="100" value="0" aria-label="更新下载进度"></progress>
+        <span id="update-bytes"></span>
+      </div>
+      <div class="update-actions">
+        <button id="download-update" class="primary" hidden>下载更新</button>
+        <button id="cancel-update" hidden>取消下载</button>
+        <button id="install-update" class="primary" hidden>重启并安装</button>
+        <button id="retry-update" hidden>重试</button>
+      </div>
+    </section>
     <section class="status-card" aria-live="polite">
       <div class="status-top"><div><p class="eyebrow">服务状态</p><h2 id="phase">正在加载…</h2></div><span id="wa" class="pill">WhatsApp 未连接</span></div>
       <p id="message">正在读取配置</p>
@@ -23,6 +38,7 @@
           <div class="grid"><label>店铺名称<input name="shopName" maxlength="100" placeholder="本店" /></label><label>模型名称<input name="model" required maxlength="200" placeholder="填写服务商提供的模型 ID" /></label></div>
           <label>API 地址<input name="baseUrl" type="url" required maxlength="2048" placeholder="https://api.example.com/v1" /></label>
           <label>API Key<input name="apiKey" type="password" maxlength="8192" autocomplete="off" placeholder="填写你的 API Key；本地无需密钥的服务可留空" /></label>
+          <label>更新源地址（可选）<input name="updateUrl" type="url" maxlength="2048" placeholder="留空默认使用 GitHub Releases 官方更新源" /></label>
           <div class="form-bottom"><label class="check"><input type="checkbox" name="autoStart" />登录 Windows 后自动启动</label><button type="submit" id="save">保存配置</button></div>
         </fieldset>
       </form>

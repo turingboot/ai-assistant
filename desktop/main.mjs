@@ -4,11 +4,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { newConfig, publicSettings, readConfig, saveConfig, validateSettings } from './config.mjs';
 import { DesktopService } from './service.mjs';
+import { DEFAULT_UPDATE_FEED_URL, DesktopUpdater } from './updater.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const setupUrl = pathToFileURL(join(here, 'index.html')).href;
 const appIconPath = join(here, 'assets', 'app-icon.png');
-let window, adminWindow, tray, config, service, quitting = false, queue = Promise.resolve();
+let window, adminWindow, tray, config, service, updater, quitting = false, queue = Promise.resolve();
 const enqueue = task => { const result = queue.then(task); queue = result.catch(() => {}); return result; };
 if (!app.isPackaged) app.setPath('userData', resolve(process.env.DESKTOP_USER_DATA || join(app.getPath('appData'), 'AI Assistant Dev')));
 app.setName('AI Assistant');
@@ -26,7 +27,8 @@ function showWindow() {
   window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
   void window.loadURL(setupUrl);
 }
-function status() { return { ...service.state, configured: !!config, settings: publicSettings(config), version: app.getVersion() }; }
+function updateFeedUrl() { return process.env.DESKTOP_UPDATE_URL || config?.updateUrl || DEFAULT_UPDATE_FEED_URL; }
+function status() { return { ...service.state, configured: !!config, settings: publicSettings(config), version: app.getVersion(), update: updater.state }; }
 function broadcast() { if (window && !window.isDestroyed()) window.webContents.send('desktop:status', status()); }
 function register(name, handler) {
   ipcMain.handle(`desktop:${name}`, async (event, ...args) => {
@@ -74,6 +76,9 @@ async function main() {
   try {
     config = await readConfig(paths.dataDir, safeStorage);
   } catch (error) { configError = error.message; }
+  updater = new DesktopUpdater({
+    currentVersion: app.getVersion(), dataDir: paths.dataDir, feedUrl: updateFeedUrl(), onStatus: () => broadcast(),
+  });
   register('state', () => status());
   register('save', input => enqueue(async () => {
     if (configError) throw new Error(configError);
@@ -82,11 +87,19 @@ async function main() {
     const next = config ? { ...config, ...settings, apiKey: settings.apiKey || config.apiKey } : newConfig(settings);
     await saveConfig(paths.dataDir, next, safeStorage);
     config = next;
+    updater.setFeedUrl(updateFeedUrl());
     if (process.platform === 'win32') app.setLoginItemSettings({ openAtLogin: config.autoStart, args: ['--background'] });
     broadcast(); return status();
   }));
   register('start', () => enqueue(async () => { if (!config || configError) throw new Error(configError || '请先保存配置'); await service.start(config); return status(); }));
   register('stop', () => enqueue(async () => { closeAdmin(); await service.stop(); return status(); }));
+  register('update:check', () => updater.checkForUpdates());
+  register('update:download', () => updater.downloadUpdate());
+  register('update:cancel', () => updater.cancelDownload());
+  register('update:install', () => enqueue(() => updater.installDownloadedUpdate({
+    stopService: async () => { closeAdmin(); await service.stop({ requireGraceful: true }); },
+    quitApp: () => { quitting = true; tray?.destroy(); app.exit(0); },
+  })));
   register('admin', () => openAdmin());
   register('logs', async () => { const error = await shell.openPath(join(paths.dataDir, 'logs')); if (error) throw new Error(error); });
   register('credentials', () => {
@@ -98,12 +111,17 @@ async function main() {
   tray.setToolTip('AI Assistant · 本地 WhatsApp 客服');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开控制台', click: showWindow },
+    { label: '检查更新', click: () => { showWindow(); void updater.checkForUpdates(); } },
     { label: '打开管理后台', click: () => { try { openAdmin(); } catch { showWindow(); } } },
     { type: 'separator' }, { label: '退出并停止服务', click: () => app.quit() },
   ]));
   tray.on('double-click', showWindow);
   showWindow();
   if (process.argv.includes('--background')) window.hide();
+  void updater.cleanupStaleDownloads().catch(() => {});
+  if (app.isPackaged || process.env.DESKTOP_UPDATE_URL) {
+    setImmediate(() => { void updater.checkForUpdates({ silent: true }); });
+  }
   if (configError) service.update({ phase: 'failed', message: configError });
   else if (config) void enqueue(async () => {
     await service.start(config);
