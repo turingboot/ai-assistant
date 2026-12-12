@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
-import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { releaseSeed } from './release-seed.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const output = join(root, 'dist', 'desktop', 'backend');
@@ -27,9 +28,12 @@ for (const pkg of ['electron-builder', '@noble/hashes']) {
   await cp(join(root, 'node_modules', pkg, 'LICENSE'), join(output, 'scripts', pkg.split('/').at(-1) + '.LICENSE'));
 }
 // Explicit allowlist: never bundle .env, a live database, browser sessions or the repository.
-for (const name of ['package.json', 'package-lock.json', 'db/migrations', 'db/seed-data.sql', 'public/admin-ui']) {
+for (const name of ['package.json', 'package-lock.json', 'db/migrations', 'public/admin-ui']) {
   await cp(join(root, name), join(output, name), { recursive: true });
 }
+const seed = releaseSeed(await readFile(join(root, 'db/seed-data.sql'), 'utf8'));
+await writeFile(join(output, 'db/seed-data.sql'), seed);
+console.log('Prepared filtered desktop seed without conversation or import history.');
 for (const skill of await readdir(join(root, 'src/brain/skills'), { withFileTypes: true })) {
   if (skill.isDirectory()) await cp(join(root, 'src/brain/skills', skill.name), join(output, 'src/brain/skills', skill.name), { recursive: true });
 }

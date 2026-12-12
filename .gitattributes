@@ -1,0 +1,2 @@
+# Release source archives should not contain the unfiltered local database export.
+db/seed-data.sql export-ignore
