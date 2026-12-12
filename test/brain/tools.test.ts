@@ -5,7 +5,7 @@
  *  - 价格只可能来自 get_quote 的规则引擎输出
  *  - wa_id 由服务端闭包注入,工具参数里根本没有客户身份字段
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPostgresTestDatabase } from "../../test/helpers/postgres.js";
 import type { Database } from "../../src/db/database.js";
 import { upsertProduct } from "../../src/domain/postgres/products.js";
@@ -13,6 +13,7 @@ import { upsertFaq } from "../../src/domain/postgres/faqs.js";
 import { listEscalations } from "../../src/domain/postgres/escalations.js";
 import { analyzeDocument, saveDocumentAnalysis } from "../../src/domain/postgres/documentFacts.js";
 import { importKnowledgeDocument } from "../../src/domain/postgres/knowledge.js";
+import type { AsyncSemanticIndex } from "../../src/domain/postgres/semanticIndex.js";
 import { createCustomerTools } from "../../src/brain/tools/index.js";
 import { createPriceVersion, publishPriceVersion } from "../../src/domain/postgres/priceVersions.js";
 
@@ -40,14 +41,10 @@ function tools() {
   return createCustomerTools({ db, waId: WA_ID });
 }
 
-function toolNamed(name: string) {
-  const tool = tools().find((t) => t.name === name);
+async function call(name: string, args: Record<string, unknown>, available = tools()): Promise<string> {
+  const tool = available.find((t) => t.name === name);
   if (!tool) throw new Error(`工具 ${name} 不存在`);
-  return tool;
-}
-
-async function call(name: string, args: Record<string, unknown>): Promise<string> {
-  const result = await toolNamed(name).execute(
+  const result = await tool.execute(
     "call-1",
     args as never,
     undefined,
@@ -443,6 +440,19 @@ describe("search_products / get_product_details(FR5.5 / FR5.1)", () => {
 });
 
 describe("retrieve_knowledge(FR3.1 / FR3.2)", () => {
+  function semanticHarness() {
+    const embed = vi.fn(async (terms: readonly string[]) => terms.map((_, index) => [index + 1]));
+    const index = {
+      search: vi.fn<AsyncSemanticIndex["search"]>().mockResolvedValue([]),
+      searchFaq: vi.fn<AsyncSemanticIndex["searchFaq"]>().mockResolvedValue([]),
+      upsert: vi.fn(), removeByDocument: vi.fn(), upsertFaq: vi.fn(), removeFaq: vi.fn(),
+      upsertProduct: vi.fn(), removeProduct: vi.fn(), searchProduct: vi.fn(),
+    } satisfies AsyncSemanticIndex;
+    const available = createCustomerTools({ db, waId: WA_ID, semanticSearch: { index, provider: { embed } } });
+    const retrieve = (query: string, query_zh?: string) => call("retrieve_knowledge", { query, query_zh }, available);
+    return { embed, index, retrieve };
+  }
+
   beforeEach(async () => {
     await upsertFaq(db, { question: "支持定制 logo 吗", answer: "支持,起订量 100 件,需提供矢量图。" });
     await upsertFaq(db, { question: "发货时间", answer: "现货 48 小时内发出,定制款 7–10 个工作日。" });
@@ -451,6 +461,36 @@ describe("retrieve_knowledge(FR3.1 / FR3.2)", () => {
   it("命中时返回库内标准答案", async () => {
     const out = await call("retrieve_knowledge", { query: "定制 logo" });
     expect(out).toContain("起订量 100 件");
+  });
+
+  it("中英文查询只生成一次向量，FAQ 索引异常时文档仍使用两种向量", async () => {
+    const { embed, index, retrieve } = semanticHarness();
+    index.searchFaq.mockRejectedValueOnce(new Error("FAQ index unavailable"));
+    expect(await retrieve("when will it ship?", "发货时间")).toContain("48 小时");
+    expect(embed).toHaveBeenCalledExactlyOnceWith(["when will it ship?", "发货时间"]);
+    expect(index.searchFaq.mock.calls.map(([vector]) => vector)).toEqual([[1]]);
+    expect(index.search.mock.calls.map(([vector]) => vector)).toEqual([[1], [2]]);
+  });
+
+  it("相同的中英文查询只检索一次，文档索引异常时保留 FAQ 语义命中", async () => {
+    const { embed, index, retrieve } = semanticHarness();
+    const faqId = await upsertFaq(db, { question: "退款方式", answer: "原路退回" });
+    index.searchFaq.mockResolvedValueOnce([{ faqId, distance: 0.1 }]);
+    index.search.mockRejectedValueOnce(new Error("document index unavailable"));
+    expect(await retrieve("资金返还", "资金返还")).toContain("原路退回");
+    expect(embed).toHaveBeenCalledExactlyOnceWith(["资金返还"]);
+    expect(index.search).toHaveBeenCalledTimes(1);
+  });
+
+  it("向量服务失败时 FAQ 与知识文档都能使用关键词检索", async () => {
+    const { embed, index, retrieve } = semanticHarness();
+    embed.mockRejectedValue(new Error("provider unavailable"));
+    await importKnowledgeDocument(db, { scope: "general", title: "售后说明", content: "外箱破损请拍照留存。" });
+    expect(await retrieve("发货时间")).toContain("48 小时");
+    expect(await retrieve("外箱破损")).toContain("请拍照留存");
+    expect(embed).toHaveBeenCalledTimes(2);
+    expect(index.searchFaq).not.toHaveBeenCalled();
+    expect(index.search).not.toHaveBeenCalled();
   });
 
   it("FAQ 未命中时检索已启用的普通知识资料", async () => {

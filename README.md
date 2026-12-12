@@ -10,6 +10,12 @@ WhatsApp 电商客服/导购 agent。全 TypeScript 单服务:Hono 收 webhook +
 
 价格有三道独立防线:工具白名单 → 规则引擎(`src/domain/quote.ts`)→ 出站 lint(`src/dispatch/priceLint.ts`)。模型不得复述任何非本轮工具产出的金额,包括自己乘出来的总价。
 
+## 消息可靠性
+
+Meta 验签后仍返回 HTTP 200。服务把入站消息、退订或转人工等状态变更、对应的确认消息放在同一笔 PostgreSQL 事务中。若交接失败，服务将该条和同一客户的后续来信加密暂存到 `data/meta-inbox/`，在启动时和运行期间每 15 秒尝试补录。每个服务实例需要独立、可写、可持久化的目录。Compose 默认挂载了 `./data`。
+
+**轮换 `WHATSAPP_APP_SECRET` 前，先确认暂存目录没有待处理的 `.msg` 文件。** 密钥不匹配时服务会停止启动，防止绕过待处理的退订。请先用原密钥恢复并等候补录完成，再更换密钥。不要将该目录随安装包分发。故障处理和适用边界见[消息接收与恢复说明](docs/MESSAGE-RECOVERY.md)。
+
 ## 文档
 
 | 文件 | 用途 |

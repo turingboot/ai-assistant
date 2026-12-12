@@ -254,6 +254,40 @@ describe("Meta + Evolution dual-channel pipeline", () => {
     expect(h.qrSent).toHaveLength(2);
   });
 
+  it("keeps STOP in effect across closing and reopening a handoff until the customer sends START", async () => {
+    const h = await harness();
+    const postQr = async (id: string, text: string) => {
+      const response = await h.runtime.app.request("/webhook/evolution", {
+        method: "POST",
+        headers: { authorization: `Bearer ${EVOLUTION_TOKEN}`, "content-type": "application/json" },
+        body: evolutionPayload(id, text),
+      });
+      expect(response.status).toBe(200);
+      await h.runtime.dispatcher.drain();
+    };
+
+    await postQr("handoff", "转人工");
+    const [ticket] = await listEscalations(db, "pending");
+    await postQr("stop", "STOP");
+    const stopped = await getConversationAutomationState(db, QR_KEY);
+    expect(stopped.state).toBe("opted_out");
+    expect(h.qrSent).toHaveLength(2);
+
+    for (const status of ["handled", "pending", "handled"] as const) {
+      await setEscalationStatus(db, ticket!.id, status);
+      await expect(listEscalations(db, status)).resolves.toHaveLength(1);
+      await expect(getConversationAutomationState(db, QR_KEY)).resolves.toEqual(stopped);
+    }
+    await postQr("still-stopped", "产品有哪些？");
+    expect(h.qrSent).toHaveLength(2);
+    await expect(listPendingInboundMessages(db)).resolves.toEqual([]);
+
+    await postQr("resume", "START");
+    await postQr("after-resume", "产品有哪些？");
+    expect(h.qrSent).toHaveLength(4);
+    expect(h.qrSent.at(-1)?.text).toBe("QR 第一轮");
+  });
+
   it("does not acknowledge inbound processing when delivery is deferred", async () => {
     const h = await harness({
       evolutionSendResult: {

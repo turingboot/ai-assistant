@@ -65,19 +65,30 @@ export async function recordInbound(
   const channel = input.channel ?? "meta";
   const accountId = input.accountId ?? "legacy-meta";
   const externalUserId = input.externalUserId ?? input.waId;
-  await db.query(
-    `INSERT INTO conversations (
-       wa_id, last_inbound_at, last_inbound_wamid, created_at,
-       channel, account_id, external_user_id, display_phone
+  // Only the transaction that inserted this message may advance the address
+  // and service window. A replay of an older wamid must not rewind either.
+  const inserted = await db.query(
+    `WITH accepted AS (
+       INSERT INTO messages (wa_id, wamid, direction, text, ts, external_message_id, delivery_status)
+       VALUES ($1, $9, 'in', $10, $2, $3, 'received')
+       ON CONFLICT (wamid) DO NOTHING
+       RETURNING wa_id
+     ), advanced AS (
+       INSERT INTO conversations (
+         wa_id, last_inbound_at, last_inbound_wamid, created_at,
+         channel, account_id, external_user_id, display_phone
+       )
+       SELECT wa_id, $2, $3, $4, $5, $6, $7, $8 FROM accepted
+       ON CONFLICT (wa_id) DO UPDATE SET
+         last_inbound_at = EXCLUDED.last_inbound_at,
+         last_inbound_wamid = EXCLUDED.last_inbound_wamid,
+         channel = EXCLUDED.channel,
+         account_id = EXCLUDED.account_id,
+         external_user_id = EXCLUDED.external_user_id,
+         display_phone = COALESCE(EXCLUDED.display_phone, conversations.display_phone)
+       WHERE conversations.last_inbound_at IS NULL OR conversations.last_inbound_at <= EXCLUDED.last_inbound_at
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     ON CONFLICT (wa_id) DO UPDATE SET
-       last_inbound_at = EXCLUDED.last_inbound_at,
-       last_inbound_wamid = EXCLUDED.last_inbound_wamid,
-       channel = EXCLUDED.channel,
-       account_id = EXCLUDED.account_id,
-       external_user_id = EXCLUDED.external_user_id,
-       display_phone = COALESCE(EXCLUDED.display_phone, conversations.display_phone)`,
+     SELECT wa_id FROM accepted`,
     [
       input.waId,
       input.ts,
@@ -87,15 +98,9 @@ export async function recordInbound(
       accountId,
       externalUserId,
       input.displayPhone ?? null,
+      input.idempotencyKey ?? input.wamid,
+      input.text,
     ],
-  );
-  const inserted = await db.query(
-    `INSERT INTO messages (
-       wa_id, wamid, direction, text, ts, external_message_id, delivery_status
-     )
-     VALUES ($1, $2, 'in', $3, $4, $5, 'received')
-     ON CONFLICT (wamid) DO NOTHING`,
-    [input.waId, input.idempotencyKey ?? input.wamid, input.text, input.ts, input.wamid],
   );
   return (inserted.rowCount ?? 0) > 0;
 }

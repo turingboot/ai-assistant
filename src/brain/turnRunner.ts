@@ -1,3 +1,5 @@
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { CustomerToolDetails } from "./tools/index.js";
 import type { BrainSession } from "./agent.js";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import type {
@@ -7,11 +9,7 @@ import type {
 import type { SqlClient } from "../db/database.js";
 import { createLogger } from "../log.js";
 import { recordEscalation } from "../domain/postgres/escalations.js";
-import {
-  extractAuthorizedShippingPolicyAmounts,
-  extractQuotedAmounts,
-  lintOutboundPrices,
-} from "../dispatch/priceLint.js";
+import { lintOutboundPrices, type AuthorizedPrice } from "../dispatch/priceLint.js";
 
 const log = createLogger(process.env.LOG_LEVEL ?? "info");
 
@@ -128,9 +126,7 @@ export async function createCustomerTurnRunner(
         }
 
         let messages = brain.session.messages;
-        const allToolOutputs = toolOutputsSince(messages, before);
-        const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, before));
-        const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
+        const allowedAmounts = authorizedPricesSince(messages, before);
         const lint = lintOutboundPrices(reply, allowedAmounts);
         if (!lint.ok) {
           const recovered = await recoverBlockedPriceReply(brain, text, before);
@@ -197,27 +193,19 @@ function diagnosticTail(messages: readonly unknown[]): Array<Record<string, unkn
   });
 }
 
-function toolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
-  const outputs: string[] = [];
+/** The pricing playbook permits only the latest quote. A later miss also
+ * invalidates earlier terms. Never treat a document's prose as tool metadata. */
+function authorizedPricesSince(messages: readonly unknown[], fromIndex: number): AuthorizedPrice[] {
+  let quote: AuthorizedPrice[] = [];
+  let shipping: AuthorizedPrice[] = [];
   for (const raw of messages.slice(fromIndex)) {
-    const message = raw as { role?: string; toolName?: string; content?: unknown };
-    if (message?.role !== "toolResult" || !message.toolName) continue;
-    const content = message.content;
-    if (typeof content === "string") {
-      outputs.push(`${message.toolName}: ${content}`);
-    } else if (Array.isArray(content)) {
-      for (const block of content) {
-        const value = block as { type?: string; text?: unknown; content?: unknown };
-        if (value?.type === "text" && typeof value.text === "string") outputs.push(`${message.toolName}: ${value.text}`);
-        else if (typeof value?.content === "string") outputs.push(`${message.toolName}: ${value.content}`);
-      }
-    }
+    const result = raw as ToolResultMessage<CustomerToolDetails>;
+    if (result.role !== "toolResult") continue;
+    const prices = result.isError ? [] : result.details?.prices ?? [];
+    if (result.toolName === "get_quote") quote = prices;
+    if (result.toolName === "retrieve_knowledge") shipping = prices;
   }
-  return outputs;
-}
-
-function quoteToolOutputsSince(messages: readonly unknown[], fromIndex: number): string[] {
-  return toolOutputsSince(messages, fromIndex).filter((output) => output.startsWith("get_quote: "));
+  return [...quote, ...shipping];
 }
 
 /** Pi's own estimator counts prose, custom state, and large tool results. */
@@ -240,7 +228,7 @@ async function recoverBlockedPriceReply(
   turnStartIndex: number,
 ): Promise<{ text: string; usedSafeFallback: boolean }> {
   const instructions = [
-    "Your immediately prior draft contains a monetary amount not returned by get_quote in this turn. Complete the customer's latest request using the full conversation. Use only amounts returned by get_quote in this turn. Preserve every confirmed product, SKU, specification, and quantity. Do not ask the customer to reconfirm settled information. If a valid quote already exists in this turn, answer with that quote now and never mention this correction.",
+    "Your draft contains a price, currency, unit/total label or quantity inconsistent with the current tool results. Complete the customer's latest request using the full conversation. Use only amounts returned by get_quote in this turn. Preserve every confirmed product, SKU, specification, and quantity. Do not ask the customer to reconfirm settled information. If a valid quote already exists in this turn, answer with that quote now and never mention this correction.",
     "The prior reply still cannot be sent. If the customer requested a price and no usable current-turn quote exists, call get_quote now using the confirmed SKU and quantity, then answer directly with that result. Ask a clarification only when a required value is genuinely missing or conflicting. Otherwise output one short reply saying that this quote cannot be confirmed accurately right now, with no prices or invented facts.",
   ];
   for (const instruction of instructions) {
@@ -251,9 +239,7 @@ async function recoverBlockedPriceReply(
       continue;
     }
     const messages = brain.session.messages;
-    const allToolOutputs = toolOutputsSince(messages, turnStartIndex);
-    const quoted = extractQuotedAmounts(quoteToolOutputsSince(messages, turnStartIndex));
-    const allowedAmounts = [...quoted, ...extractAuthorizedShippingPolicyAmounts(allToolOutputs)];
+    const allowedAmounts = authorizedPricesSince(messages, turnStartIndex);
     const candidate = lastAssistantOutcome(messages.slice(attemptStart)).text;
     if (candidate && lintOutboundPrices(candidate, allowedAmounts).ok) {
       return { text: candidate, usedSafeFallback: false };

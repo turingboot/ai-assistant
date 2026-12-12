@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPENAI_COMPAT_PROVIDER_ID, loadConfig, loadOpenAiCompatProvider } from "../../src/config.js";
 import { resolveModel } from "../../src/brain/model.js";
 
@@ -56,6 +56,10 @@ describe("OpenAI-compatible provider config", () => {
 });
 
 describe("OpenAI-compatible provider registration", () => {
+  // These cases exercise local registration with pi's bundled model catalog.
+  beforeAll(() => { vi.stubEnv("PI_OFFLINE", "1"); });
+  afterAll(() => { vi.unstubAllEnvs(); });
+
   const compat = {
     providerId: "vllm",
     baseUrl: "http://127.0.0.1:8000/v1",

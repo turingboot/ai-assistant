@@ -3,6 +3,8 @@ import { createPostgresTestDatabase } from "../helpers/postgres.js";
 import type { Database } from "../../src/db/database.js";
 import {
   getCompletedConversationHistory,
+  getLastInboundAt,
+  getLastInboundWamid,
   getConversationAddress,
   clearConversationHistory,
   listPendingInboundMessages,
@@ -59,6 +61,18 @@ describe("getCompletedConversationHistory", () => {
 });
 
 describe("channel-aware persistence", () => {
+  it("late arrivals and duplicate webhooks do not rewind the customer window or typing target", async () => {
+    const waId = "late-customer";
+    const input = { waId, wamid: "original", text: "hello", ts: Date.now() };
+    await recordInbound(db, input);
+    await recordInbound(db, { ...input, accountId: "current", wamid: "latest", ts: input.ts + 200 });
+    expect(await recordInbound(db, { ...input, wamid: "late", ts: input.ts + 100 })).toBe(true);
+    expect(await recordInbound(db, { ...input, ts: input.ts + 300 })).toBe(false);
+    expect(await getLastInboundAt(db, waId)).toBe(input.ts + 200);
+    expect(await getLastInboundWamid(db, waId)).toBe("latest");
+    expect(await getConversationAddress(db, waId)).toMatchObject({ accountId: "current" });
+  });
+
   it("stores an Evolution address and deduplicates by the cross-channel key", async () => {
     const input = {
       waId: "evolution:qr-one:8613800001111@s.whatsapp.net",

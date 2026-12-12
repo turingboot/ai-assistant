@@ -10,9 +10,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  extractAuthorizedShippingPolicyAmounts,
   extractQuotedAmounts,
   lintOutboundPrices,
+  type AuthorizedPrice,
 } from "../../src/dispatch/priceLint.js";
 
 describe("lintOutboundPrices — 放行正常回复", () => {
@@ -76,6 +76,37 @@ describe("lintOutboundPrices — 拦截可疑价格", () => {
 });
 
 describe("lintOutboundPrices — 边界情况", () => {
+  const quote = extractQuotedAmounts(["Unit price: 20.00 USD\nTotal: 1200.00 USD"]);
+
+  it.each(["USD 999", "usd999.00", "20 EUR", "欧元 20", "£20", "RMB 20", "US$20.009", "$20 EUR", "单价999元1个"])(
+    "拒绝错误金额或错误币种 %s",
+    (reply) => expect(lintOutboundPrices(reply, quote).ok).toBe(false),
+  );
+
+  it.each(["USD 20", "$20.00", "20 美元", "US$ 1,200", "USD 1,200.00", "20 USD, total $1,200."])(
+    "允许同币种的合法写法 %s",
+    (reply) => expect(lintOutboundPrices(reply, quote).ok).toBe(true),
+  );
+
+  it.each(["RT20", "SKU-001", "MUG350"])("货号 %s 的数字不占用后面的币种前缀", (code) => {
+    expect(lintOutboundPrices(`${code} USD 20 each`, quote).ok).toBe(true);
+    expect(lintOutboundPrices(`${code} USD 999 each`, quote).ok).toBe(false);
+  });
+
+  it.each([
+    "-$20", "−20 USD", "USD - 20", "USD --20", "20.00.20 USD", "$20..00", "USD: 999",
+    "USD 1,20,0", "$20e3", "20e3 USD", "USD **999**", "*999* USD", "$20 USD 999",
+  ])(
+    "拒绝负数、格式错误或未授权的金额 %s",
+    (reply) => expect(lintOutboundPrices(reply, quote).ok).toBe(false),
+  );
+
+  it("不同币种的金额不能串用，中文别名与 ISO 币种等价", () => {
+    const allowed = extractQuotedAmounts(["人民币 15，20 美元，99 EUR"]);
+    expect(lintOutboundPrices("¥15, $20, €99", allowed).ok).toBe(true);
+    expect(lintOutboundPrices("¥20, $99, €15", allowed).ok).toBe(false);
+  });
+
   it("空文本放行", () => {
     expect(lintOutboundPrices("", ["10.00"]).ok).toBe(true);
   });
@@ -88,6 +119,30 @@ describe("lintOutboundPrices — 边界情况", () => {
   it("英文币种表述同样识别", () => {
     expect(lintOutboundPrices("The unit price is 10.00 CNY", ["10.00"]).ok).toBe(true);
     expect(lintOutboundPrices("The unit price is 6.00 CNY", ["10.00"]).ok).toBe(false);
+  });
+});
+
+describe("报价数量和价格档位", () => {
+  const unit = { kind: "unit", productCode: "CUP-1", currency: "USD" } as const;
+  const prices: AuthorizedPrice[] = [
+    { ...unit, minor: 2000, tier: { minQty: 1, maxQty: 9 } },
+    { ...unit, minor: 1000, tier: { minQty: 10, maxQty: null } },
+    { ...unit, minor: 2000, quantity: 2 },
+    { ...unit, kind: "total", minor: 4000, quantity: 2 },
+  ];
+
+  it("同轮查过所有档位后，仍然不能按另一档的单价报价", () => {
+    expect(lintOutboundPrices("CUP-1: 2 units at $10 each, total $40.", prices).ok).toBe(false);
+    expect(lintOutboundPrices("CUP-1: 2 units at $20 each, total $40.", prices).ok).toBe(true);
+    expect(lintOutboundPrices("9 件每件 $20", prices).ok).toBe(true);
+    expect(lintOutboundPrices("10 件每件 $20", prices).ok).toBe(false);
+    expect(lintOutboundPrices("10 件每件 $10", prices).ok).toBe(true);
+  });
+
+  it("千位分隔符不能截断采购数量", () => {
+    const reply = "CUP-1: 1,500 units at $20 each";
+    expect(lintOutboundPrices(reply, [{ ...unit, quantity: 1500, minor: 2000 }]).ok).toBe(true);
+    expect(lintOutboundPrices(reply, [{ ...unit, quantity: 500, minor: 2000 }]).ok).toBe(false);
   });
 });
 
@@ -150,14 +205,23 @@ describe("calculated totals", () => {
 });
 
 describe("shipping-policy amount authorization", () => {
-  it("allows only an amount explicitly carried by the matched shipping FAQ", () => {
-    const toolOutput = [
-      "retrieve_knowledge: Q: Do you ship to the USA?",
-      "A: We ship to the USA. Orders over $2,000 ship free.",
-      "[AUTHORIZED_SHIPPING_POLICY_AMOUNTS: 2,000 | 3,000]",
-    ].join("\n");
-    const allowed = extractAuthorizedShippingPolicyAmounts([toolOutput]);
+  const shipping: AuthorizedPrice[] = [{ currency: "USD", minor: 2000, kind: "shipping" }];
 
+  it.each(["SKU-001 is $20.", "售价为20美元，运费另算。", "Free shipping. CUP-1 costs $20."])(
+    "配送金额不能用来报商品价 %s",
+    (reply) => expect(lintOutboundPrices(reply, shipping).ok).toBe(false),
+  );
+
+  it.each(["满20美元包邮", "免邮门槛为 20 美元", "Free shipping on orders over $20.", "Orders above $20 ship free.", "Envío gratis para pedidos de más de 20 USD."])(
+    "放行同一分句内明确的包邮门槛 %s",
+    (reply) => expect(lintOutboundPrices(reply, shipping).ok).toBe(true),
+  );
+
+  it("allows only an amount explicitly carried by the matched shipping FAQ", () => {
+    const allowed = extractQuotedAmounts(["Orders over $2,000 ship free or $3,000 for a second service."])
+      .map((price) => ({ ...price, kind: "shipping" as const }));
+    expect(lintOutboundPrices("单价 2000 美元", allowed).ok).toBe(false);
+    expect(lintOutboundPrices("运费 2000 元", allowed).ok).toBe(false);
     expect(lintOutboundPrices("Orders over $2,000 ship free or $3,000 for a second service.", allowed).ok).toBe(true);
     expect(lintOutboundPrices("Orders over $1,000 ship free.", allowed).ok).toBe(false);
   });
@@ -166,16 +230,5 @@ describe("shipping-policy amount authorization", () => {
     const allowed = extractQuotedAmounts(["Orders over 2000 元 ship free."]);
 
     expect(lintOutboundPrices("满 2000 元包邮。", allowed).ok).toBe(true);
-  });
-
-  it("does not authorize a product price merely because it appears in FAQ output", () => {
-    const toolOutput = [
-      "retrieve_knowledge: Q: What is the price of RET?",
-      "A: RET is $200 per vial.",
-    ].join("\n");
-    const allowed = extractAuthorizedShippingPolicyAmounts([toolOutput]);
-
-    expect(allowed).toEqual([]);
-    expect(lintOutboundPrices("RET is $200 per vial.", allowed).ok).toBe(false);
   });
 });

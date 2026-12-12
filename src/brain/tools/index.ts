@@ -9,7 +9,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Database, SqlClient } from "../../db/database.js";
-import { extractQuotedAmounts } from "../../dispatch/priceLint.js";
+import { extractQuotedAmounts, type AuthorizedPrice } from "../../dispatch/priceLint.js";
 import { formatMinor } from "../../domain/quote.js";
 import type { Product } from "../../domain/products.js";
 import type {
@@ -56,7 +56,12 @@ export interface CustomerToolContext {
   };
 }
 
-const text = (body: string, details: ConversationStateToolDetails = {}) => ({
+export interface CustomerToolDetails extends ConversationStateToolDetails {
+  /** Turn-local only. Pi keeps this metadata separate from model-visible content. */
+  prices?: AuthorizedPrice[];
+}
+
+const text = (body: string, details: CustomerToolDetails = {}) => ({
   content: [{ type: "text" as const, text: body }],
   details,
 });
@@ -559,23 +564,25 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       ),
     }),
     execute: async (_id, params) => {
-      const terms = [params.query, params.query_zh].filter((t): t is string => Boolean(t));
+      const terms = [...new Set([params.query.trim(), params.query_zh?.trim() ?? ""].filter(Boolean))];
       let hits = await searchFaqs(db, terms);
-      if (semanticSearch) {
+      let queryEmbeddings: number[][] = [];
+      if (semanticSearch && terms.length) {
         try {
-          const [embedding] = await semanticSearch.provider.embed([params.query]);
+          // FAQ uses the original wording. Documents also use the optional translation.
+          queryEmbeddings = await semanticSearch.provider.embed(terms);
+          const [embedding] = queryEmbeddings;
           if (embedding) {
             const semanticHits = await searchFaqsBySemantic(db, embedding, semanticSearch.index);
             hits = [...hits, ...semanticHits.filter((candidate) => !hits.some((existing) => existing.id === candidate.id))].slice(0, 3);
           }
         } catch {
-          // Keyword FAQ search remains available if the optional provider fails.
+          // Keep lexical hits and any vectors already obtained if the FAQ index fails.
         }
       }
       let documents;
-      if (semanticSearch) {
+      if (semanticSearch && queryEmbeddings.length) {
         try {
-          const queryEmbeddings = await semanticSearch.provider.embed(terms);
           documents = await retrieveKnowledge(db, terms, ["faq", "product", "general"], semanticSearch.index, queryEmbeddings);
         } catch {
           documents = await retrieveKnowledge(db, terms, ["faq", "product", "general"]);
@@ -604,10 +611,9 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         const authorizedPolicyAmounts = hits
           .filter((faq) => !faq.productCode && SHIPPING_POLICY_PATTERN.test(`${faq.question}\n${faq.answer}`))
           .flatMap((faq) => extractQuotedAmounts([faq.answer]));
-        const authorization = authorizedPolicyAmounts.length > 0
-          ? `\n[AUTHORIZED_SHIPPING_POLICY_AMOUNTS: ${[...new Set(authorizedPolicyAmounts)].join(" | ")}]`
-          : "";
-        return text(hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n") + authorization);
+        return text(hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n"), {
+          prices: authorizedPolicyAmounts.map((price) => ({ ...price, kind: "shipping" })),
+        });
       }
       if (documents.status === "empty" || documents.status === "low_confidence") {
         return text(
@@ -628,10 +634,9 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       const authorizedPolicyAmounts = documents.hits
         .filter((document) => SHIPPING_POLICY_PATTERN.test(`${document.title}\n${document.content}`))
         .flatMap((document) => extractQuotedAmounts([document.content]));
-      const authorization = authorizedPolicyAmounts.length > 0
-        ? `\n[AUTHORIZED_SHIPPING_POLICY_AMOUNTS: ${[...new Set(authorizedPolicyAmounts)].join(" | ")}]`
-        : "";
-      return text(blocks.join("\n\n") + authorization + priceWarning);
+      return text(blocks.join("\n\n") + priceWarning, {
+        prices: authorizedPolicyAmounts.map((price) => ({ ...price, kind: "shipping" })),
+      });
     },
   });
 
@@ -691,7 +696,8 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         const result = await quoteForProduct(db, product.code, params.quantity);
         const quoteDetails = selectionDetails(productSelectionEvidence(product, "quote", { quantity: params.quantity }));
         switch (result.status) {
-          case "ok":
+          case "ok": {
+            const context = { productCode: product.code, quantity: result.qty, currency: result.currency };
             return text([
               "[INTERNAL exact-quantity quote response contract: state both Unit price and Total in the customer-facing reply. Do not omit either field even when the customer asks for only one amount.]",
               `Product code: ${product.code}`,
@@ -699,7 +705,14 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
               `Unit price: ${formatMinor(result.unitPriceMinor)} ${result.currency}`,
               `Total: ${formatMinor(result.totalMinor)} ${result.currency}`,
               result.moq !== null && result.moq > result.tier.minQty ? `MOQ: ${result.moq}` : null,
-            ].filter((line): line is string => line !== null).join("\n"), quoteDetails);
+            ].filter((line): line is string => line !== null).join("\n"), {
+              ...quoteDetails,
+              prices: [
+                { ...context, kind: "unit", minor: result.unitPriceMinor },
+                { ...context, kind: "total", minor: result.totalMinor },
+              ],
+            });
+          }
           case "product_not_found":
             return text(`No product found with code ${result.code}; cannot quote.`);
           case "below_moq":
@@ -721,7 +734,13 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         `Product: ${product.name} (${product.code})`,
         product.spec ? `Specification: ${product.spec}` : null,
         ...rules.map((rule) => `${describeTier(rule.minQty, rule.maxQty)}: ${formatMinor(rule.unitPriceMinor)} ${rule.currency}${rule.moq !== null && rule.moq > rule.minQty ? `, MOQ: ${rule.moq}` : ""}`),
-      ].filter((line): line is string => line !== null).join("\n"), quoteDetails);
+      ].filter((line): line is string => line !== null).join("\n"), {
+        ...quoteDetails,
+        prices: rules.map((rule) => ({
+          productCode: product.code, kind: "unit", currency: rule.currency, minor: rule.unitPriceMinor,
+          tier: { minQty: Math.max(rule.minQty, rule.moq ?? 1), maxQty: rule.maxQty },
+        })),
+      });
     },
   });
 

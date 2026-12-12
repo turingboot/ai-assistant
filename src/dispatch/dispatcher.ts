@@ -4,7 +4,7 @@
  * 纪律来自 hermes gateway/platforms/base.py 的 handle_message,用 TS 原生重写:
  *
  *   收到消息
- *     ├─ 该客户已有 turn 在跑? → session.followUp() 排队,不起第二个 turn
+ *     ├─ 正在生成? → session.followUp() 排队,不起第二个 turn
  *     └─ 否 → 进 debounce 缓冲,窗口内的连发合并成一条 prompt
  *                 ↓ 窗口到期
  *          全局限流闸门(护模型 provider 速率)
@@ -52,17 +52,17 @@ export interface InboundMessage {
   idempotencyKey?: string;
 }
 
+interface FollowUpResult {
+  message: InboundMessage;
+  queued: boolean;
+}
+
 interface CustomerState {
-  /** debounce 缓冲区:窗口内到达的消息 */
+  /** 等待生成的消息，包括等待模型名额和上一轮发送期间收到的消息。 */
   buffer: InboundMessage[];
-  timer: NodeJS.Timeout | undefined;
-  /** 该客户当前是否有 turn 在跑 */
-  running: boolean;
-  /** pi 仍在处理 prompt 时才可把新消息交给 followUp。 */
-  acceptingFollowUps: boolean;
-  /** 当前 turn 覆盖的入站消息；followUp 会追加到同一批确认。 */
-  activeMessages: InboundMessage[] | undefined;
-  followUpTasks: Set<Promise<void>>;
+  cancelWait?: () => void;
+  /** 仅在 pi 处理 prompt 时存在。成功接收的 followUp 与原消息一起确认。 */
+  followUps?: Promise<FollowUpResult>[];
 }
 
 export interface Dispatcher {
@@ -80,7 +80,8 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
 
   const queue = new PQueue({ concurrency: Math.max(1, settings.maxConcurrentTurns) });
   const states = new Map<string, CustomerState>();
-  const pending = new Set<Promise<unknown>>();
+  const pending = new Set<Promise<void>>();
+  let stopped = false;
 
   // 会话缓存:保住上下文与 prompt cache;空闲逐出释放内存
   const sessions = new LRUCache<string, DispatcherBrain>({
@@ -90,137 +91,124 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     dispose: (brain) => brain.dispose(),
   });
 
-  function stateOf(waId: string): CustomerState {
-    let state = states.get(waId);
-    if (!state) {
-      state = {
-        buffer: [],
-        timer: undefined,
-        running: false,
-        acceptingFollowUps: false,
-        activeMessages: undefined,
-        followUpTasks: new Set(),
+  async function wait(state: CustomerState, ms: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      state.cancelWait = () => {
+        clearTimeout(timer);
+        resolve();
       };
-      states.set(waId, state);
-    }
-    return state;
+    });
+    state.cancelWait = undefined;
   }
 
   async function brainOf(waId: string): Promise<DispatcherBrain> {
     const cached = sessions.get(waId);
     if (cached) return cached;
     const created = await brainFor(waId);
-    sessions.set(waId, created);
+    if (stopped) created.dispose();
+    else sessions.set(waId, created);
     return created;
   }
 
-  /** 跑一轮:typing → 生成 → 节奏延迟 → 发送 */
-  async function runTurn(waId: string, messages: InboundMessage[]): Promise<void> {
-    const state = stateOf(waId);
-    state.running = true;
-    state.activeMessages = messages;
+  async function generateReply(waId: string, state: CustomerState) {
+    if (stopped) return;
+    // 拿到全局名额再取走消息，等待期间的改量、补充说明都在同一个 prompt 中。
+    const messages = state.buffer;
+    state.buffer = [];
+    if (messages.every((message) => message.text.trim().length === 0)) return;
+
     const startedAt = Date.now();
-    const text = messages.map((message) => message.text).join("\n").trim();
+    await typing(waId).catch(() => {
+      /* typing 是尽力而为,失败不影响回复 */
+    });
+    if (stopped) return;
+    const brain = await brainOf(waId);
+    if (stopped) return;
 
+    messages.push(...state.buffer);
+    state.buffer = [];
+    const followUps: Promise<FollowUpResult>[] = [];
+    state.followUps = followUps;
     try {
-      await typing(waId).catch(() => {
-        /* typing 是尽力而为,失败不影响回复 */
-      });
-
-      const brain = await brainOf(waId);
-      state.acceptingFollowUps = true;
+      const text = messages.map((message) => message.text).join("\n").trim();
       const reply = await brain.prompt(text);
-      state.acceptingFollowUps = false;
-      // followUp() queues synchronously in pi, but awaiting the wrappers here
-      // makes the durable acknowledgement boundary explicit if that changes.
-      await Promise.allSettled([...state.followUpTasks]);
-
-      if (reply && reply.trim().length > 0) {
-        const waitMs = computeReplyDelay({
-          replyLength: reply.length,
-          elapsedMs: Date.now() - startedAt,
-          settings,
-        });
-        if (waitMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
-        }
-        await send(waId, reply, messages);
-      }
-      await onProcessed?.([...messages]);
-    } catch (error) {
-      // 单个客户出错不得影响其他客户;也不给客户发半截内容
-      onError?.(waId, error);
+      return { reply, messages, startedAt };
     } finally {
-      state.acceptingFollowUps = false;
-      state.activeMessages = undefined;
-      state.followUpTasks.clear();
-      state.running = false;
-      // turn 期间可能又攒了消息(debounce 窗口到期但上一轮还没结束)
-      if (state.buffer.length > 0 && state.timer === undefined) {
-        scheduleFlush(waId);
+      state.followUps = undefined;
+      // 按到达顺序处理入队结果，失败的追问比生成结束后收到的消息更早。
+      const retry: InboundMessage[] = [];
+      for (const { message, queued } of await Promise.all(followUps)) {
+        if (queued) messages.push(message);
+        else retry.push(message);
       }
+      if (retry.length > 0) state.buffer.unshift(...retry);
     }
   }
 
-  function scheduleFlush(waId: string): void {
-    const state = stateOf(waId);
-    if (state.timer !== undefined) return;
+  // pi 的 followUp 只覆盖正在运行的 prompt。通道还需串行化等候名额、发送和
+  // 持久化确认，在进入全局队列之前就为每位客户保留唯一的处理任务。
+  async function runCustomer(waId: string, state: CustomerState): Promise<void> {
+    try {
+      while (state.buffer.length > 0 && !stopped) {
+        try {
+          await wait(state, settings.debounceMs);
+          if (stopped) return;
+          const result = await queue.add(() => generateReply(waId, state));
+          if (!result || stopped) continue;
 
-    state.timer = setTimeout(() => {
-      state.timer = undefined;
-      const messages = state.buffer;
-      state.buffer = [];
-      if (messages.every((message) => message.text.trim().length === 0)) return;
-
-      // 限流闸门在这里,保证「同时在跑的 turn」有上限
-      const task = queue.add(() => runTurn(waId, messages));
-      pending.add(task);
-      void task.finally(() => pending.delete(task));
-    }, settings.debounceMs);
+          // 发消息与拟人等待只占用本客户的任务，其他客户可以开始生成。
+          const { reply, messages, startedAt } = result;
+          if (reply.trim()) {
+            const waitMs = computeReplyDelay({
+              replyLength: reply.length,
+              elapsedMs: Date.now() - startedAt,
+              settings,
+            });
+            if (waitMs > 0) await wait(state, waitMs);
+            if (stopped) return;
+            await send(waId, reply, messages);
+          }
+          await onProcessed?.([...messages]);
+        } catch (error) {
+          if (!stopped) onError?.(waId, error);
+        }
+      }
+    } finally {
+      states.delete(waId);
+    }
   }
 
   return {
     enqueue(message: InboundMessage): void {
-      const state = stateOf(message.waId);
-
-      if (state.running && state.acceptingFollowUps) {
-        // turn 进行中:交给大脑自己的排队机制,不起第二个 turn
-        const brain = sessions.get(message.waId);
-        const activeMessages = state.activeMessages;
-        if (brain && activeMessages) {
-          activeMessages.push(message);
-          const task = brain.followUp(message.text).catch((error) => {
-            const index = activeMessages.indexOf(message);
-            if (index >= 0) activeMessages.splice(index, 1);
-            state.buffer.push(message);
-            onError?.(message.waId, error);
-          });
-          state.followUpTasks.add(task);
-          pending.add(task);
-          void task.finally(() => {
-            state.followUpTasks.delete(task);
-            pending.delete(task);
-          });
-          return;
-        }
+      if (stopped) return;
+      const { waId } = message;
+      const state = states.get(waId);
+      if (!state) {
+        const created: CustomerState = { buffer: [message] };
+        states.set(waId, created);
+        const task = runCustomer(waId, created);
+        pending.add(task);
+        void task.finally(() => pending.delete(task));
+        return;
       }
 
+      const brain = state.followUps && sessions.get(waId);
+      if (brain && state.followUps) {
+        state.followUps.push(brain.followUp(message.text).then(
+          () => ({ message, queued: true }),
+          (error: unknown) => {
+            onError?.(waId, error);
+            return { message, queued: false };
+          },
+        ));
+        return;
+      }
       state.buffer.push(message);
-      // During reply delay/send, pi is no longer streaming. Keep the message
-      // for the next serial turn instead of queueing an idle followUp.
-      if (!state.running) scheduleFlush(message.waId);
     },
 
     async drain(): Promise<void> {
-      // 反复等待:debounce 定时器 → 队列 → 在途任务,直到全部静止
-      for (let i = 0; i < 100; i++) {
-        const timers = [...states.values()].filter((s) => s.timer !== undefined).length;
-        const busy = timers > 0 || queue.size > 0 || queue.pending > 0 || pending.size > 0;
-        if (!busy) return;
-        await new Promise((resolve) => setTimeout(resolve, settings.debounceMs + 5));
-        await queue.onIdle();
-        await Promise.allSettled([...pending]);
-      }
+      while (pending.size > 0) await Promise.allSettled([...pending]);
     },
 
     resetSession(waId: string): void {
@@ -232,12 +220,10 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     },
 
     shutdown(): void {
-      for (const state of states.values()) {
-        if (state.timer !== undefined) clearTimeout(state.timer);
-      }
-      states.clear();
+      // queue.clear() 会使等待中的 add() 永不结束。让它们出队时检查 stopped。
+      stopped = true;
+      for (const state of states.values()) state.cancelWait?.();
       sessions.clear();
-      queue.clear();
     },
   };
 }

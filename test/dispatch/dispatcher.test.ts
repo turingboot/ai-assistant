@@ -8,7 +8,7 @@
  *
  * 大脑用假实现注入,断言的是调度行为而非模型质量。
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDispatcher, type DispatcherBrain } from "../../src/dispatch/dispatcher.js";
 
 const NO_DELAY = { delayMinMs: 0, delayMaxMs: 0, delayPerCharMs: 0, delayCapMs: 0 };
@@ -211,6 +211,132 @@ describe("全局限流(护模型 provider 速率与成本)", () => {
 
     expect(h.rec.concurrentPeak).toBeLessThanOrEqual(3);
     expect(h.rec.prompts).toHaveLength(12);
+  });
+});
+
+describe("排队、生成和发送期间的客户串行保证", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("所有名额用满时，同一客户跨窗口的改量请求只启动一次生成并一起确认", async () => {
+    const h = makeHarness({ turnMs: 50 });
+    const processed: string[][] = [];
+    const d = createDispatcher({
+      ...h,
+      settings: { debounceMs: 5, maxConcurrentTurns: 2, ...NO_DELAY },
+      onProcessed(messages) {
+        if (messages[0]?.waId === "A") processed.push(messages.map((m) => m.idempotencyKey!));
+      },
+    });
+
+    d.enqueue({ waId: "B", text: "占用名额一" });
+    d.enqueue({ waId: "C", text: "占用名额二" });
+    d.enqueue({ waId: "A", text: "我要20个", idempotencyKey: "first" });
+    await vi.advanceTimersByTimeAsync(10);
+    d.enqueue({ waId: "A", text: "改成50个", idempotencyKey: "second" });
+    await vi.advanceTimersByTimeAsync(150);
+    await d.drain();
+
+    expect(h.rec.prompts.filter((p) => p.waId === "A")).toEqual([{ waId: "A", text: "我要20个\n改成50个" }]);
+    expect(h.rec.sent.filter((p) => p.waId === "A")).toHaveLength(1);
+    expect(h.rec.followUps).toEqual([]);
+    expect(processed).toEqual([["first", "second"]]);
+  });
+
+  it("慢发送期间让其他客户使用模型，同一客户等发送完成再开始下一轮", async () => {
+    const h = makeHarness({ turnMs: 1 });
+    const d = createDispatcher({
+      ...h,
+      settings: { debounceMs: 5, maxConcurrentTurns: 1, ...NO_DELAY },
+      async send(waId, text) {
+        if (waId === "A") await new Promise((resolve) => setTimeout(resolve, 50));
+        await h.send(waId, text);
+      },
+    });
+
+    d.enqueue({ waId: "A", text: "第一条" });
+    d.enqueue({ waId: "B", text: "其他客户" });
+    await vi.advanceTimersByTimeAsync(10);
+    d.enqueue({ waId: "A", text: "第二条" });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.rec.prompts.map((p) => p.waId)).toEqual(["A", "B"]);
+    expect(h.rec.sent.map((p) => p.waId)).toEqual(["B"]);
+    expect(h.rec.followUps).toEqual([]);
+
+    const drained = d.drain();
+    await vi.advanceTimersByTimeAsync(150);
+    await drained;
+    expect(h.rec.sent.map((p) => p.text)).toEqual(["回复:其他客户", "回复:第一条", "回复:第二条"]);
+  });
+
+  it("拟人等待期间释放模型名额，关闭时取消等待且不确认入站", async () => {
+    const h = makeHarness({ turnMs: 1 });
+    const onProcessed = vi.fn();
+    const d = createDispatcher({
+      ...h,
+      settings: { debounceMs: 5, maxConcurrentTurns: 1, delayMinMs: 1000, delayMaxMs: 1000, delayPerCharMs: 0, delayCapMs: 1000 },
+      onProcessed,
+    });
+    d.enqueue({ waId: "A", text: "第一位" });
+    d.enqueue({ waId: "B", text: "第二位" });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.rec.prompts.map((p) => p.waId)).toEqual(["A", "B"]);
+    d.shutdown();
+    await d.drain();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.rec.sent).toEqual([]);
+    expect(onProcessed).not.toHaveBeenCalled();
+  });
+
+  it("followUp 延迟失败后改为下一轮处理，不随上一轮提前确认", async () => {
+    const h = makeHarness({ turnMs: 20 });
+    const processed: string[][] = [];
+    const d = createDispatcher({
+      ...h,
+      settings: { debounceMs: 5, maxConcurrentTurns: 1, ...NO_DELAY },
+      async brainFor(waId) {
+        const brain = await h.brainFor(waId);
+        brain.followUp = async () => {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          throw new Error("无法排队");
+        };
+        return brain;
+      },
+      onProcessed(messages) {
+        processed.push(messages.map((m) => m.idempotencyKey!));
+      },
+    });
+    d.enqueue({ waId: "A", text: "第一条", idempotencyKey: "1" });
+    await vi.advanceTimersByTimeAsync(10);
+    d.enqueue({ waId: "A", text: "追加", idempotencyKey: "2" });
+    await vi.advanceTimersByTimeAsync(20); // prompt 已结束，followUp 还未决
+    d.enqueue({ waId: "A", text: "再追加", idempotencyKey: "3" });
+    await vi.advanceTimersByTimeAsync(100);
+    await d.drain();
+    expect(h.rec.prompts.map((p) => p.text)).toEqual(["第一条", "追加\n再追加"]);
+    expect(processed).toEqual([["1"], ["2", "3"]]);
+  });
+
+  it("关闭时停止排队和待发消息，保留未完成的入站状态，drain 可结束", async () => {
+    const h = makeHarness({ turnMs: 50 });
+    const onProcessed = vi.fn();
+    const d = createDispatcher({
+      ...h,
+      settings: { debounceMs: 5, maxConcurrentTurns: 1, ...NO_DELAY },
+      onProcessed,
+    });
+    d.enqueue({ waId: "A", text: "正在生成" });
+    d.enqueue({ waId: "B", text: "排队中" });
+    await vi.advanceTimersByTimeAsync(10);
+    d.shutdown();
+    d.enqueue({ waId: "C", text: "已关闭" });
+    const drained = vi.fn();
+    void d.drain().then(drained);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(h.rec.prompts.map((p) => p.waId)).toEqual(["A"]);
+    expect(h.rec.sent).toEqual([]);
+    expect(onProcessed).not.toHaveBeenCalled();
+    expect(drained).toHaveBeenCalledOnce();
   });
 });
 

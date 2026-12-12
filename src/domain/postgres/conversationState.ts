@@ -38,12 +38,14 @@ export async function setConversationAutomationState(
   state: AutomationState,
   reason?: string,
 ): Promise<void> {
+  // A late handoff (including a tool result) must never undo a customer's STOP.
   await db.query(
     `UPDATE conversations
      SET automation_state = $1,
          automation_state_changed_at = $2,
          automation_state_reason = $3
-     WHERE wa_id = $4`,
+     WHERE wa_id = $4
+       AND ($1 <> 'human_requested' OR automation_state <> 'opted_out')`,
     [state, Date.now(), reason ?? null, waId],
   );
 }

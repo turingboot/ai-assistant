@@ -1,4 +1,4 @@
-import type { SqlClient } from "../../db/postgres.js";
+import type { Database, SqlClient } from "../../db/postgres.js";
 import type { Escalation } from "../escalations.js";
 import { setConversationAutomationState } from "./conversationState.js";
 import { expirePendingJobsForConversation } from "./outboundJobs.js";
@@ -32,13 +32,24 @@ export async function createEscalation(db: SqlClient, input: { waId: string; rea
 /** Every explicit order creates its own follow-up record. */
 export type EscalationOutcome = "created";
 
+// The inbound handler already owns a transaction. Admin and tool calls pass
+// the database handle and need the ticket and automation changes to commit together.
+function withEscalationTransaction(
+  db: SqlClient & Partial<Pick<Database, "withTransaction">>,
+  write: (client: SqlClient) => Promise<void>,
+): Promise<void> {
+  return db.withTransaction ? db.withTransaction(write) : write(db);
+}
+
 export async function recordEscalation(
   db: SqlClient,
   input: { waId: string; reason: string; snapshot?: string },
 ): Promise<EscalationOutcome> {
-  await createEscalation(db, input);
-  await setConversationAutomationState(db, input.waId, "human_requested", input.reason);
-  await expirePendingJobsForConversation(db, input.waId, "会话已转人工，取消此前尚未发送的自动回复");
+  await withEscalationTransaction(db, async (client) => {
+    await createEscalation(client, input);
+    await setConversationAutomationState(client, input.waId, "human_requested", input.reason);
+    await expirePendingJobsForConversation(client, input.waId, "会话已转人工，取消此前尚未发送的自动回复");
+  });
   return "created";
 }
 
@@ -89,19 +100,29 @@ export async function listEscalationsPage(db: SqlClient, options: {
 }
 
 export async function setEscalationStatus(db: SqlClient, id: number, status: Escalation["status"]): Promise<void> {
-  const row = (await db.query<{ wa_id: string }>(
-    `UPDATE escalations SET status = $1, handled_at = $2 WHERE id = $3
-     RETURNING wa_id`,
-    [status, status === "handled" ? Date.now() : null, id],
-  )).rows[0];
-  if (row) {
-    await setConversationAutomationState(
-      db,
-      row.wa_id,
-      status === "handled" ? "active" : "human_requested",
-      status === "handled" ? "人工处理完成，恢复自动客服" : "人工工单重新打开",
+  await withEscalationTransaction(db, async (client) => {
+    const row = (await client.query<{ wa_id: string }>(
+      `UPDATE escalations SET status = $1, handled_at = $2 WHERE id = $3 AND status <> $1
+       RETURNING wa_id`,
+      [status, status === "handled" ? Date.now() : null, id],
+    )).rows[0];
+    if (!row) return;
+    if (status === "pending") {
+      await setConversationAutomationState(client, row.wa_id, "human_requested", "人工工单重新打开");
+      return;
+    }
+
+    // Concurrent closings of different tickets must see each other's commits.
+    // Take the conversation lock before reading pending tickets in a fresh statement.
+    await client.query("SELECT wa_id FROM conversations WHERE wa_id = $1 FOR UPDATE", [row.wa_id]);
+    await client.query(
+      `UPDATE conversations
+       SET automation_state = 'active', automation_state_changed_at = $2, automation_state_reason = $3
+       WHERE wa_id = $1 AND automation_state = 'human_requested'
+         AND NOT EXISTS (SELECT 1 FROM escalations WHERE wa_id = $1 AND status = 'pending')`,
+      [row.wa_id, Date.now(), "人工处理完成，恢复自动客服"],
     );
-  }
+  });
 }
 
 export async function markEscalationHandled(db: SqlClient, id: number): Promise<void> {

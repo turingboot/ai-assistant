@@ -57,10 +57,11 @@ const whatsappWeb = config.whatsappWeb ? createWhatsAppWebBridge({
   onError: (error) => log.error({ err: error }, "WhatsApp Web inbound failed"),
 }) : undefined;
 
-const { app, receiveMessage, dispatcher } = await createRuntime({
+const { app, receiveMessage, shutdown: stopRuntime } = await createRuntime({
   config,
   db,
   shopName: config.shopName,
+  metaRecoveryDir: "data/meta-inbox",
   modelFor: () => ({ model, modelRuntime }),
   ...(fallback ? { fallbackModelFor: () => ({ model: fallback.model, modelRuntime }) } : {}),
   ...(config.adminUsername && config.adminPassword
@@ -108,7 +109,7 @@ let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  dispatcher.shutdown();
+  stopRuntime();
   server.close();
   try {
     await whatsappWeb?.stop();

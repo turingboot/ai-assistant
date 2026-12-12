@@ -10,6 +10,7 @@ npm-debug.log*
 # 本地 SQLite 遗留；运行时 PDF 由 compose 挂载 ./data
 data/*.sqlite
 data/*.sqlite-*
+data/meta-inbox
 tmp
 coverage
 docs
