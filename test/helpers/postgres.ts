@@ -42,8 +42,19 @@ export async function createPostgresTestDatabase(): Promise<PostgresTestDatabase
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL is required to run PostgreSQL tests");
   const schema = `test_${randomUUID().replaceAll("-", "")}`;
-  const admin = new Pool({ connectionString });
-  await admin.query(`CREATE SCHEMA "${schema}"`);
+  const admin = new ScopedPostgresDatabase(new Pool({ connectionString }));
+  try {
+    await admin.withTransaction(async (client) => {
+      // Extensions are database-wide. Install once before parallel migrations
+      // can register vector in a private schema that another worker will drop.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('ai-assistant:test:pgvector'))");
+      await client.query("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public");
+      await client.query(`CREATE SCHEMA "${schema}"`);
+    });
+  } catch (error) {
+    await admin.close();
+    throw error;
+  }
 
   const pool = new Pool({
     connectionString,
@@ -62,7 +73,7 @@ export async function createPostgresTestDatabase(): Promise<PostgresTestDatabase
   } catch (error) {
     await pool.end();
     await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    await admin.end();
+    await admin.close();
     throw error;
   }
 
@@ -71,7 +82,7 @@ export async function createPostgresTestDatabase(): Promise<PostgresTestDatabase
     async dispose(): Promise<void> {
       await db.close();
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-      await admin.end();
+      await admin.close();
     },
   };
 }
