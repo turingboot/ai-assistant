@@ -3,6 +3,7 @@ contextBridge.exposeInMainWorld('assistant', Object.freeze({
   state: () => ipcRenderer.invoke('desktop:state'),
   save: settings => ipcRenderer.invoke('desktop:save', settings),
   start: () => ipcRenderer.invoke('desktop:start'),
+  cancelBrowserDownload: () => ipcRenderer.invoke('desktop:browser:cancel'),
   stop: () => ipcRenderer.invoke('desktop:stop'),
   restart: () => ipcRenderer.invoke('desktop:restart'),
   checkUpdate: () => ipcRenderer.invoke('desktop:update:check'),

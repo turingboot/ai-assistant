@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mergeSettings, publicSettings, readConfig, saveConfig } from './config.mjs';
 import { DesktopService } from './service.mjs';
+import { nsisCache } from './differential.mjs';
 import { diagnostics, serviceDisplay } from './status.mjs';
 import { DEFAULT_UPDATE_FEED_URL, DesktopUpdater } from './updater.mjs';
 
@@ -30,7 +31,12 @@ function showWindow() {
   window.setMenuBarVisibility(false);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (url !== setupUrl) event.preventDefault(); });
-  window.on('close', event => { if (!allowQuit) { event.preventDefault(); window.hide(); } });
+  // Running settings are read-only. Release the renderer on close, but keep
+  // a hidden setup form alive while it may contain unsaved changes.
+  window.on('close', event => {
+    if (!allowQuit && service?.state.phase !== 'running') { event.preventDefault(); window.hide(); }
+  });
+  window.on('closed', () => { window = undefined; });
   void window.loadURL(setupUrl);
 }
 function updateFeedUrl() { return process.env.DESKTOP_UPDATE_URL || config?.updateUrl || DEFAULT_UPDATE_FEED_URL; }
@@ -101,7 +107,9 @@ async function main() {
   const manifest = JSON.parse(await readFile(join(resources, 'vendor', 'manifest.json'), 'utf8'));
   const paths = {
     dataDir: app.getPath('userData'), backendDir: join(resources, 'backend'),
-    node: resolve(resources, 'vendor', manifest.node), pgDir: resolve(resources, 'vendor', manifest.postgres), chrome: resolve(resources, 'vendor', manifest.chrome),
+    node: resolve(resources, 'vendor', manifest.node), pgDir: resolve(resources, 'vendor', manifest.postgres),
+    browser: manifest.browser,
+    chrome: !app.isPackaged && manifest.chrome ? resolve(resources, 'vendor', manifest.chrome) : undefined,
   };
   service = new DesktopService(paths, state => {
     // Each launch uses a new local port. A window from a crashed backend is no longer valid.
@@ -115,6 +123,10 @@ async function main() {
   } catch (error) { configError = error.message; }
   updater = new DesktopUpdater({
     currentVersion: app.getVersion(), dataDir: paths.dataDir, feedUrl: updateFeedUrl(), onStatus: () => broadcast(),
+    differentialBase: app.isPackaged && process.platform === 'win32' && process.env.LOCALAPPDATA ? {
+      path: nsisCache(process.env.LOCALAPPDATA), node: paths.node,
+      script: join(paths.backendDir, 'scripts', 'installer-blockmap.cjs'),
+    } : undefined,
   });
   register('state', () => status());
   register('save', input => enqueue(async () => {
@@ -128,6 +140,8 @@ async function main() {
     broadcast(); return status();
   }));
   register('start', () => enqueue(async () => { if (!config || configError) throw new Error(configError || '请先保存配置'); await service.start(config); return status(); }));
+  // Do not enqueue cancellation behind the download it needs to interrupt.
+  register('browser:cancel', () => service.cancelBrowserDownload());
   register('stop', () => enqueue(async () => { await service.stop(); return status(); }));
   register('restart', () => {
     if (restartTask) return restartTask;
@@ -140,7 +154,7 @@ async function main() {
       await service.stop({ requireGraceful: true });
       if (!quitting) {
         await service.start(config);
-        if (reopenAdmin && !quitting) openAdmin();
+        if (reopenAdmin && !quitting && service.state.phase === 'running') openAdmin();
       }
       return status();
     }).finally(() => { restartTask = undefined; });
@@ -169,8 +183,8 @@ async function main() {
     { type: 'separator' }, { label: '退出并停止服务', click: () => app.quit() },
   ]));
   tray.on('double-click', showWindow);
-  showWindow();
-  if (process.argv.includes('--background') && (config || configError)) window.hide();
+  const background = process.argv.includes('--background');
+  if (!background || (!config && !configError)) showWindow();
   broadcast();
   void updater.cleanupStaleDownloads().catch(() => {});
   if (app.isPackaged || process.env.DESKTOP_UPDATE_URL) {
@@ -178,8 +192,9 @@ async function main() {
   }
   if (configError) service.update({ phase: 'failed', message: configError });
   else if (config) void enqueue(async () => {
+    if (quitting) return;
     await service.start(config);
-    if (!process.argv.includes('--background') && !quitting) openAdmin();
+    if (!background && !quitting && service.state.phase === 'running') openAdmin();
   }).catch(() => {});
 }
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -192,6 +207,8 @@ else {
     event.preventDefault();
     if (quitting) return;
     quitting = true;
+    service.cancelBrowserDownload();
+    updater.cancelDownload();
     closeAdmin();
     const finishQuit = () => {
       allowQuit = true;

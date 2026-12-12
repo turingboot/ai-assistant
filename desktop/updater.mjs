@@ -4,6 +4,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { downloadDifferential, MAX_BLOCK_MAP_BYTES } from './differential.mjs';
 
 export const DEFAULT_UPDATE_FEED_URL = 'https://github.com/turingboot/ai-assistant/releases/latest/download/manifest.json';
 
@@ -127,6 +128,11 @@ export function validateManifest(manifest, feedUrl) {
   const size = installer.size;
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error('更新清单安装包大小无效');
   const downloadUrl = resolveDownloadUrl(feedUrl, installer.url);
+  // An optional index is only a bandwidth optimization. Older manifests
+  // and malformed optional metadata still use the verified full installer.
+  const index = installer.blockMap;
+  const useIndex = typeof index?.sha256 === 'string' && SHA256_RE.test(index.sha256)
+    && Number.isSafeInteger(index.size) && index.size > 0 && index.size <= MAX_BLOCK_MAP_BYTES;
   const notes = Array.isArray(manifest.notes)
     ? manifest.notes.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()).slice(0, 20)
     : [];
@@ -143,6 +149,7 @@ export function validateManifest(manifest, feedUrl) {
       url: downloadUrl,
       sha256,
       size,
+      ...(useIndex && { blockMap: { sha256: index.sha256, size: index.size } }),
     },
   };
 }
@@ -220,6 +227,7 @@ export class DesktopUpdater {
     this.fetchImpl = options.fetchImpl || fetch;
     this.spawnImpl = options.spawnImpl || spawn;
     this.platform = options.platform || process.platform;
+    this.differentialBase = options.differentialBase;
     this.state = idleState(this.currentVersion);
   }
 
@@ -355,15 +363,7 @@ export class DesktopUpdater {
     this.updateState({ phase: 'downloading', error: undefined, message: `正在下载 v${manifest.version}…` });
     try {
       await mkdir(dir, { recursive: true });
-      await this.downloadInstaller(manifest.installer, partPath, controller.signal);
-      controller.signal.throwIfAborted();
-      this.updateState({ phase: 'verifying', percent: 100, downloadedBytes: manifest.installer.size, message: '正在校验安装包完整性…' });
-      try {
-        await verifyInstaller(partPath, manifest.installer);
-      } catch (error) {
-        await rm(partPath, { force: true });
-        throw error;
-      }
+      await this.downloadAndVerify(manifest.installer, partPath, controller.signal);
       controller.signal.throwIfAborted();
       await rename(partPath, finalPath);
       controller.signal.throwIfAborted();
@@ -382,6 +382,63 @@ export class DesktopUpdater {
       this.operation = undefined;
     }
     return this.state;
+  }
+
+  async downloadAndVerify(installer, partPath, signal) {
+    const verify = async () => {
+      signal.throwIfAborted();
+      this.updateState({ phase: 'verifying', percent: 100, downloadedBytes: installer.size,
+        totalBytes: installer.size, message: '正在校验安装包完整性…' });
+      await verifyInstaller(partPath, installer);
+    };
+    const index = installer.blockMap;
+    // A previously interrupted transfer is a real prefix of the EXE. Prefer
+    // resuming that file to recomputing the delta or discarding user progress.
+    if (this.differentialBase && index && !await cachedFile(partPath)) {
+      try {
+        this.updateState({ message: '正在检查可复用的安装文件…', percent: 0, downloadedBytes: 0 });
+        let lastReport = 0;
+        const assembled = await downloadDifferential({
+          base: this.differentialBase, installer, partPath, signal,
+          fetchAsset: this.fetchAsset.bind(this),
+          fetchMap: async () => {
+            const url = new URL(installer.url);
+            url.pathname += '.blockmap';
+            const response = await this.fetchAsset(url.href, { 'accept-encoding': 'identity' },
+              AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+            const bytes = await readMetadata(response, index.size);
+            if (bytes.length !== index.size || createHash('sha256').update(bytes).digest('hex') !== index.sha256) {
+              throw new Error('增量索引校验失败');
+            }
+            return bytes;
+          },
+          report: (received, total) => {
+            if (received !== total && Date.now() - lastReport < PROGRESS_THROTTLE_MS) return;
+            lastReport = Date.now();
+            const percent = total ? Math.min(99, Math.floor(100 * received / total)) : 99;
+            this.updateState({ percent, downloadedBytes: received, totalBytes: total,
+              message: received === total ? '正在合并本地安装文件…' : `正在下载增量更新（${percent}%）…` });
+          },
+        });
+        if (assembled) {
+          await verify();
+          return;
+        }
+      } catch {
+        // Never fall back to a network transfer after cancellation/feed change.
+        signal.throwIfAborted();
+        await rm(partPath, { force: true });
+      }
+      signal.throwIfAborted();
+      this.updateState({ phase: 'downloading', message: '无法复用本地文件，正在下载完整安装包…',
+        percent: 0, downloadedBytes: 0, totalBytes: installer.size });
+    }
+    await this.downloadInstaller(installer, partPath, signal);
+    try { await verify(); }
+    catch (error) {
+      if (!signal.aborted) await rm(partPath, { force: true });
+      throw error;
+    }
   }
 
   async downloadInstaller(installer, partPath, signal) {
@@ -421,7 +478,7 @@ export class DesktopUpdater {
     let lastReport = 0;
     const report = () => {
       const percent = Math.min(99, Math.floor(100 * received / installer.size));
-      this.updateState({ downloadedBytes: received, percent, message: `正在下载（${percent}%）…` });
+      this.updateState({ downloadedBytes: received, totalBytes: installer.size, percent, message: `正在下载（${percent}%）…` });
     };
     report();
     const writer = createWriteStream(partPath, { flags: offset ? 'a' : 'w', mode: 0o600 });

@@ -44,7 +44,8 @@ beforeEach(async () => {
     BrowserWindow: class {
       constructor() { windows.push(this); }
       webContents = { mainFrame: {}, send: noop, on: noop, setWindowOpenHandler: noop };
-      on = noop;
+      events = {};
+      on(name, fn) { this.events[name] = fn; }
       setMenuBarVisibility = noop;
       focus = noop;
       loadURL(url) { this.webContents.mainFrame.url = url; }
@@ -62,7 +63,7 @@ beforeEach(async () => {
   vi.doMock('../../desktop/config.mjs', () => ({ publicSettings, readConfig: async () => config }));
   vi.doMock('../../desktop/updater.mjs', () => ({
     DEFAULT_UPDATE_FEED_URL: 'https://example.invalid',
-    DesktopUpdater: class { async cleanupStaleDownloads() {} },
+    DesktopUpdater: class { async cleanupStaleDownloads() {} cancelDownload = noop; },
   }));
   vi.doMock('../../desktop/service.mjs', () => ({
     DesktopService: class {
@@ -70,6 +71,7 @@ beforeEach(async () => {
       state = { phase: 'stopped' };
       port = 30000;
       authorization() { return 'Basic test'; }
+      cancelBrowserDownload = vi.fn();
       update(changes) { this.state = { ...this.state, ...changes }; this.onStatus(this.state); }
       start = vi.fn(async () => {
         this.origin = `http://127.0.0.1:${++this.port}`;
@@ -98,6 +100,30 @@ function headers(listener, url, requestHeaders = {}) {
   listener({ url, requestHeaders }, response => { result = response.requestHeaders; });
   return result;
 }
+
+it('runs from the tray without creating a renderer on Windows login and opens one on demand', async () => {
+  vi.resetModules();
+  windows = [];
+  process.argv.push('--background');
+  try {
+    await import('../../desktop/main.mjs');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(service.start).toHaveBeenCalledOnce();
+    expect(windows).toHaveLength(0);
+    service.update({ whatsapp: 'qr_required' });
+    expect(notifications.at(-1).title).toContain('扫码');
+  } finally { process.argv.pop(); }
+});
+
+it('releases a read-only console on close but keeps the editable setup draft alive', async () => {
+  const event = { preventDefault: vi.fn() };
+  windows[0].events.close(event);
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  await invoke('stop');
+  windows[0].events.close(event);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(windows[0].isVisible()).toBe(false);
+});
 
 it('closes a crashed admin and revokes authorization for its old port across relaunch', async () => {
   const oldUrl = windows[1].webContents.mainFrame.url;
@@ -177,6 +203,7 @@ it('holds repeated quit requests until cleanup completes and allows a retry afte
   beforeQuit(event);
   await new Promise(resolve => setImmediate(resolve));
   expect(event.preventDefault).toHaveBeenCalledTimes(2);
+  expect(service.cancelBrowserDownload).toHaveBeenCalledOnce();
   expect(service.stop).toHaveBeenCalledOnce();
   expect(quit).not.toHaveBeenCalled();
   expect((await invoke('start')).ok).toBe(false);

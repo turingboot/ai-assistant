@@ -6,6 +6,7 @@ import { backendEnv } from './config.mjs';
 import { PrivateDatabase } from './database.mjs';
 import { availablePort, run, stopChild } from './process.mjs';
 import { assertBackendDependencies } from './dependencies.mjs';
+import { resolveChrome } from './browser.mjs';
 
 const channelMessages = {
   starting: '正在启动 WhatsApp 浏览器，请稍候。',
@@ -41,6 +42,7 @@ export class DesktopService {
     this.pollFailures = 0;
   }
   update(changes) { this.state = { ...this.state, ...changes }; this.onStatus(this.state); }
+  cancelBrowserDownload() { this.browserController?.abort(); }
   async start(config) {
     if (this.child && this.state.phase === 'running') return;
     // A crashed backend or a failed shutdown can leave an owned database.
@@ -50,17 +52,34 @@ export class DesktopService {
     const paths = this.paths;
     this.update({ phase: 'starting', message: '正在检查运行环境…', whatsapp: 'starting', url: undefined });
     try {
-      for (const file of [paths.node, paths.chrome, join(paths.backendDir, 'src', 'index.js'), join(paths.backendDir, 'db', 'seed-data.sql')]) {
+      for (const file of [paths.node, join(paths.backendDir, 'src', 'index.js'), join(paths.backendDir, 'db', 'seed-data.sql')]) {
         if (!existsSync(file)) throw new Error('运行环境不完整，请重新安装应用（数据目录会保留）');
       }
-      await assertBackendDependencies(paths.backendDir);
-      await mkdir(join(paths.dataDir, 'logs'), { recursive: true });
+      // Resolve Chrome before starting PostgreSQL so a first-run download
+      // never leaves the database idling or requires a shutdown on cancel.
+      const controller = new AbortController();
+      this.browserController = controller;
+      let chrome;
+      try {
+        await Promise.all([
+          assertBackendDependencies(paths.backendDir),
+          mkdir(join(paths.dataDir, 'logs'), { recursive: true }),
+        ]);
+        chrome = await resolveChrome(paths, message => this.update({ message, preparingBrowser: true }), controller.signal);
+        controller.signal.throwIfAborted();
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        this.update({ phase: 'stopped', message: '已取消准备浏览器。重新启动服务可重试。', whatsapp: 'stopped', preparingBrowser: false });
+        return;
+      } finally {
+        this.browserController = undefined;
+      }
       this.database = this.databaseFactory({ dataDir: paths.dataDir, pgDir: paths.pgDir, password: config.dbPassword });
-      this.update({ database: 'starting', message: '正在启动本地数据库…' });
+      this.update({ database: 'starting', message: '正在启动本地数据库…', preparingBrowser: false });
       const databaseUrl = await this.database.start();
       this.update({ database: 'running', message: '本地数据库已启动，正在准备后台…' });
       const port = await availablePort();
-      const env = backendEnv(config, paths, databaseUrl, port);
+      const env = backendEnv(config, { ...paths, chrome }, databaseUrl, port);
       // The backend runs schema migrations on every launch. Only the initial data
       // import needs the extra Node process. Mark success after its transaction commits.
       const marker = join(paths.dataDir, 'seed-complete');
@@ -120,7 +139,7 @@ export class DesktopService {
         try { await this.stop(); }
         catch (cleanupError) { message += `。${cleanupError.message}`; }
       }
-      this.update({ phase: 'failed', message, whatsapp: 'stopped', url: undefined });
+      this.update({ phase: 'failed', message, whatsapp: 'stopped', url: undefined, preparingBrowser: false });
       throw new Error(message);
     }
   }

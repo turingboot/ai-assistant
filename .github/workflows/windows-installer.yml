@@ -48,7 +48,7 @@ jobs:
         run: npm run test:desktop
       - name: Prepare backend and seed without credentials
         run: npm run desktop:prepare
-      - name: Bundle Node, PostgreSQL, pgvector and Chrome
+      - name: Bundle Node, PostgreSQL, pgvector and pin Chrome fallback
         # Keep the runner's PowerShell 7 module paths and host together.
         shell: pwsh
         run: ./scripts/desktop/vendor-windows.ps1
@@ -62,9 +62,13 @@ jobs:
         shell: pwsh
         run: |
           # GitHub normalizes special characters in asset names. Sign the published name.
-          Get-ChildItem dist/installer/*.exe | ForEach-Object {
+          Get-ChildItem -Path 'dist/installer/*.exe', 'dist/installer/*.exe.blockmap' | ForEach-Object {
             $name = $_.Name -replace '[ +]', '-'
             if ($name -ne $_.Name) { Rename-Item -LiteralPath $_.FullName -NewName $name }
+          }
+          Get-ChildItem dist/installer/*.exe | ForEach-Object {
+            if (!(Test-Path -LiteralPath "$($_.FullName).blockmap")) { throw 'Missing NSIS block map' }
+            Write-Output "Windows installer: $($_.Name) ($($_.Length) bytes)"
           }
       - name: Build update manifest
         env:
@@ -88,6 +92,7 @@ jobs:
           name: ai-assistant-windows-x64
           path: |
             dist/installer/*.exe
+            dist/installer/*.exe.blockmap
             dist/installer/*.sha256
             dist/installer/manifest.json
             dist/installer/manifest.json.sig
@@ -106,7 +111,7 @@ jobs:
             throw "Tag $env:GITHUB_REF_NAME must match package version $tag"
           }
           $installer = Join-Path dist/installer $manifest.windowsX64.installer.url
-          $assets = @($installer, "$installer.sha256", 'dist/installer/manifest.json')
+          $assets = @($installer, "$installer.sha256", "$installer.blockmap", 'dist/installer/manifest.json')
           $signature = 'dist/installer/manifest.json.sig'
           if (Test-Path $signature) { $assets += $signature }
           $notesFile = Join-Path $env:RUNNER_TEMP 'windows-release-notes.txt'

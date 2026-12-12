@@ -17,7 +17,8 @@ const manifest = JSON.parse(await readFile(join(resources, 'vendor/manifest.json
 const dataDir = await mkdtemp(join(tmpdir(), 'assistant-smoke-'));
 const paths = {
   dataDir, backendDir: join(resources, 'backend'), node: resolve(resources, 'vendor', manifest.node),
-  pgDir: resolve(resources, 'vendor', manifest.postgres), chrome: resolve(resources, 'vendor', manifest.chrome),
+  pgDir: resolve(resources, 'vendor', manifest.postgres), browser: manifest.browser,
+  chrome: manifest.chrome ? resolve(resources, 'vendor', manifest.chrome) : undefined,
 };
 await assertBackendDependencies(paths.backendDir);
 const config = newConfig({ baseUrl: 'http://127.0.0.1:9/v1', model: 'smoke-test', apiKey: '', shopName: 'Installer smoke test', autoStart: false });

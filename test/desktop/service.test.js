@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { availablePort, run, stopChild } from '../../desktop/process.mjs';
 import { DesktopService } from '../../desktop/service.mjs';
+import { resolveChrome } from '../../desktop/browser.mjs';
 
+vi.mock('../../desktop/browser.mjs', async original => ({ resolveChrome: vi.fn((await original()).resolveChrome) }));
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 vi.mock('../../desktop/process.mjs', () => ({ availablePort: vi.fn(), run: vi.fn(), stopChild: vi.fn() }));
 
@@ -55,6 +57,34 @@ afterEach(async () => {
 });
 
 describe('desktop service lifecycle', () => {
+  it('cancels a first-run browser download before touching the database and can retry', async () => {
+    const ready = Promise.withResolvers();
+    resolveChrome.mockImplementationOnce((_paths, report, signal) => {
+      report('下载中 32%');
+      ready.resolve();
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    });
+    const launching = service.start(config);
+    await ready.promise;
+    expect(service.state).toMatchObject({ phase: 'starting', preparingBrowser: true, message: '下载中 32%' });
+    service.cancelBrowserDownload();
+    await launching;
+    expect(service.state).toMatchObject({ phase: 'stopped', preparingBrowser: false });
+    expect(factory).not.toHaveBeenCalled();
+    resolveChrome.mockResolvedValueOnce('/system/Google Chrome/chrome.exe');
+    await service.start(config);
+    expect(spawn.mock.calls[0][2].env.WHATSAPP_WEB_EXECUTABLE_PATH).toBe('/system/Google Chrome/chrome.exe');
+    await service.stop();
+  });
+
+  it('does not start PostgreSQL or the backend when browser verification fails', async () => {
+    resolveChrome.mockRejectedValueOnce(new Error('Chrome 校验失败'));
+    await expect(service.start(config)).rejects.toThrow('Chrome 校验失败');
+    expect(service.state).toMatchObject({ phase: 'failed', preparingBrowser: false, database: 'stopped' });
+    expect(factory).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('retries interrupted imports, skips subsequent boots and initializes a replacement database', async () => {
     run.mockRejectedValueOnce(new Error('interrupted seed'));
     await expect(service.start(config)).rejects.toThrow('interrupted seed');

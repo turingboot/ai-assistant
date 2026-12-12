@@ -31,6 +31,8 @@ export async function buildUpdateManifest({
 
   const filename = installers[0].name;
   const installerPath = join(dir, filename);
+  const blockMapPath = installerPath + '.blockmap';
+  const hasBlockMap = entries.some(entry => entry.isFile() && entry.name === filename + '.blockmap');
   const manifest = {
     schemaVersion: 1,
     channel: 'stable',
@@ -39,7 +41,10 @@ export async function buildUpdateManifest({
     notes: notes.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
     ...(minVersion.trim() && { minUpgradeableVersion: minVersion.trim() }),
     windowsX64: {
-      installer: { url: filename, sha256: await sha256File(installerPath), size: (await stat(installerPath)).size },
+      installer: {
+        url: filename, sha256: await sha256File(installerPath), size: (await stat(installerPath)).size,
+        ...(hasBlockMap && { blockMap: { sha256: await sha256File(blockMapPath), size: (await stat(blockMapPath)).size } }),
+      },
     },
   };
   validateManifest(manifest, DEFAULT_UPDATE_FEED_URL);

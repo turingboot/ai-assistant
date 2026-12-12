@@ -102,6 +102,7 @@ function render(state) {
   $('save').hidden = configError || !idle;
   updateSettings();
   $('start').hidden = !idle || configError;
+  $('cancel-browser').hidden = $('cancel-browser').disabled = !state.preparingBrowser;
   $('start').textContent = phase === 'failed' ? '重新启动' : '启动服务';
   for (const id of ['admin', 'restart', 'stop']) {
     $(id).hidden = !running;
@@ -155,6 +156,7 @@ form.addEventListener('submit', event => {
   }, true);
 });
 bind('start', () => invoke(() => window.assistant.start()), true);
+bind('cancel-browser', () => invoke(() => window.assistant.cancelBrowserDownload()));
 bind('stop', () => invoke(() => window.assistant.stop()), true);
 bind('restart', () => {
   if (window.confirm('重启服务将关闭管理后台和 WhatsApp 窗口，请先保存工作。已有数据和登录目录会保留。继续重启？')) {

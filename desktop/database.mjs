@@ -2,6 +2,24 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { availablePort, run } from './process.mjs';
 
+// JSON keeps arbitrary data paths intact. PostgreSQL system identifiers exceed
+// JS's safe integer range, so preserve both parts of the seed identity as text.
+const inspectCluster = `SELECT json_build_object(
+  'directory', current_setting('data_directory'),
+  'vector', EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector'),
+  'system', (pg_control_system()).system_identifier::text,
+  'oid', (SELECT oid::text FROM pg_database WHERE datname = 'ai_assistant')
+)`;
+
+function normalizeDirectory(path) {
+  return process.platform === 'win32' ? path.replaceAll('\\', '/').toLowerCase() : path;
+}
+
+async function exists(path) {
+  try { await stat(path); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
 export class PrivateDatabase {
   constructor({ dataDir, pgDir, password, execute = run }) {
     this.dataDir = dataDir;
@@ -14,12 +32,9 @@ export class PrivateDatabase {
   bin(name) { return join(this.pgDir, 'bin', name + (process.platform === 'win32' ? '.exe' : '')); }
   options() { return { cwd: this.dataDir, env: { ...process.env, PGPASSWORD: this.password }, timeout: 120000 }; }
   async start() {
-    await mkdir(this.dataDir, { recursive: true });
+    this.identity = undefined;
     await mkdir(join(this.dataDir, 'logs'), { recursive: true });
-    const exists = await stat(join(this.cluster, 'PG_VERSION')).then(() => true, error => {
-      if (error.code === 'ENOENT') return false; throw error;
-    });
-    if (!exists) {
+    if (!await exists(join(this.cluster, 'PG_VERSION'))) {
       // An interrupted init only leaves .initializing; never delete the real cluster.
       const staging = join(this.dataDir, 'postgres.initializing');
       await rm(staging, { recursive: true, force: true });
@@ -30,44 +45,62 @@ export class PrivateDatabase {
         await rename(staging, this.cluster);
       } finally { await rm(pwfile, { force: true }); }
     }
-    const major = (await readFile(join(this.cluster, 'PG_VERSION'), 'utf8')).trim();
-    const binaryVersion = await this.execute(this.bin('postgres'), ['--version'], this.options());
-    if (!binaryVersion.match(new RegExp(`\\b${major}\\.`))) throw new Error('数据库主版本不匹配；请先迁移数据库，原数据已保留');
+    const [versionFile, binaryVersion] = await Promise.all([
+      readFile(join(this.cluster, 'PG_VERSION'), 'utf8'),
+      this.execute(this.bin('postgres'), ['--version'], this.options()),
+    ]);
+    const major = versionFile.trim();
+    if (!/^\d+$/.test(major) || !binaryVersion.match(new RegExp(`\\b${major}\\.`))) throw new Error('数据库主版本不匹配；请先迁移数据库，原数据已保留');
 
     // A previous abrupt app exit can leave our private cluster running.
     // pg_ctl validates postmaster.pid; do not kill a process by a stale PID ourselves.
-    let running = false;
-    try { await this.execute(this.bin('pg_ctl'), ['status', '-D', this.cluster], this.options()); running = true; }
-    catch { /* stopped or crashed; pg_ctl start performs recovery */ }
+    const pidPath = join(this.cluster, 'postmaster.pid');
+    let running = await exists(pidPath);
     if (running) {
-      const pidFile = (await readFile(join(this.cluster, 'postmaster.pid'), 'utf8')).split(/\r?\n/);
+      try { await this.execute(this.bin('pg_ctl'), ['status', '-D', this.cluster], this.options()); }
+      catch (error) {
+        if (error?.exitCode !== 3) throw error;
+        running = false;
+      }
+    }
+    if (running) {
+      const pidFile = (await readFile(pidPath, 'utf8')).split(/\r?\n/);
       this.port = Number(pidFile[3]);
       if (!Number.isInteger(this.port) || this.port < 1 || this.port > 65535) throw new Error('数据库端口状态无效');
     } else {
       this.port = await availablePort();
       await this.execute(this.bin('pg_ctl'), ['start', '-D', this.cluster, '-l', join(this.dataDir, 'logs', 'postgres.log'), '-w', '-t', '60', '-o', `-h 127.0.0.1 -p ${this.port}`], this.options());
+      // We launched this process ourselves and must clean up even if the probe fails.
       this.owned = true;
     }
-    // Authenticate and verify this is our cluster before treating it as owned.
-    const reportedDir = await this.execute(this.bin('psql'), ['-h', '127.0.0.1', '-p', String(this.port), '-U', 'assistant', '-d', 'postgres', '-Atc', 'SHOW data_directory'], this.options());
-    const normalize = path => path.trim().replaceAll('\\', '/').toLowerCase();
-    if (normalize(reportedDir) !== normalize(this.cluster)) throw new Error('数据库身份校验失败');
+    // Never adopt an existing server or issue writes before authentication
+    // and verification of its actual data directory.
+    let info = await this.#inspect();
     this.owned = true;
-    const args = ['-h', '127.0.0.1', '-p', String(this.port), '-U', 'assistant', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
-    const vector = await this.execute(this.bin('psql'), [...args, '-Atc', "SELECT 1 FROM pg_available_extensions WHERE name='vector'"], this.options());
-    if (vector.trim() !== '1') throw new Error('本地 PostgreSQL 缺少 pgvector 向量扩展，请补齐数据库运行环境后重试；现有数据已保留');
-    // Reuse the existence check to distinguish a new cluster or a recreated database
-    // from an existing installation whose owner intentionally removed all products.
-    const identify = async () => (await this.execute(this.bin('psql'), [...args, '-X', '-Atc',
-      "SELECT (pg_control_system()).system_identifier, oid FROM pg_database WHERE datname='ai_assistant'",
-    ], this.options())).trim();
-    this.identity = await identify();
-    if (!this.identity) {
-      await this.execute(this.bin('psql'), [...args, '-c', 'CREATE DATABASE ai_assistant'], this.options());
-      this.identity = await identify();
+    if (info.oid === null) {
+      const created = await this.#inspect({ create: true });
+      if (created.system !== info.system || created.oid === null) throw new Error('无法确认本地数据库标识，请检查数据库日志');
+      info = created;
     }
-    if (!/^\d+\|\d+$/.test(this.identity)) throw new Error('无法确认本地数据库标识，请检查数据库日志');
+    this.identity = `${info.system}|${info.oid}`;
     return `postgresql://assistant:${this.password}@127.0.0.1:${this.port}/ai_assistant`;
+  }
+  async #inspect({ create = false } = {}) {
+    const args = ['-X', '-q', '-A', '-t', '-w', '-h', '127.0.0.1', '-p', String(this.port), '-U', 'assistant', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
+    // Separate -c commands keep CREATE DATABASE outside a transaction. Quiet
+    // mode suppresses its command tag, leaving only the JSON query result.
+    if (create) args.push('-c', 'CREATE DATABASE ai_assistant');
+    const result = await this.execute(this.bin('psql'), [...args, '-c', inspectCluster], this.options());
+    let info;
+    try { info = JSON.parse(result); }
+    catch { throw new Error('无法读取本地数据库状态，请检查数据库日志'); }
+    if (typeof info?.directory !== 'string' || normalizeDirectory(info.directory) !== normalizeDirectory(this.cluster)) {
+      throw new Error('数据库身份校验失败');
+    }
+    if (info.vector !== true) throw new Error('本地 PostgreSQL 缺少 pgvector 向量扩展，请补齐数据库运行环境后重试；现有数据已保留');
+    const numericId = value => typeof value === 'string' && /^[1-9]\d*$/.test(value);
+    if (!numericId(info.system) || (info.oid !== null && !numericId(info.oid))) throw new Error('无法确认本地数据库标识，请检查数据库日志');
+    return info;
   }
   async stop() {
     if (!this.owned) return;

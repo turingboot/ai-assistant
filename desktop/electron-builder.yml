@@ -23,6 +23,7 @@ extraResources:
     to: backend
     filter:
       - '**/*'
+      - '!**/*.map'
       - '!node_modules/.cache/**'
       - '!bootstrap.json'
       - '!**/.env'
@@ -34,6 +35,7 @@ extraResources:
     to: backend/node_modules
     filter:
       - '**/*'
+      - '!**/*.map'
       - '!.cache{,/**}'
       - '!.bin{,/**}'
       - '!**/.env'
@@ -43,6 +45,7 @@ extraResources:
     to: vendor
 win:
   icon: desktop/assets/app-icon.ico
+  electronLanguages: [en-US, zh-CN, zh-TW]
   target:
     - target: nsis
       arch: [x64]

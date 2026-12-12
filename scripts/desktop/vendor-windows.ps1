@@ -59,6 +59,6 @@ foreach ($folder in @('doc', 'include', 'pgAdmin 4', 'StackBuilder', 'symbols'))
 Push-Location $projectRoot
 try {
     & node scripts/desktop/browser.mjs
-    if ($LASTEXITCODE -ne 0) { throw 'Browser download failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare the on-demand browser manifest' }
 } finally { Pop-Location }
-Write-Output 'Windows runtimes prepared; all downloads are included in the installer.'
+Write-Output 'Windows runtimes prepared. Chrome will only be downloaded on PCs without a local installation.'

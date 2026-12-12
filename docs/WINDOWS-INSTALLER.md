@@ -1,6 +1,6 @@
 # Windows 桌面安装包
 
-分支：`codex/windows-desktop-installer`。第一版使用 Electron + NSIS 安装器，后台和管理界面继续使用现有网站版，WhatsApp 通道继续使用 `whatsapp-web.js`。
+Windows 桌面版使用 Electron 和 NSIS 安装器，沿用网站版的后台和管理界面，WhatsApp 通道使用 `whatsapp-web.js`。
 
 ## 使用方式
 
@@ -9,9 +9,11 @@
 3. 点击「启动服务」。应用首次启动时会初始化独立数据库并导入 `db/seed-data.sql`。点击「打开管理后台」即可进入管理界面。
 4. 在弹出的 WhatsApp 浏览器窗口中扫码。关联设备登录后开始接待。
 
-用户不需要安装 Node.js、Docker、PostgreSQL 或 Chrome，也不需要编辑 `.env`。安装包本身包含运行环境；模型 API 和 WhatsApp 使用时需要联网。
+安装包内置 Node.js、PostgreSQL 和 pgvector。无需安装 Docker 或编辑 `.env`。模型 API 和 WhatsApp 使用时需要联网。
 
-安装包不携带原电脑的 API Key、后台密码或网站版 `.env`。数据库密码、后台账号和后台密码在本机首次保存设置时随机生成；端口自动选择，浏览器使用包内版本。原电脑的数据库地址、文件路径和 WhatsApp 登录目录不复制到新机器。
+从 0.1.3 起，应用优先使用标准安装目录中的 Google Chrome，通过独立的 WhatsApp 用户目录运行，不会使用个人浏览器的登录资料。如果系统没有 Chrome，首次启动服务会从 Google 下载匹配版本的 Chrome for Testing，校验大小和 SHA-256 后解压到用户数据目录的 `browser/`，后续会复用缓存。下载期间可点击「取消准备」。如果网络无法访问 Google 下载站，请先自行安装 Chrome 再启动服务。
+
+安装包不携带原电脑的 API Key、后台密码或网站版 `.env`。数据库密码、后台账号和后台密码在本机首次保存设置时随机生成，端口自动选择。原电脑的数据库地址、文件路径和 WhatsApp 登录目录不复制到新机器。
 
 应用使用 Windows 当前用户的系统凭据加密能力保存手动填写的设置。已有设置不会因重装/升级而被覆盖。桌面内打开后台会自动认证，控制台也可复制本机生成的账号。
 
@@ -19,7 +21,7 @@
 
 ## 日常使用和数据
 
-- 关闭控制台窗口会进入系统托盘。悬停在托盘图标上可查看当前状态。控制台隐藏或最小化时，等待扫码、连接中断或后台异常会触发系统通知，点击通知可返回控制台。重复读到相同状态不会重复提醒。通知受 Windows 系统设置影响。
+- 登录 Windows 后自动启动时，已配置的应用直接驻留托盘，打开控制台时才创建窗口。服务运行中关闭控制台可释放窗口占用的内存，后台继续运行。悬停在托盘图标上可查看当前状态。控制台隐藏或最小化时，等待扫码、连接中断或后台异常会触发系统通知，点击通知可返回控制台。重复读到相同状态不会重复提醒。通知受 Windows 系统设置影响。
 - 控制台分别显示本地数据库、客服后台和 WhatsApp 的状态。数据库显示启动和停止结果。后台每 3 秒查询一次 WhatsApp，连续 3 次读取失败才显示「状态未知」。如果后台明确报告断开，控制台会立即提示。
 - 连接异常时，先检查网络，再点击「重启服务」。请先保存管理后台中的修改。应用将按顺序关闭管理窗口、客服后台、WhatsApp 浏览器和本地数据库，保留登录目录。确认原服务正常停止后才会启动新服务，并重新打开原先开启的管理窗口。如出现二维码，请重新扫码。
 - 需要协助时，点击「复制诊断信息」可将应用版本、系统类型、时间和当前状态复制到剪贴板。摘要不含密钥、接口地址、日志或客户数据，不会自动发送。「复制后台账号」包含登录凭据，请勿与诊断信息一起分享。
@@ -38,9 +40,11 @@
 
 安装版启动后会在后台检查更新。也可从控制台或托盘选择「检查更新」，查看新版说明后点击「下载更新」。下载可取消，稍后继续时，支持 HTTP Range 的服务器可以续传。下载完成后程序校验大小和 SHA-256，并在安装前再次校验安装包。
 
+从 0.1.3 起，客户端优先复用 NSIS 保存在 `%LOCALAPPDATA%\ai-assistant-desktop-updater\installer.exe` 的安装包。客户端下载新版的 `.exe.blockmap` 并核对清单中的大小和 SHA-256，在单独的 Node 进程里计算旧包分块。只有差异足够小时才使用 HTTP Range 请求更新的部分，合并后仍要校验整个 EXE。没有可用缓存或索引、服务器不支持分段下载、分块重建失败时自动改为下载完整包。已经开始的下载优先从断点续传。旧版客户端仍能按原流程下载完整包。
+
 点击「重启并安装」并确认后，应用关闭管理窗口，按后台、WhatsApp Chrome、PostgreSQL 的顺序停止服务，再启动 NSIS 安装向导。停止服务失败会中止安装。升级保留数据库、加密设置和 WhatsApp 登录目录。若控制台提示当前版本低于在线升级门槛，请从发布方取得新版安装器，完全退出旧程序后手动升级。
 
-默认清单位于 `https://github.com/turingboot/ai-assistant/releases/latest/download/manifest.json`。客户端使用匿名下载，默认源需要公开可读的 Release。设置中的「更新源」可填写镜像的完整 HTTPS 清单地址，留空恢复默认值。本地调试也可使用 HTTP 回环地址（`127.0.0.1`、`localhost` 或 `[::1]`）。环境变量 `DESKTOP_UPDATE_URL` 优先于已保存地址。镜像需按原名提供清单、清单指定的安装包及启用签名时的 `manifest.json.sig`，并保留清单原始字节。
+默认清单位于 `https://github.com/turingboot/ai-assistant/releases/latest/download/manifest.json`。客户端使用匿名下载，默认源需要公开可读的 Release。设置中的「更新源」可填写镜像的完整 HTTPS 清单地址，留空恢复默认值。本地调试也可使用 HTTP 回环地址（`127.0.0.1`、`localhost` 或 `[::1]`）。环境变量 `DESKTOP_UPDATE_URL` 优先于已保存地址。镜像需按原名提供清单、清单指定的安装包、同名附加 `.blockmap` 后缀的索引及启用签名时的 `manifest.json.sig`，并保留清单原始字节。
 
 ## 生成安装包：本地 Windows 构建
 
@@ -56,29 +60,29 @@ npm run desktop:package:windows
 node scripts/desktop/build-update-manifest.mjs
 ```
 
-构建输出在 `dist/installer/`，其中包含 `AI Assistant-Setup-<version>-x64.exe` 和 `manifest.json`。根目录与 `desktop/` 下两个 `package.json` 的版本必须相同。生成器支持 `--dir` 指定仅含一个安装器的输出目录，`--notes` 或环境变量 `RELEASE_NOTES` 提供逐行发布说明，`--min-version` 或环境变量 `MIN_UPGRADEABLE_VERSION` 指定允许在线升级的最低客户端版本。
+构建输出在 `dist/installer/`，其中包含 `AI Assistant-Setup-<version>-x64.exe`、对应的 `.exe.blockmap` 和 `manifest.json`。根目录与 `desktop/` 下两个 `package.json` 的版本必须相同。生成器支持 `--dir` 指定仅含一个安装器的输出目录，`--notes` 或环境变量 `RELEASE_NOTES` 提供逐行发布说明，`--min-version` 或环境变量 `MIN_UPGRADEABLE_VERSION` 指定允许在线升级的最低客户端版本。
 
 日常默认直接打包供下载安装测试。需要完整验证时，再额外运行 `npm run typecheck`、`npm run test:desktop` 和 `npm run desktop:smoke`；GitHub Actions 也提供完整验证开关。
 
-`desktop:prepare` 清理旧构建目录，编译后台及网站 UI，复制用户 seed、迁移、剧本，按锁文件安装 Windows 生产依赖。它不导出模型配置或密钥；首次安装进入手动配置界面。
+`desktop:prepare` 清理旧构建目录，编译后台及网站 UI，复制用户 seed、迁移、剧本，按锁文件安装 Windows 生产依赖。前端构建工具和组件不会随后台生产依赖分发，打包时排除源码映射。Electron 只保留简体中文、繁体中文和美国英语。首次安装进入手动配置界面。
 
 后台的 `node_modules` 通过独立资源映射打包，保留嵌套依赖和原生模块。打包前、打包后和服务启动前均检查声明的依赖确实位于后台目录，禁止借用源码目录的依赖。0.1.1 修复了 0.1.0 安装后找不到 `dotenv` 的问题；升级时先从托盘退出旧程序，再运行新版安装包，原有配置和数据保留。
 
-`desktop:vendor:windows` 下载并打包：
+下表列出了 `desktop:vendor:windows` 准备的运行组件。
 
 | 组件 | 版本 / 来源 |
 |---|---|
 | Node.js | 22.22.0，官方 Windows x64 ZIP |
 | PostgreSQL | 16.15-5，EDB 官方 binaries ZIP |
 | pgvector | 0.8.1，官方源码，在本机编译匹配 PostgreSQL |
-| Chrome for Testing | 与锁定的 `whatsapp-web.js` / Puppeteer 对应的 Chrome 版本 |
+| Chrome for Testing | 只记录与 Puppeteer 匹配的版本、大小和 SHA-256，客户端按需下载 |
 | Visual C++ runtime | 构建机 x64 CRT，以应用本地 DLL 方式随 PostgreSQL 携带 |
 
-Node、PostgreSQL、pgvector 下载有固定 SHA-256 校验。第三方组件随包保留相应许可文件。构建完成后不依赖客户机器的 Node、数据库服务或浏览器。
+Node、PostgreSQL、pgvector 下载有固定 SHA-256 校验。第三方组件随包保留相应许可文件。构建时会读取官方 Chrome 压缩包计算校验值，安装包不包含浏览器本体。
 
 ## GitHub Actions 构建
 
-在 Actions 中选择 `Windows desktop installer` 并点击 Run workflow。默认快速打包，`full_validation` 与 `publish_release` 均关闭。工作流在 Windows 2022 上编译后台、准备运行环境、检查依赖和私有配置，生成 NSIS 安装器与更新清单。下载用 artifact 保留 7 天，包含安装器、`.sha256`、`manifest.json` 及可选签名。CI 将文件名中的空格替换为连字符，确保清单中的文件名与 Release 附件一致。
+在 Actions 中选择 `Windows desktop installer` 并点击 Run workflow。默认快速打包，`full_validation` 与 `publish_release` 均关闭。工作流在 Windows 2022 上编译后台、准备运行环境、检查依赖和私有配置，生成 NSIS 安装器与更新清单。下载用 artifact 保留 7 天，包含安装器、`.exe.blockmap`、`.sha256`、`manifest.json` 及可选签名。CI 将文件名中的空格替换为连字符，确保清单中的文件名与 Release 附件一致。
 
 需要发布时，手动勾选 `publish_release`，可在 `release_notes` 填写逐行更新说明。推送匹配 `v*` 的标签也会触发打包和发布，标签必须等于 `v<package.json 版本>`。工作流使用 `GITHUB_TOKEN` 的内容写权限创建或更新该标签的 GitHub Release 并上传上述文件。Release 的可见性由仓库决定。若构建仓库私有，可将相同文件放在客户端可匿名读取的可信 HTTPS 镜像上。
 
