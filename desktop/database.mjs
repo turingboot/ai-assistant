@@ -56,13 +56,31 @@ export class PrivateDatabase {
     const args = ['-h', '127.0.0.1', '-p', String(this.port), '-U', 'assistant', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
     const vector = await this.execute(this.bin('psql'), [...args, '-Atc', "SELECT 1 FROM pg_available_extensions WHERE name='vector'"], this.options());
     if (vector.trim() !== '1') throw new Error('本地 PostgreSQL 缺少 pgvector 向量扩展，请补齐数据库运行环境后重试；现有数据已保留');
-    const found = await this.execute(this.bin('psql'), [...args, '-Atc', "SELECT 1 FROM pg_database WHERE datname='ai_assistant'"], this.options());
-    if (found.trim() !== '1') await this.execute(this.bin('psql'), [...args, '-c', 'CREATE DATABASE ai_assistant'], this.options());
+    // Reuse the existence check to distinguish a new cluster or a recreated database
+    // from an existing installation whose owner intentionally removed all products.
+    const identify = async () => (await this.execute(this.bin('psql'), [...args, '-X', '-Atc',
+      "SELECT (pg_control_system()).system_identifier, oid FROM pg_database WHERE datname='ai_assistant'",
+    ], this.options())).trim();
+    this.identity = await identify();
+    if (!this.identity) {
+      await this.execute(this.bin('psql'), [...args, '-c', 'CREATE DATABASE ai_assistant'], this.options());
+      this.identity = await identify();
+    }
+    if (!/^\d+\|\d+$/.test(this.identity)) throw new Error('无法确认本地数据库标识，请检查数据库日志');
     return `postgresql://assistant:${this.password}@127.0.0.1:${this.port}/ai_assistant`;
   }
   async stop() {
     if (!this.owned) return;
-    await this.execute(this.bin('pg_ctl'), ['stop', '-D', this.cluster, '-m', 'fast', '-w', '-t', '30'], this.options());
+    try {
+      await this.execute(this.bin('pg_ctl'), ['stop', '-D', this.cluster, '-m', 'fast', '-w', '-t', '30'], this.options());
+    } catch (stopError) {
+      // A timed-out stop may have completed since. Only pg_ctl status code 3
+      // confirms that this cluster is down. Preserve ownership on uncertainty.
+      let stopped = false;
+      try { await this.execute(this.bin('pg_ctl'), ['status', '-D', this.cluster], this.options()); }
+      catch (statusError) { stopped = statusError?.exitCode === 3; }
+      if (!stopped) throw stopError;
+    }
     this.owned = false;
   }
 }

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { portableEnv } from './profile-env.mjs';
 import { validateUpdateFeedUrl } from './updater.mjs';
@@ -34,14 +34,44 @@ export function newConfig(settings) {
   };
 }
 
+export function mergeSettings(config, input) {
+  const settings = validateSettings(input);
+  const clear = input.clearApiKey === true;
+  if (clear && settings.apiKey) throw new Error('不能同时填写新密钥和清除已保存的密钥');
+  if (!config) return newConfig(settings);
+
+  const reuseKey = !settings.apiKey && !clear && !!config.apiKey;
+  if (reuseKey && URL.parse(config.baseUrl)?.origin !== new URL(settings.baseUrl).origin) {
+    throw new Error('API 地址的协议、主机或端口已更改，请输入新密钥或勾选清除已保存的密钥');
+  }
+  const next = { ...config, ...settings, apiKey: reuseKey ? config.apiKey : settings.apiKey };
+  // Older preconfigured installations kept a second copy in the portable profile.
+  if (!reuseKey && config.runtimeEnv?.OPENAI_COMPAT_API_KEY) {
+    next.runtimeEnv = { ...config.runtimeEnv };
+    delete next.runtimeEnv.OPENAI_COMPAT_API_KEY;
+  }
+  return next;
+}
+
 // Electron safeStorage uses the current Windows user's DPAPI. Never fall back to plaintext.
 export async function readConfig(dataDir, secureStorage) {
   let value;
   try { value = await readFile(join(dataDir, 'settings.enc')); }
-  catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    // First-run setup generates a new password that cannot open an existing cluster.
+    try { await stat(join(dataDir, 'postgres', 'PG_VERSION')); }
+    catch (dbError) { if (dbError.code === 'ENOENT') return undefined; throw dbError; }
+    throw new Error('检测到已有数据库，但缺少设置文件。请在同一台电脑上使用同一 Windows 用户，从备份恢复原 settings.enc 后重启应用。');
+  }
   if (!secureStorage.isEncryptionAvailable()) throw new Error('系统凭据存储不可用，无法解密设置');
-  const config = JSON.parse(secureStorage.decryptString(value));
-  if (config.version !== 1 || !config.dbPassword || !config.adminPassword || !config.adminUsername) {
+  let config;
+  try { config = JSON.parse(secureStorage.decryptString(value)); }
+  catch {
+    // Parser and OS errors can include fragments of the decrypted settings.
+    throw new Error('设置文件无法解密或已损坏，请保留数据目录并联系维护人员');
+  }
+  if (config?.version !== 1 || !config.dbPassword || !config.adminPassword || !config.adminUsername) {
     throw new Error('设置文件版本不支持或已损坏；请保留数据目录并联系维护人员');
   }
   return config;

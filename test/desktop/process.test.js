@@ -33,5 +33,6 @@ it('aborts an upgrade shutdown if the backend reports that it failed to close cl
 
 it('reports failed and timed-out child processes', async () => {
   await expect(run(process.execPath, ['-e', 'console.error("startup failed"); process.exit(2)'])).rejects.toThrow('startup failed');
+  await expect(run(process.execPath, ['-e', 'process.exit(3)'])).rejects.toMatchObject({ exitCode: 3 });
   await expect(run(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeout: 100 })).rejects.toThrow('子进程退出');
 });

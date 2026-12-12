@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -27,6 +27,7 @@ async function fixture({ initFails = false, existing = false, version = '16.15',
     if (command === 'psql') {
       if (args.at(-1) === 'SHOW data_directory') return wrongCluster ? '/another/cluster' : join(dataDir, 'postgres');
       if (args.at(-1).includes('pg_available_extensions')) return missingVector ? '' : '1';
+      if (args.at(-1).includes('pg_control_system()')) return '7398765432109876543|16400';
       if (args.at(-1).startsWith('SELECT 1')) return '1';
     }
     return '';
@@ -35,6 +36,28 @@ async function fixture({ initFails = false, existing = false, version = '16.15',
   return { db, calls, dataDir };
 }
 describe('private database lifecycle', () => {
+  it('accepts a failed stop only when pg_ctl status confirms this cluster is no longer running', async () => {
+    const { db } = await fixture();
+    db.owned = true;
+    db.execute = vi.fn().mockRejectedValueOnce(new Error('stop timed out'))
+      .mockRejectedValueOnce(Object.assign(new Error('not running'), { exitCode: 3 }));
+    await db.stop();
+    expect(db.owned).toBe(false);
+    expect(db.execute.mock.calls[1][1]).toEqual(['status', '-D', db.cluster]);
+    await db.stop();
+    expect(db.execute).toHaveBeenCalledTimes(2);
+  });
+  it.each([0, 1, 4, undefined, '3'])('keeps the original stop error and ownership when status returns %s', async exitCode => {
+    const { db } = await fixture();
+    db.owned = true;
+    const stopError = new Error('stop timed out');
+    db.execute = vi.fn().mockRejectedValueOnce(stopError);
+    if (exitCode === 0) db.execute.mockResolvedValueOnce('running');
+    else db.execute.mockRejectedValueOnce(Object.assign(new Error('unknown status'), { exitCode }));
+    await expect(db.stop()).rejects.toBe(stopError);
+    expect(db.owned).toBe(true);
+    expect(db.execute).toHaveBeenCalledTimes(2);
+  });
   it('reports a missing vector runtime before seed import and allows safe shutdown', async () => {
     const { db, calls, dataDir } = await fixture({ existing: true, missingVector: true });
     await expect(db.start()).rejects.toThrow('缺少 pgvector');
@@ -45,6 +68,7 @@ describe('private database lifecycle', () => {
   it('initializes with SCRAM and a temporary password file then removes it', async () => {
     const { db, calls, dataDir } = await fixture();
     const url = new URL(await db.start()); expect(url.hostname).toBe('127.0.0.1');
+    expect(db.identity).toBe('7398765432109876543|16400');
     expect(calls.find(call => call.command === 'initdb').args).toContain('--auth=scram-sha-256');
     await expect(readFile(join(dataDir, 'initdb-password.tmp'))).rejects.toMatchObject({ code: 'ENOENT' });
     await db.stop(); expect(calls.at(-1).args[0]).toBe('stop');

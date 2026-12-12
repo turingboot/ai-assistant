@@ -1,21 +1,27 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell, Tray } from 'electron';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { newConfig, publicSettings, readConfig, saveConfig, validateSettings } from './config.mjs';
+import { mergeSettings, publicSettings, readConfig, saveConfig } from './config.mjs';
 import { DesktopService } from './service.mjs';
+import { diagnostics, serviceDisplay } from './status.mjs';
 import { DEFAULT_UPDATE_FEED_URL, DesktopUpdater } from './updater.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const setupUrl = pathToFileURL(join(here, 'index.html')).href;
 const appIconPath = join(here, 'assets', 'app-icon.png');
 let window, adminWindow, tray, config, service, updater, quitting = false, queue = Promise.resolve();
+let notification, lastTitle, restartTask, allowQuit = false;
 const enqueue = task => { const result = queue.then(task); queue = result.catch(() => {}); return result; };
 if (!app.isPackaged) app.setPath('userData', resolve(process.env.DESKTOP_USER_DATA || join(app.getPath('appData'), 'AI Assistant Dev')));
 app.setName('AI Assistant');
+if (process.platform === 'win32') app.setAppUserModelId('com.aiassistant.desktop');
 
 function showWindow() {
-  if (window && !window.isDestroyed()) { window.show(); window.focus(); return; }
+  if (window && !window.isDestroyed()) {
+    if (window.isMinimized()) window.restore();
+    window.show(); window.focus(); return;
+  }
   window = new BrowserWindow({
     width: 1040, height: 820, minWidth: 800, minHeight: 680, title: 'AI Assistant', backgroundColor: '#f4f6fa',
     icon: appIconPath,
@@ -24,22 +30,48 @@ function showWindow() {
   window.setMenuBarVisibility(false);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (url !== setupUrl) event.preventDefault(); });
-  window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
+  window.on('close', event => { if (!allowQuit) { event.preventDefault(); window.hide(); } });
   void window.loadURL(setupUrl);
 }
 function updateFeedUrl() { return process.env.DESKTOP_UPDATE_URL || config?.updateUrl || DEFAULT_UPDATE_FEED_URL; }
-function status() { return { ...service.state, configured: !!config, settings: publicSettings(config), version: app.getVersion(), update: updater.state }; }
-function broadcast() { if (window && !window.isDestroyed()) window.webContents.send('desktop:status', status()); }
+function status() {
+  return {
+    ...service.state, display: serviceDisplay(service.state, !!config), configured: !!config,
+    settings: publicSettings(config), version: app.getVersion(), update: updater.state,
+  };
+}
+function broadcast() {
+  if (quitting) return;
+  const state = status();
+  if (window && !window.isDestroyed()) window.webContents.send('desktop:status', state);
+  const { title, alert } = state.display;
+  if (lastTitle === title || !tray || tray.isDestroyed()) return;
+  lastTitle = title;
+  tray.setToolTip(`AI Assistant · ${title}`);
+  // A blocked OS notification must never interrupt startup or the channel poller.
+  try {
+    notification?.close();
+    notification = undefined;
+    if (!alert || (window?.isVisible() && !window.isMinimized()) || !Notification.isSupported()) return;
+    notification = new Notification({ title, body: alert, icon: appIconPath });
+    notification.on('click', showWindow);
+    notification.show();
+  } catch { /* The tray and console still show the current state. */ }
+}
 function register(name, handler) {
   ipcMain.handle(`desktop:${name}`, async (event, ...args) => {
     if (event.sender !== window?.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== setupUrl) throw new Error('不允许的调用来源');
+    if (quitting && name !== 'state') return { ok: false, error: '正在退出应用，请稍候' };
     try { return { ok: true, value: await handler(...args) }; }
     catch (error) { return { ok: false, error: error.message }; }
   });
 }
-function closeAdmin() { if (adminWindow && !adminWindow.isDestroyed()) adminWindow.destroy(); }
+function closeAdmin() {
+  if (adminWindow && !adminWindow.isDestroyed()) adminWindow.destroy();
+  adminWindow = undefined;
+}
 function openAdmin() {
-  if (service.state.phase !== 'running' || !service.origin) throw new Error('请先启动后台');
+  if (quitting || service.state.phase !== 'running' || !service.origin) throw new Error('请先启动后台');
   if (adminWindow && !adminWindow.isDestroyed()) { adminWindow.show(); adminWindow.focus(); return; }
   const origin = service.origin;
   const adminSession = session.fromPartition('assistant-admin');
@@ -48,7 +80,8 @@ function openAdmin() {
     const url = new URL(details.url);
     const headers = { ...details.requestHeaders };
     // Never forward our admin credentials to an external link or API.
-    if (url.origin === origin && url.pathname.startsWith('/admin')) headers.Authorization = service.authorization();
+    if (service.state.phase === 'running' && service.origin === origin && url.origin === origin
+      && (url.pathname === '/admin' || url.pathname.startsWith('/admin/'))) headers.Authorization = service.authorization();
     else { delete headers.Authorization; delete headers.authorization; }
     callback({ requestHeaders: headers });
   });
@@ -70,7 +103,11 @@ async function main() {
     dataDir: app.getPath('userData'), backendDir: join(resources, 'backend'),
     node: resolve(resources, 'vendor', manifest.node), pgDir: resolve(resources, 'vendor', manifest.postgres), chrome: resolve(resources, 'vendor', manifest.chrome),
   };
-  service = new DesktopService(paths, () => broadcast());
+  service = new DesktopService(paths, state => {
+    // Each launch uses a new local port. A window from a crashed backend is no longer valid.
+    if (state.phase !== 'running') closeAdmin();
+    broadcast();
+  });
   // A damaged config must be reported, never replaced with a new database password.
   let configError;
   try {
@@ -83,8 +120,7 @@ async function main() {
   register('save', input => enqueue(async () => {
     if (configError) throw new Error(configError);
     if (service.state.phase !== 'stopped' && service.state.phase !== 'failed') throw new Error('请先停止服务再修改设置');
-    const settings = validateSettings(input);
-    const next = config ? { ...config, ...settings, apiKey: settings.apiKey || config.apiKey } : newConfig(settings);
+    const next = mergeSettings(config, input);
     await saveConfig(paths.dataDir, next, safeStorage);
     config = next;
     updater.setFeedUrl(updateFeedUrl());
@@ -92,15 +128,33 @@ async function main() {
     broadcast(); return status();
   }));
   register('start', () => enqueue(async () => { if (!config || configError) throw new Error(configError || '请先保存配置'); await service.start(config); return status(); }));
-  register('stop', () => enqueue(async () => { closeAdmin(); await service.stop(); return status(); }));
+  register('stop', () => enqueue(async () => { await service.stop(); return status(); }));
+  register('restart', () => {
+    if (restartTask) return restartTask;
+    const origin = service.origin;
+    restartTask = enqueue(async () => {
+      if (quitting || !config || service.state.phase !== 'running' || service.origin !== origin) {
+        throw new Error('服务状态已改变，请检查控制台后重试');
+      }
+      const reopenAdmin = adminWindow && !adminWindow.isDestroyed();
+      await service.stop({ requireGraceful: true });
+      if (!quitting) {
+        await service.start(config);
+        if (reopenAdmin && !quitting) openAdmin();
+      }
+      return status();
+    }).finally(() => { restartTask = undefined; });
+    return restartTask;
+  });
   register('update:check', () => updater.checkForUpdates());
   register('update:download', () => updater.downloadUpdate());
   register('update:cancel', () => updater.cancelDownload());
   register('update:install', () => enqueue(() => updater.installDownloadedUpdate({
-    stopService: async () => { closeAdmin(); await service.stop({ requireGraceful: true }); },
-    quitApp: () => { quitting = true; tray?.destroy(); app.exit(0); },
+    stopService: () => service.stop({ requireGraceful: true }),
+    quitApp: () => { quitting = allowQuit = true; tray?.destroy(); app.exit(0); },
   })));
   register('admin', () => openAdmin());
+  register('diagnostics', () => clipboard.writeText(diagnostics(status())));
   register('logs', async () => { const error = await shell.openPath(join(paths.dataDir, 'logs')); if (error) throw new Error(error); });
   register('credentials', () => {
     if (!config) throw new Error('请先保存配置');
@@ -108,7 +162,6 @@ async function main() {
   });
   const traySize = process.platform === 'darwin' ? 18 : 24;
   tray = new Tray(appIcon.resize({ width: traySize, height: traySize }));
-  tray.setToolTip('AI Assistant · 本地 WhatsApp 客服');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开控制台', click: showWindow },
     { label: '检查更新', click: () => { showWindow(); void updater.checkForUpdates(); } },
@@ -117,7 +170,8 @@ async function main() {
   ]));
   tray.on('double-click', showWindow);
   showWindow();
-  if (process.argv.includes('--background')) window.hide();
+  if (process.argv.includes('--background') && (config || configError)) window.hide();
+  broadcast();
   void updater.cleanupStaleDownloads().catch(() => {});
   if (app.isPackaged || process.env.DESKTOP_UPDATE_URL) {
     setImmediate(() => { void updater.checkForUpdates({ silent: true }); });
@@ -134,9 +188,27 @@ else {
   app.on('activate', showWindow);
   app.on('window-all-closed', () => {});
   app.on('before-quit', event => {
-    if (quitting || !service) return;
-    event.preventDefault(); quitting = true; closeAdmin();
-    void enqueue(() => service.stop()).catch(error => dialog.showErrorBox('停止服务失败', error.message)).finally(() => { tray?.destroy(); app.quit(); });
+    if (allowQuit || !service) return;
+    event.preventDefault();
+    if (quitting) return;
+    quitting = true;
+    closeAdmin();
+    const finishQuit = () => {
+      allowQuit = true;
+      tray?.destroy();
+      app.quit();
+    };
+    void enqueue(() => service.stop()).then(finishQuit, error => {
+      showWindow();
+      const choice = dialog.showMessageBoxSync(window, {
+        type: 'warning', message: '服务未能正常停止',
+        detail: `${error.message}\n\n可返回控制台检查后重试。直接退出可能留下仍在运行的本地进程。`,
+        buttons: ['返回控制台', '仍然退出'], defaultId: 0, cancelId: 0,
+      });
+      if (choice === 1) return finishQuit();
+      quitting = false;
+      broadcast();
+    });
   });
   void main().catch(error => { dialog.showErrorBox('应用无法启动', error.message); app.exit(1); });
 }

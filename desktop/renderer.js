@@ -1,9 +1,10 @@
 const $ = id => document.getElementById(id);
 const form = $('settings');
-let filled = false;
+const fields = form.elements;
+const textSettings = ['shopName', 'baseUrl', 'model', 'updateUrl'];
+let current;
+let busy = false;
 let retryDownload = false;
-const phases = { stopped: '等待启动', starting: '正在准备工作台', running: '客服后台运行中', stopping: '正在停止服务', failed: '需要处理一个问题' };
-const states = { stopped: '未连接', starting: '启动中', qr_required: '等待扫码', authenticated: '登录成功，正在同步', initializing: '正在初始化', connected: '已连接', disconnected: '已断开，请重启服务', auth_failure: '登录失败，请重启服务', failed: '连接失败，请查看日志', unknown: '状态暂不可用' };
 function notice(text, error = false) { $('notice').textContent = text; $('notice').className = error ? 'error' : ''; }
 function renderUpdate(update) {
   const { phase, message, latestVersion, notes = [] } = update;
@@ -30,27 +31,87 @@ function renderUpdate(update) {
     $(id).hidden = $(id).disabled = phase !== actionPhase;
   }
 }
+function component(id, value, phase) {
+  const node = $(id);
+  node.textContent = value;
+  if (['connected', 'running'].includes(phase)) node.dataset.tone = 'good';
+  else if (['failed', 'auth_failure', 'disconnected'].includes(phase)) node.dataset.tone = 'error';
+  else if (['unknown', 'qr_required'].includes(phase)) node.dataset.tone = 'warning';
+  else node.dataset.tone = phase === 'stopped' ? '' : 'busy';
+}
+
+function updateSettings() {
+  const saved = current.settings;
+  const editable = !$('fields').disabled;
+  const clear = fields.clearApiKey.checked;
+  const dirty = saved && (clear || !!fields.apiKey.value.trim() || fields.autoStart.checked !== !!saved.autoStart
+    || textSettings.some(name => fields[name].value !== (saved[name] || '')));
+  $('discard').hidden = !editable || !dirty;
+  $('start').disabled = !editable || !saved || !!dirty;
+  $('settings-hint').textContent = !saved && current.phase === 'failed' ? '请先恢复本机配置'
+    : !['stopped', 'failed'].includes(current.phase) ? '停止服务后可修改配置'
+    : dirty ? '请先保存或撤销修改，再启动服务' : '密钥由操作系统加密保存在本机';
+  const url = URL.parse(fields.baseUrl.value);
+  const changed = saved?.hasApiKey && url && url.origin !== URL.parse(saved.baseUrl)?.origin;
+  $('clear-key').hidden = !saved?.hasApiKey || !editable;
+  fields.apiKey.disabled = clear;
+  fields.apiKey.placeholder = clear ? '保存后将清除密钥'
+    : changed ? '填写新服务的密钥'
+    : saved?.hasApiKey ? ($('fields').disabled ? '已加密保存' : '已保存，留空保留现有密钥')
+    : '本地模型无需密钥时可留空';
+  $('key-hint').hidden = !changed || clear || !!fields.apiKey.value.trim();
+  fields.apiKey.setCustomValidity($('key-hint').hidden ? '' : $('key-hint').textContent);
+}
+form.addEventListener('input', event => {
+  if (event.target === fields.clearApiKey && fields.clearApiKey.checked) fields.apiKey.value = '';
+  notice('');
+  updateSettings();
+});
+$('discard').addEventListener('click', () => {
+  fillSettings(current.settings);
+  notice('');
+  updateSettings();
+});
+
+function fillSettings(settings) {
+  for (const name of textSettings) fields[name].value = settings[name] || '';
+  fields.autoStart.checked = settings.autoStart;
+  fields.apiKey.value = '';
+  fields.clearApiKey.checked = false;
+}
+
 function render(state) {
+  if (!current?.settings && state.settings) fillSettings(state.settings);
+  current = state;
+  const { configured, display, phase } = state;
   $('version').textContent = `v${state.version}`;
   renderUpdate(state.update);
-  const needsSetup = !state.configured && state.phase === 'stopped';
-  $('phase').textContent = needsSetup ? '请先配置 AI' : (phases[state.phase] || state.phase);
-  $('message').textContent = needsSetup ? '填写下方 API 地址、模型名称和密钥，保存后即可启动。' : state.message;
-  $('wa').textContent = `WhatsApp ${states[state.whatsapp] || state.whatsapp}`;
-  $('wa').className = `pill ${state.whatsapp === 'connected' ? 'connected' : ''}`;
-  const installing = state.update.phase === 'installing';
-  const idle = ['stopped', 'failed'].includes(state.phase) && !installing;
-  $('fields').disabled = !idle;
-  $('start').disabled = !idle || !state.configured;
-  $('stop').disabled = installing || state.phase !== 'running';
-  $('admin').disabled = installing || state.phase !== 'running';
-  $('credentials').disabled = !state.configured;
-  if (!filled && state.settings) {
-    for (const name of ['shopName', 'baseUrl', 'model', 'updateUrl']) form.elements[name].value = state.settings[name] || '';
-    form.elements.autoStart.checked = state.settings.autoStart;
-    filled = true;
+  const needsSetup = !configured && phase === 'stopped';
+  const configError = !configured && phase === 'failed';
+  const running = phase === 'running';
+  const idle = phase === 'stopped' || phase === 'failed';
+  const locked = busy || state.update.phase === 'installing';
+  $('phase').textContent = display.title;
+  $('message').textContent = needsSetup
+    ? '填写模型名称和 API 地址，保存配置后启动服务，再用手机扫码登录 WhatsApp。'
+    : state.message;
+  component('database', display.database, state.database);
+  component('backend', display.backend, phase);
+  component('wa', display.connection, state.whatsapp);
+  $('fields').disabled = !idle || locked || configError;
+  $('save').hidden = configError || !idle;
+  updateSettings();
+  $('start').hidden = !idle || configError;
+  $('start').textContent = phase === 'failed' ? '重新启动' : '启动服务';
+  for (const id of ['admin', 'restart', 'stop']) {
+    $(id).hidden = !running;
+    $(id).disabled = !running || locked;
   }
-  if (state.settings?.hasApiKey) form.elements.apiKey.placeholder = '密钥已保存；留空则保持原值';
+  $('admin').classList.toggle('primary', !display.recovery);
+  $('restart').classList.toggle('primary', !!display.recovery);
+  $('install-update').disabled ||= busy || (!idle && !running);
+  $('credentials').disabled = !configured;
+  $('logs').disabled = $('diagnostics').disabled = false;
 }
 async function invoke(operation) {
   try {
@@ -59,26 +120,47 @@ async function invoke(operation) {
     return response.value;
   } catch (error) { notice(error.message, true); throw error; }
 }
-function bind(id, callback) {
-  $(id).addEventListener('click', async () => {
+// A status broadcast can arrive between stop and start or while saving settings.
+async function runAction(callback, exclusive) {
+  if (exclusive && busy) return;
+  notice('');
+  if (exclusive) { busy = true; render(current); }
+  try { await callback(); } catch { /* surfaced by invoke */ }
+  finally {
+    if (exclusive) busy = false;
+    try { render(await invoke(() => window.assistant.state())); }
+    catch { if (current) render(current); }
+  }
+}
+function bind(id, callback, exclusive = false) {
+  $(id).addEventListener('click', () => {
+    if ($(id).disabled) return;
     $(id).disabled = true;
-    notice('');
-    try { await callback(); } catch { /* surfaced by invoke */ }
-    finally { try { render(await invoke(() => window.assistant.state())); } catch {} }
+    void runAction(callback, exclusive);
   });
 }
-form.addEventListener('submit', async event => {
-  event.preventDefault(); $('save').disabled = true;
-  try {
-    const state = await invoke(() => window.assistant.save({
-      baseUrl: form.elements.baseUrl.value, model: form.elements.model.value, apiKey: form.elements.apiKey.value,
-      shopName: form.elements.shopName.value, autoStart: form.elements.autoStart.checked, updateUrl: form.elements.updateUrl.value,
-    }));
-    render(state); form.elements.apiKey.value = ''; notice('配置已保存，可以启动服务了。');
-  } catch {} finally { $('save').disabled = false; }
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  if ($('fields').disabled) return;
+  const input = {
+    baseUrl: fields.baseUrl.value, model: fields.model.value, apiKey: fields.apiKey.value,
+    clearApiKey: fields.clearApiKey.checked, shopName: fields.shopName.value,
+    autoStart: fields.autoStart.checked, updateUrl: fields.updateUrl.value,
+  };
+  void runAction(async () => {
+    const state = await invoke(() => window.assistant.save(input));
+    fillSettings(state.settings);
+    render(state);
+    notice('配置已保存，可以启动服务了。');
+  }, true);
 });
-bind('start', async () => render(await invoke(() => window.assistant.start())));
-bind('stop', async () => render(await invoke(() => window.assistant.stop())));
+bind('start', () => invoke(() => window.assistant.start()), true);
+bind('stop', () => invoke(() => window.assistant.stop()), true);
+bind('restart', () => {
+  if (window.confirm('重启服务将关闭管理后台和 WhatsApp 窗口，请先保存工作。已有数据和登录目录会保留。继续重启？')) {
+    return invoke(() => window.assistant.restart());
+  }
+}, true);
 bind('check-update', () => invoke(() => window.assistant.checkUpdate()));
 bind('retry-update', () => invoke(() => retryDownload ? window.assistant.downloadUpdate() : window.assistant.checkUpdate()));
 bind('download-update', () => invoke(() => window.assistant.downloadUpdate()));
@@ -87,9 +169,13 @@ bind('install-update', () => {
   if (window.confirm('重启并安装更新？本地客服服务和数据库将短暂停止，现有数据和 WhatsApp 登录状态会保留。')) {
     return invoke(() => window.assistant.installUpdate());
   }
-});
+}, true);
 bind('admin', () => invoke(() => window.assistant.openAdmin()));
 bind('logs', () => invoke(() => window.assistant.openLogs()));
 bind('credentials', async () => { await invoke(() => window.assistant.copyCredentials()); notice('后台账号密码已复制到剪贴板。'); });
+bind('diagnostics', async () => {
+  await invoke(() => window.assistant.copyDiagnostics());
+  notice('已复制版本、系统和运行状态，不含密钥、日志或客户数据。');
+});
 window.assistant.onStatus(render);
 invoke(() => window.assistant.state()).then(render).catch(() => {});

@@ -10,7 +10,53 @@
 </head>
 <body>
   <main>
-    <header><img class="mark" src="assets/app-icon.png" alt="AI Assistant" /><div><p class="eyebrow">WHATSAPP · LOCAL WORKSPACE</p><h1>你的本地客服工作台</h1></div><span class="version" id="version"></span><button id="check-update">检查更新</button></header>
+    <header>
+      <img class="mark" src="assets/app-icon.png" alt="" />
+      <h1>本地客服工作台</h1>
+      <span class="version" id="version"></span>
+      <button id="check-update" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 7M20 4v6h-6"/></svg>
+        检查更新
+      </button>
+    </header>
+    <section class="status-card" aria-labelledby="phase">
+      <div class="status-top" aria-live="polite">
+        <div>
+          <h2 id="phase">正在加载…</h2>
+          <p id="message">正在读取本机配置</p>
+        </div>
+        <div class="actions">
+          <button id="start" class="primary" disabled>启动服务</button>
+          <button id="admin" class="primary" hidden>打开管理后台 ↗</button>
+          <button id="restart" hidden>重启服务</button>
+          <button id="stop" hidden>停止服务</button>
+        </div>
+      </div>
+      <dl class="components">
+        <div>
+          <dt>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>
+            本地数据库
+          </dt>
+          <dd id="database">检测中</dd>
+        </div>
+        <div>
+          <dt>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+            客服后台
+          </dt>
+          <dd id="backend">检测中</dd>
+        </div>
+        <div>
+          <dt>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l1.4-4A9 9 0 1 1 7 19.6Z"/><path d="M8 9h8m-8 5h5"/></svg>
+            WhatsApp
+          </dt>
+          <dd id="wa">检测中</dd>
+        </div>
+      </dl>
+    </section>
+    <div id="notice" role="status"></div>
     <section id="update-card" class="update-card" aria-labelledby="update-title" hidden>
       <h2 id="update-title">软件更新</h2>
       <p id="update-message" role="status"></p>
@@ -26,26 +72,48 @@
         <button id="retry-update" hidden>重试</button>
       </div>
     </section>
-    <section class="status-card" aria-live="polite">
-      <div class="status-top"><div><p class="eyebrow">服务状态</p><h2 id="phase">正在加载…</h2></div><span id="wa" class="pill">WhatsApp 未连接</span></div>
-      <p id="message">正在读取配置</p>
-      <div class="actions"><button id="start" class="primary">启动服务</button><button id="admin">打开管理后台 ↗</button><button id="stop" class="quiet">停止服务</button></div>
-    </section>
-    <section class="settings-card">
-      <div class="section-title"><div><h2>AI 配置</h2><p>首次使用请填写你的模型配置。启动服务后，在弹出的 WhatsApp 窗口扫码即可。</p></div><span class="step">填写配置 → 扫码登录 → 开始接待</span></div>
+    <section class="settings-card" aria-labelledby="settings-title">
+      <div class="section-title">
+        <h2 id="settings-title">AI 配置</h2>
+        <span id="settings-hint">密钥由操作系统加密保存在本机</span>
+      </div>
       <form id="settings">
-        <fieldset id="fields">
-          <div class="grid"><label>店铺名称<input name="shopName" maxlength="100" placeholder="本店" /></label><label>模型名称<input name="model" required maxlength="200" placeholder="填写服务商提供的模型 ID" /></label></div>
-          <label>API 地址<input name="baseUrl" type="url" required maxlength="2048" placeholder="https://api.example.com/v1" /></label>
-          <label>API Key<input name="apiKey" type="password" maxlength="8192" autocomplete="off" placeholder="填写你的 API Key；本地无需密钥的服务可留空" /></label>
-          <label>更新源地址（可选）<input name="updateUrl" type="url" maxlength="2048" placeholder="留空默认使用 GitHub Releases 官方更新源" /></label>
-          <div class="form-bottom"><label class="check"><input type="checkbox" name="autoStart" />登录 Windows 后自动启动</label><button type="submit" id="save">保存配置</button></div>
+        <fieldset id="fields" disabled>
+          <div class="grid">
+            <label>店铺名称<input name="shopName" maxlength="100" placeholder="本店" /></label>
+            <label>模型名称<input name="model" required maxlength="200" placeholder="填写服务商提供的模型 ID" /></label>
+            <label>API 地址<input name="baseUrl" type="url" required maxlength="2048" placeholder="https://api.example.com/v1" /></label>
+            <div>
+              <div class="key-label">
+                <label for="apiKey">API Key</label>
+                <label id="clear-key" class="check" hidden><input name="clearApiKey" type="checkbox" />清除已保存的密钥</label>
+              </div>
+              <input id="apiKey" name="apiKey" type="password" maxlength="8192" autocomplete="off" aria-describedby="key-hint" placeholder="本地模型无需密钥时可留空" />
+              <p id="key-hint" role="status" hidden>地址已更换，请输入新密钥或勾选清除旧密钥。</p>
+            </div>
+          </div>
+          <details>
+            <summary>更新源设置</summary>
+            <label>更新源地址（可选）<input name="updateUrl" type="url" maxlength="2048" placeholder="留空使用默认的 GitHub Releases 更新源" /></label>
+          </details>
+          <div class="form-bottom">
+            <label class="check"><input type="checkbox" name="autoStart" />登录 Windows 后自动启动</label>
+            <div class="form-actions">
+              <button type="button" id="discard" hidden>撤销修改</button>
+              <button type="submit" id="save" class="primary">保存配置</button>
+            </div>
+          </div>
         </fieldset>
       </form>
-      <p class="hint">密钥仅在本机由系统加密保存。修改配置前请先停止服务。</p>
     </section>
-    <div id="notice" role="status"></div>
-    <footer><p>关闭窗口后继续在托盘运行。退出请使用托盘菜单。<br>首次启动自动导入预置资料，之后保留你的数据。</p><div><button id="credentials" class="text">复制后台账号</button><button id="logs" class="text">打开日志</button></div></footer>
+    <footer>
+      <p>关闭窗口后仍在托盘运行。要退出，请使用托盘菜单。</p>
+      <div>
+        <button id="credentials" disabled>复制后台账号</button>
+        <button id="diagnostics" disabled title="仅复制应用版本、系统类型和运行状态">复制诊断信息</button>
+        <button id="logs" disabled>打开日志</button>
+      </div>
+    </footer>
   </main>
   <script src="renderer.js"></script>
 </body>

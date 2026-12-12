@@ -25,7 +25,11 @@ export function run(command, args, options = {}) {
       child.stdout.destroy(); child.stderr.destroy();
       if (error) reject(error);
       else if (code === 0) resolve(stdout);
-      else reject(new Error(`${basename(command)} 子进程退出 (${code}): ${stderr || stdout}`));
+      else {
+        const failure = new Error(`${basename(command)} 子进程退出 (${code}): ${stderr || stdout}`);
+        if (Number.isInteger(code)) failure.exitCode = code;
+        reject(failure);
+      }
     };
     child.stdout.on('data', data => { stdout = (stdout + data).slice(-16000); });
     child.stderr.on('data', data => { stderr = (stderr + data).slice(-16000); });
