@@ -117,6 +117,10 @@ it('never starts a full transfer after the user cancels an active delta', async 
   expect(requests.some(r => r.range)).toBe(true);
   expect(requests.some(r => r.full)).toBe(false);
   expect(updater.downloadedPath).toBeUndefined();
+  const retry = client();
+  expect((await retry.updater.downloadUpdate()).phase).toBe('ready');
+  expect(retry.requests.some(r => r.range)).toBe(true);
+  expect(retry.requests.some(r => r.full)).toBe(false);
 });
 it('ignores an unusable optional index without weakening installer verification', () => {
   const copy = structuredClone(manifest);

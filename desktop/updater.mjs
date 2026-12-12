@@ -394,7 +394,10 @@ export class DesktopUpdater {
     const index = installer.blockMap;
     // A previously interrupted transfer is a real prefix of the EXE. Prefer
     // resuming that file to recomputing the delta or discarding user progress.
-    if (this.differentialBase && index && !await cachedFile(partPath)) {
+    if (this.differentialBase && index && !(await cachedFile(partPath))?.size) {
+      // Cancelling the first range may leave an empty file with no resumable data.
+      await rm(partPath, { force: true });
+      signal.throwIfAborted();
       try {
         this.updateState({ message: '正在检查可复用的安装文件…', percent: 0, downloadedBytes: 0 });
         let lastReport = 0;

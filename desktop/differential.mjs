@@ -114,6 +114,16 @@ export async function downloadDifferential({ base, installer, partPath, fetchMap
       }
     }
   }
-  await pipeline(assemble(), createWriteStream(partPath, { flags: 'wx', mode: 0o600 }), { signal });
+  const writer = createWriteStream(partPath, { flags: 'wx', mode: 0o600 });
+  const writerClosed = new Promise(resolve => writer.once('close', resolve));
+  try {
+    await pipeline(assemble(), writer, { signal });
+  } catch (error) {
+    // The first request can fail before the file opens. On Windows the full
+    // download must wait for the write handle to close before reusing the path.
+    writer.destroy();
+    await writerClosed;
+    throw error;
+  }
   return true;
 }
