@@ -68,7 +68,7 @@ export interface AdminOptions {
   importAssistantModelFor?: ImportAssistantOptions["modelFor"];
   /** 显示在调试页上的模型标识 */
   modelLabel?: string;
-  onSettingsUpdated?(): void;
+  onSettingsUpdated?(): void | Promise<void>;
   /** Clear one customer's cached agent after its durable message history is removed. */
   onConversationReset?(waId: string): void | Promise<void>;
   /** Catalog writes must invalidate conversational context, not just source-code hot reload. */
@@ -513,7 +513,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
     }
     const keys: SettingKey[] = ["shopName", "delayMinMs", "delayMaxMs", "debounceMs", "replyStrategy", "multiTurnStrategy"];
     for (const key of keys) if (body[key] !== undefined) await setSetting(db, key, String(body[key]));
-    onSettingsUpdated?.();
+    await onSettingsUpdated?.();
     return c.json(await getAllSettings(db));
   });
 
@@ -1115,7 +1115,7 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
         await setSetting(db, key, String(body[key]));
       }
     }
-    onSettingsUpdated?.();
+    await onSettingsUpdated?.();
     return c.html(await settingsPage([], "已保存,立即生效(无需重启)"));
   });
 

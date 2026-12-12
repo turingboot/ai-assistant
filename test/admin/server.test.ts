@@ -516,11 +516,32 @@ describe("设置(FR3.3 可配置)", () => {
 
   it("保存设置时通知运行时刷新热配置", async () => {
     let updated = 0;
-    const instance = await createAdminApp({ db, password: PASSWORD, onSettingsUpdated: () => updated++ });
+    const instance = await createAdminApp({ db, password: PASSWORD, onSettingsUpdated: () => { updated++; } });
     const res = await form(instance, "/admin/settings", { delayMinMs: "1000", delayMaxMs: "4000" });
 
     expect(res.status).toBe(200);
     expect(updated).toBe(1);
+  });
+
+  it.each(["form", "api"])("%s 保存设置时等待热配置生效并处理异步失败", async (route) => {
+    const instance = await createAdminApp({
+      db, password: PASSWORD,
+      onSettingsUpdated: async () => {
+        await getSetting(db, "shopName");
+        throw new Error("refresh failed");
+      },
+    });
+    instance.onError((error, c) => c.text(error.message, 500));
+    const fields = { shopName: "Updated shop" };
+    const res = route === "form"
+      ? await form(instance, "/admin/settings", fields)
+      : await instance.request("/admin/api/settings", {
+          method: "PUT",
+          headers: { authorization: auth, "content-type": "application/json" },
+          body: JSON.stringify(fields),
+        });
+    expect(res.status).toBe(500);
+    expect(await res.text()).toBe("refresh failed");
   });
 });
 

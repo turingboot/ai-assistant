@@ -543,11 +543,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           }
           return channels;
         },
-        onSettingsUpdated: () => {
-          void refreshRuntimeSettings().then(() => {
-            dispatcher.resetSessions();
-            debugChat.resetAll();
-          });
+        onSettingsUpdated: async () => {
+          await refreshRuntimeSettings();
+          dispatcher.resetSessions();
+          debugChat.resetAll();
         },
         onConversationReset: (waId) => {
           dispatcher.resetSession(waId);
