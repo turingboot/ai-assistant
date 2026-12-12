@@ -1,10 +1,11 @@
 // scripts/export-local-seed.ts emits one labeled block per table. Values in an
 // INSERT can span many lines, so omit whole blocks, including their sequences.
 const tables = new Set([
-  'products', 'product_aliases', 'product_vectors', 'faqs', 'faq_vectors', 'settings',
+  // Settings and embedding caches are local to the recipient's installation.
+  'products', 'product_aliases', 'faqs',
   'knowledge_documents', 'knowledge_document_analysis', 'knowledge_document_facts',
-  'knowledge_chunks', 'knowledge_chunk_tags', 'knowledge_chunk_terms', 'knowledge_chunk_vectors',
-  'knowledge_vector_config', 'knowledge_index_queue', 'price_rule_versions', 'price_rules',
+  'knowledge_chunks', 'knowledge_chunk_tags', 'knowledge_chunk_terms',
+  'price_rule_versions', 'price_rules',
   'price_source_pdfs', 'price_versions', 'price_version_items', 'current_price_items',
 ]);
 const localPath = /\/Users\/|\/home\/|[a-z]:[\\/]+Users[\\/]+/i;

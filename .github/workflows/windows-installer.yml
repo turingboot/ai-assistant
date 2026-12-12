@@ -46,13 +46,13 @@ jobs:
       - name: Test desktop lifecycle and configuration
         if: ${{ inputs.full_validation }}
         run: npm run test:desktop
-      - name: Prepare backend and seed without credentials
+      - name: Prepare backend with migrations and manual importer
         run: npm run desktop:prepare
       - name: Bundle Node, PostgreSQL, pgvector and pin Chrome fallback
         # Keep the runner's PowerShell 7 module paths and host together.
         shell: pwsh
         run: ./scripts/desktop/vendor-windows.ps1
-      - name: Smoke test bundled database, seed, browser and backend
+      - name: Smoke test empty database, browser and backend
         if: ${{ inputs.full_validation }}
         timeout-minutes: 8
         run: npm run desktop:smoke

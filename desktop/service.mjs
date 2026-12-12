@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync } from 'node:fs';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, rename, stat } from 'node:fs/promises';
+import { devNull } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { backendEnv } from './config.mjs';
 import { PrivateDatabase } from './database.mjs';
 import { availablePort, run, stopChild } from './process.mjs';
@@ -43,7 +44,57 @@ export class DesktopService {
   }
   update(changes) { this.state = { ...this.state, ...changes }; this.onStatus(this.state); }
   cancelBrowserDownload() { this.browserController?.abort(); }
+  async importCatalog(config, filePath) {
+    if (!config?.dbPassword) throw new Error('请先保存配置');
+    if (this.child || this.database || !['stopped', 'failed'].includes(this.state.phase)) {
+      throw new Error('请先停止服务和本地数据库再导入资料包');
+    }
+    if (typeof filePath !== 'string' || !isAbsolute(filePath) || !/\.aicatalog$/i.test(filePath)) {
+      throw new Error('请选择 .aicatalog 资料包');
+    }
+    const { dataDir, backendDir, node, pgDir } = this.paths;
+    const script = join(backendDir, 'scripts', 'import-catalog.js');
+    if (!existsSync(node) || !existsSync(script)) throw new Error('导入组件缺失，请重新安装应用');
+    this.config = config;
+    this.update({ phase: 'importing', database: 'starting', whatsapp: 'stopped', url: undefined, message: '正在启动本地数据库…' });
+    let result, failure;
+    try {
+      this.database = this.databaseFactory({ dataDir, pgDir, password: config.dbPassword });
+      const databaseUrl = await this.database.start();
+      this.update({ database: 'running', message: '正在校验并导入资料包，请稍候…' });
+      // The importer only needs the private database, never the AI credentials,
+      // channel configuration, or a developer shell's database and seed settings.
+      const env = {
+        NODE_ENV: 'production', DATABASE_URL: databaseUrl, APP_RESOURCE_DIR: backendDir,
+        DOTENV_CONFIG_PATH: devNull, FORCE_SEED: '0',
+      };
+      for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG']) {
+        if (process.env[key]) env[key] = process.env[key];
+      }
+      const output = await run(node, [script, filePath], { cwd: dataDir, env, timeout: 600000 });
+      result = output.trim().split(/\r?\n/).at(-1) || '资料包导入成功';
+    } catch (error) {
+      failure = safeMessage(error, config).replace(/^node(?:\.exe)? 子进程退出 \(1\): /i, '').trim() || '资料包导入失败';
+    } finally {
+      if (this.database) {
+        this.update({ database: 'stopping', message: '正在停止本地数据库…' });
+        try {
+          await this.database.stop();
+          this.database = undefined;
+        } catch (error) {
+          // Keep the handle for a second stop, even if the transaction committed.
+          failure = `${failure || result}。停止本地数据库失败，请重试停止服务：${safeMessage(error, config)}`;
+        }
+      }
+    }
+    this.update({
+      phase: failure ? 'failed' : 'stopped', database: this.database ? 'unknown' : 'stopped',
+      message: failure || result,
+    });
+    if (failure) throw new Error(failure);
+  }
   async start(config) {
+    if (this.state.phase === 'importing') throw new Error('正在导入资料包，请稍候');
     if (this.child && this.state.phase === 'running') return;
     // A crashed backend or a failed shutdown can leave an owned database.
     // Release it before replacing the only handle that can stop it.
@@ -52,7 +103,7 @@ export class DesktopService {
     const paths = this.paths;
     this.update({ phase: 'starting', message: '正在检查运行环境…', whatsapp: 'starting', url: undefined });
     try {
-      for (const file of [paths.node, join(paths.backendDir, 'src', 'index.js'), join(paths.backendDir, 'db', 'seed-data.sql')]) {
+      for (const file of [paths.node, join(paths.backendDir, 'src', 'index.js')]) {
         if (!existsSync(file)) throw new Error('运行环境不完整，请重新安装应用（数据目录会保留）');
       }
       // Resolve Chrome before starting PostgreSQL so a first-run download
@@ -80,19 +131,7 @@ export class DesktopService {
       this.update({ database: 'running', message: '本地数据库已启动，正在准备后台…' });
       const port = await availablePort();
       const env = backendEnv(config, { ...paths, chrome }, databaseUrl, port);
-      // The backend runs schema migrations on every launch. Only the initial data
-      // import needs the extra Node process. Mark success after its transaction commits.
-      const marker = join(paths.dataDir, 'seed-complete');
-      const seeded = await readFile(marker, 'utf8').catch(error => {
-        if (error.code === 'ENOENT') return undefined;
-        throw error;
-      });
-      if (!seeded || seeded !== this.database.identity) {
-        this.update({ message: '正在检查数据并导入初始资料，首次启动可能需要几分钟…' });
-        await run(paths.node, [join(paths.backendDir, 'scripts', 'load-seed.js')], { cwd: paths.dataDir, env, timeout: 600000 });
-        await writeFile(`${marker}.tmp`, this.database.identity, { mode: 0o600 });
-        await rename(`${marker}.tmp`, marker);
-      }
+      // Only schema migrations run at startup. Data is imported on explicit request.
       this.update({ message: '正在启动 AI 后台…' });
       const logfile = join(paths.dataDir, 'logs', 'backend.log');
       if (await stat(logfile).then(value => value.size > 5 * 1024 * 1024, () => false)) {
@@ -180,6 +219,7 @@ export class DesktopService {
     }
   }
   async stop(options) {
+    if (this.state.phase === 'importing') throw new Error('正在导入资料包，请稍候');
     this.stopPolling();
     this.update({ phase: 'stopping', message: '正在停止服务…', url: undefined });
     const child = this.child;

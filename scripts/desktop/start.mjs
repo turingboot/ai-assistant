@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const backend = join(root, 'dist/desktop/backend');
-for (const file of ['src/index.js', 'db/seed-data.sql', 'node_modules/pg/package.json']) {
+for (const file of ['src/index.js', 'db/migrations/001_postgres.sql', 'scripts/import-catalog.js', 'node_modules/pg/package.json']) {
   await access(join(backend, file)).catch(() => { throw new Error('桌面后台尚未构建，请先运行 npm run desktop:prepare'); });
 }
 await access(join(root, 'dist/desktop/vendor/manifest.json')).catch(() => {

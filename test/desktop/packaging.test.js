@@ -54,7 +54,8 @@ it('copies backend dependencies, including scoped and nested packages, with the 
   const backend = join(fixture, 'dist/desktop/backend');
   const resources = join(fixture, 'installed/resources');
   const files = [
-    'scripts/load-seed.js',
+    'scripts/import-catalog.js',
+    'db/migrations/001_postgres.sql',
     'public/admin-ui/index.html',
     'public/admin-ui/assets/main.js',
     'node_modules/dotenv/package.json',
@@ -66,7 +67,7 @@ it('copies backend dependencies, including scoped and nested packages, with the 
   ];
   const excluded = [
     'node_modules/.cache/temporary', 'node_modules/dotenv/.env', 'bootstrap.json', 'settings.enc',
-    'scripts/load-seed.js.map', 'public/admin-ui/assets/main.js.map', 'node_modules/pg/lib/index.js.map',
+    'scripts/import-catalog.js.map', 'public/admin-ui/assets/main.js.map', 'node_modules/pg/lib/index.js.map',
     'node_modules/@scope/provider/node_modules/nested/index.d.ts.map',
   ];
   try {

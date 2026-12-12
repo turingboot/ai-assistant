@@ -48,8 +48,8 @@ try {
   assert.equal((await fetch(`${service.origin}/admin/api/products`)).status, 401);
   const client = new Client({ host: '127.0.0.1', port: service.database.port, user: 'assistant', password: config.dbPassword, database: 'ai_assistant' });
   await client.connect();
-  const before = Number((await client.query('SELECT COUNT(*) FROM public.products')).rows[0].count);
-  assert.ok(before > 0, 'the bundled user seed must import products');
+  const countCatalog = 'SELECT (SELECT COUNT(*) FROM public.products) + (SELECT COUNT(*) FROM public.faqs) + (SELECT COUNT(*) FROM public.knowledge_documents) AS total';
+  assert.equal(Number((await client.query(countCatalog)).rows[0].total), 0, 'a fresh desktop database must have an empty catalog');
   assert.equal((await client.query("SELECT extname FROM pg_extension WHERE extname='vector'")).rowCount, 1);
   await client.query('CREATE TABLE public.desktop_smoke_sentinel (value text)');
   await client.query("INSERT INTO public.desktop_smoke_sentinel VALUES ('keep across restart')");
@@ -67,9 +67,9 @@ try {
   const reopened = new Client({ host: '127.0.0.1', port: service.database.port, user: 'assistant', password: config.dbPassword, database: 'ai_assistant' });
   await reopened.connect();
   assert.equal((await reopened.query('SELECT value FROM public.desktop_smoke_sentinel')).rows[0].value, 'keep across restart');
-  assert.equal(Number((await reopened.query('SELECT COUNT(*) FROM public.products')).rows[0].count), before);
+  assert.equal(Number((await reopened.query(countCatalog)).rows[0].total), 0, 'restarting must not import data');
   await reopened.end();
-  console.log(`PASS: fresh seed (${before} products), pgvector, admin, assets, auth, WhatsApp QR, stop/restart and data persistence`);
+  console.log('PASS: empty catalog, pgvector, admin, assets, auth, WhatsApp QR, stop/restart and data persistence');
 } catch (error) {
   failed = true;
   console.error(error);

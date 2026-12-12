@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('assistant', Object.freeze({
   state: () => ipcRenderer.invoke('desktop:state'),
   save: settings => ipcRenderer.invoke('desktop:save', settings),
+  importCatalog: () => ipcRenderer.invoke('desktop:catalog:import'),
   start: () => ipcRenderer.invoke('desktop:start'),
   cancelBrowserDownload: () => ipcRenderer.invoke('desktop:browser:cancel'),
   stop: () => ipcRenderer.invoke('desktop:stop'),

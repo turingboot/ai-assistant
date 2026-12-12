@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { resolve } from 'node:path';
 import { publicSettings } from '../../desktop/config.mjs';
 
 const noop = () => {};
@@ -8,7 +9,7 @@ const config = {
 };
 
 let windows, service, notifications, writeText, beforeSend, invoke;
-let beforeQuit, quit, chooseExit;
+let beforeQuit, quit, chooseExit, pickCatalog, readConfig;
 beforeEach(async () => {
   vi.resetModules();
   vi.stubEnv('DESKTOP_UPDATE_URL', '');
@@ -21,6 +22,8 @@ beforeEach(async () => {
   const showErrorBox = vi.fn();
   quit = vi.fn();
   chooseExit = vi.fn(() => 0);
+  pickCatalog = vi.fn();
+  readConfig = vi.fn(async () => config);
 
   vi.doMock('electron', () => ({
     app: {
@@ -30,7 +33,7 @@ beforeEach(async () => {
     },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     session: { fromPartition: () => ({ setPermissionRequestHandler: noop, webRequest: { onBeforeSendHeaders: beforeSend } }) },
-    clipboard: { writeText }, dialog: { showErrorBox, showMessageBoxSync: chooseExit }, safeStorage: {}, shell: {},
+    clipboard: { writeText }, dialog: { showErrorBox, showMessageBoxSync: chooseExit, showOpenDialog: pickCatalog }, safeStorage: {}, shell: {},
     nativeImage: { createFromPath: () => ({ isEmpty: () => false, resize: noop }) },
     Menu: { buildFromTemplate: noop },
     Tray: class { on = noop; destroy = noop; setContextMenu = noop; setToolTip = noop; isDestroyed = () => false; },
@@ -60,7 +63,7 @@ beforeEach(async () => {
   vi.doMock('node:fs/promises', () => ({
     readFile: async () => JSON.stringify({ node: 'node', postgres: 'pg', chrome: 'chrome' }),
   }));
-  vi.doMock('../../desktop/config.mjs', () => ({ publicSettings, readConfig: async () => config }));
+  vi.doMock('../../desktop/config.mjs', () => ({ publicSettings, readConfig }));
   vi.doMock('../../desktop/updater.mjs', () => ({
     DEFAULT_UPDATE_FEED_URL: 'https://example.invalid',
     DesktopUpdater: class { async cleanupStaleDownloads() {} cancelDownload = noop; },
@@ -72,6 +75,10 @@ beforeEach(async () => {
       port = 30000;
       authorization() { return 'Basic test'; }
       cancelBrowserDownload = vi.fn();
+      importCatalog = vi.fn(async () => {
+        this.update({ phase: 'importing', database: 'running' });
+        this.update({ phase: 'stopped', database: 'stopped', message: '已导入 226 个商品' });
+      });
       update(changes) { this.state = { ...this.state, ...changes }; this.onStatus(this.state); }
       start = vi.fn(async () => {
         this.origin = `http://127.0.0.1:${++this.port}`;
@@ -90,8 +97,10 @@ beforeEach(async () => {
   await new Promise(resolve => setImmediate(resolve));
   expect(showErrorBox).not.toHaveBeenCalled();
   expect(windows).toHaveLength(2);
-  const sender = windows[0].webContents;
-  invoke = name => handlers.get(`desktop:${name}`)({ sender, senderFrame: sender.mainFrame });
+  invoke = (name, ...args) => {
+    const sender = windows[0].webContents;
+    return handlers.get(`desktop:${name}`)({ sender, senderFrame: sender.mainFrame }, ...args);
+  };
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -100,6 +109,69 @@ function headers(listener, url, requestHeaders = {}) {
   listener({ url, requestHeaders }, response => { result = response.requestHeaders; });
   return result;
 }
+
+it('imports only the catalog selected in the native dialog and reports completion', async () => {
+  await invoke('stop');
+  const selected = resolve('资料包.aicatalog');
+  pickCatalog.mockResolvedValue({ canceled: false, filePaths: [selected] });
+  const response = await invoke('catalog:import', resolve('untrusted.aicatalog'));
+  expect(pickCatalog).toHaveBeenCalledExactlyOnceWith(windows[0], expect.objectContaining({
+    properties: ['openFile'], filters: [{ name: expect.any(String), extensions: ['aicatalog'] }],
+  }));
+  expect(service.importCatalog).toHaveBeenCalledExactlyOnceWith(config, selected);
+  expect(response).toMatchObject({ ok: true, value: { phase: 'stopped', message: '已导入 226 个商品' } });
+  expect(notifications).toHaveLength(0);
+});
+
+it('leaves the service stopped and untouched after cancelling the catalog dialog', async () => {
+  const before = await invoke('stop');
+  pickCatalog.mockResolvedValue({ canceled: true, filePaths: [] });
+  expect(await invoke('catalog:import')).toEqual(before);
+  expect(service.importCatalog).not.toHaveBeenCalled();
+});
+
+it('requires a saved configuration before choosing a catalog', async () => {
+  vi.resetModules();
+  windows = [];
+  readConfig.mockResolvedValueOnce(undefined);
+  await import('../../desktop/main.mjs');
+  await new Promise(resolve => setImmediate(resolve));
+  expect(await invoke('catalog:import')).toEqual({ ok: false, error: '请先保存配置' });
+  expect(pickCatalog).not.toHaveBeenCalled();
+});
+
+it('refuses to open a picker while the service is running or its database is still open', async () => {
+  expect(await invoke('catalog:import')).toMatchObject({ ok: false, error: expect.stringContaining('停止服务') });
+  service.database = {};
+  service.update({ phase: 'failed', database: 'unknown' });
+  expect((await invoke('catalog:import')).ok).toBe(false);
+  expect(pickCatalog).not.toHaveBeenCalled();
+});
+
+it('ignores a catalog selected after shutdown starts', async () => {
+  await invoke('stop');
+  const pending = Promise.withResolvers();
+  pickCatalog.mockReturnValueOnce(pending.promise);
+  const importing = invoke('catalog:import');
+  await new Promise(resolve => setImmediate(resolve));
+  expect(pickCatalog).toHaveBeenCalledOnce();
+  beforeQuit({ preventDefault: noop });
+  pending.resolve({ canceled: false, filePaths: [resolve('data.aicatalog')] });
+  await importing;
+  expect(service.importCatalog).not.toHaveBeenCalled();
+});
+
+it('rejects other file types and reports a catalog import error without opening admin', async () => {
+  await invoke('stop');
+  pickCatalog.mockResolvedValueOnce({ canceled: false, filePaths: [resolve('data.sql')] });
+  expect((await invoke('catalog:import')).ok).toBe(false);
+  expect(service.importCatalog).not.toHaveBeenCalled();
+  pickCatalog.mockResolvedValueOnce({ canceled: false, filePaths: [resolve('data.aicatalog')] });
+  service.importCatalog.mockRejectedValueOnce(new Error('已有资料'));
+  expect(await invoke('catalog:import')).toEqual({ ok: false, error: '已有资料' });
+  expect(windows).toHaveLength(2);
+  expect(windows[1].isDestroyed()).toBe(true);
+});
 
 it('runs from the tray without creating a renderer on Windows login and opens one on demand', async () => {
   vi.resetModules();

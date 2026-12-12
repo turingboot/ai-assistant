@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
@@ -34,9 +34,9 @@ beforeEach(async () => {
   const backendDir = join(dataDir, 'backend');
   paths = { dataDir, backendDir, node: join(dataDir, 'node'), chrome: join(dataDir, 'chrome'), pgDir: join(dataDir, 'pg') };
   await mkdir(join(backendDir, 'src'), { recursive: true });
-  await mkdir(join(backendDir, 'db'), { recursive: true });
+  await mkdir(join(backendDir, 'scripts'), { recursive: true });
   await writeFile(join(backendDir, 'package.json'), '{}');
-  for (const file of [paths.node, paths.chrome, join(backendDir, 'src/index.js'), join(backendDir, 'db/seed-data.sql')]) {
+  for (const file of [paths.node, paths.chrome, join(backendDir, 'src/index.js'), join(backendDir, 'scripts/import-catalog.js')]) {
     await writeFile(file, 'test');
   }
   spawn.mockImplementation(fakeChild);
@@ -52,6 +52,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.resetAllMocks();
   await rm(paths.dataDir, { recursive: true, force: true });
 });
@@ -85,22 +86,20 @@ describe('desktop service lifecycle', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it('retries interrupted imports, skips subsequent boots and initializes a replacement database', async () => {
-    run.mockRejectedValueOnce(new Error('interrupted seed'));
-    await expect(service.start(config)).rejects.toThrow('interrupted seed');
+  it('boots without a seed file or import process, including after database replacement', async () => {
     await service.start(config);
-    expect(run).toHaveBeenCalledTimes(2);
     await service.stop();
     const restarted = new DesktopService(paths, undefined, factory);
     await restarted.start(config);
-    expect(run).toHaveBeenCalledTimes(2);
     await restarted.stop();
     for (const identity of ['1000|16666', '2000|16666']) {
       database.identity = identity;
       await restarted.start(config);
       await restarted.stop();
     }
-    expect(run).toHaveBeenCalledTimes(4);
+    expect(run).not.toHaveBeenCalled();
+    expect(await readdir(paths.dataDir)).not.toContain('seed-complete');
+    expect(spawn).toHaveBeenCalledTimes(4);
   });
 
   it('reports database transitions, keeps the backend dependency check, and releases the handle after stop', async () => {
@@ -196,15 +195,99 @@ describe('desktop service lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('cleans up a failed seed import and redacts startup errors before returning them', async () => {
+  it('cleans up a failed database start and redacts errors before returning them', async () => {
     const runtimeEnv = { OPENAI_API_KEY: 'legacy-test-key' };
     const secrets = [config.apiKey, config.adminPassword, config.dbPassword, runtimeEnv.OPENAI_API_KEY];
-    run.mockRejectedValueOnce(new Error('seed failed ' + secrets.join(' ')));
-    await expect(service.start({ ...config, runtimeEnv })).rejects.toThrow('seed failed [redacted] [redacted] [redacted] [redacted]');
+    database.start.mockRejectedValueOnce(new Error('db failed ' + secrets.join(' ')));
+    await expect(service.start({ ...config, runtimeEnv })).rejects.toThrow('db failed [redacted] [redacted] [redacted] [redacted]');
     expect(service.state).toMatchObject({ phase: 'failed', database: 'stopped', whatsapp: 'stopped' });
     for (const value of secrets) expect(JSON.stringify(history)).not.toContain(value);
     expect(database.stop).toHaveBeenCalledOnce();
     expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('explicit desktop catalog import', () => {
+  const file = () => join(paths.dataDir, '我的 商品.AICATALOG');
+
+  it('uses the isolated database and bundled importer without Chrome or model credentials', async () => {
+    vi.stubEnv('FORCE_SEED', '1');
+    vi.stubEnv('DATABASE_URL', 'postgresql://external');
+    vi.stubEnv('API_KEY', 'inherited-secret');
+    await rm(paths.chrome);
+    run.mockResolvedValueOnce('migration\r\n已导入 15 个商品\r\n');
+    await service.importCatalog({ ...config, runtimeEnv: { MY_API_KEY: 'legacy-secret' } }, file());
+    expect(run).toHaveBeenCalledOnce();
+    const [command, args, options] = run.mock.calls[0];
+    expect(command).toBe(paths.node);
+    expect(args).toEqual([join(paths.backendDir, 'scripts', 'import-catalog.js'), file()]);
+    expect(options).toMatchObject({ cwd: paths.dataDir, env: {
+      APP_RESOURCE_DIR: paths.backendDir, DATABASE_URL: 'postgresql://example.invalid/test',
+      DOTENV_CONFIG_PATH: devNull, FORCE_SEED: '0',
+    } });
+    for (const value of [config.apiKey, config.adminPassword, 'inherited-secret', 'legacy-secret']) {
+      expect(JSON.stringify(options)).not.toContain(value);
+    }
+    expect(resolveChrome).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(availablePort).not.toHaveBeenCalled();
+    expect(database.stop).toHaveBeenCalledOnce();
+    expect(service.database).toBeUndefined();
+    expect(history.map(row => row.database)).toEqual(['starting', 'running', 'stopping', 'stopped']);
+    expect(history.slice(0, -1).every(row => row.phase === 'importing')).toBe(true);
+    expect(service.state).toMatchObject({ phase: 'stopped', message: '已导入 15 个商品', whatsapp: 'stopped' });
+  });
+
+  it('rejects invalid inputs and never imports into a running service', async () => {
+    await expect(service.importCatalog(undefined, file())).rejects.toThrow('保存配置');
+    for (const invalid of [undefined, 'not-absolute.aicatalog', join(paths.dataDir, 'unsafe.sql')]) {
+      await expect(service.importCatalog(config, invalid)).rejects.toThrow('.aicatalog');
+    }
+    expect(factory).not.toHaveBeenCalled();
+    await service.start(config);
+    await expect(service.importCatalog(config, file())).rejects.toThrow('停止服务');
+    expect(service.state.phase).toBe('running');
+    expect(run).not.toHaveBeenCalled();
+    await service.stop();
+  });
+
+  it('protects an in-flight transaction from overlapping import, start and stop requests', async () => {
+    const pending = Promise.withResolvers();
+    run.mockReturnValueOnce(pending.promise);
+    const importing = service.importCatalog(config, file());
+    await expect(service.importCatalog(config, file())).rejects.toThrow('停止服务');
+    await expect(service.start(config)).rejects.toThrow('正在导入');
+    await expect(service.stop()).rejects.toThrow('正在导入');
+    expect(database.stop).not.toHaveBeenCalled();
+    pending.resolve('完成');
+    await importing;
+    expect(factory).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+    expect(database.stop).toHaveBeenCalledOnce();
+  });
+
+  it('closes the database on errors, redacts secrets and allows retry', async () => {
+    run.mockRejectedValueOnce(new Error('node.exe 子进程退出 (1): 导入失败 ' + config.dbPassword + '\r\n'));
+    await expect(service.importCatalog(config, file())).rejects.toThrow('导入失败 [redacted]');
+    expect(JSON.stringify(history)).not.toContain(config.dbPassword);
+    expect(service.state).toMatchObject({ phase: 'failed', database: 'stopped', message: '导入失败 [redacted]' });
+    expect(database.stop).toHaveBeenCalledOnce();
+    await service.importCatalog(config, file());
+    expect(database.stop).toHaveBeenCalledTimes(2);
+    expect(service.state.phase).toBe('stopped');
+  });
+
+  it('retains a database with uncertain shutdown, reports committed data and requires a clean stop', async () => {
+    run.mockResolvedValueOnce('导入成功');
+    database.stop.mockRejectedValueOnce(new Error('timeout ' + config.dbPassword));
+    await expect(service.importCatalog(config, file())).rejects.toThrow(/导入成功.*停止.*timeout \[redacted\]/);
+    expect(service.state).toMatchObject({ phase: 'failed', database: 'unknown' });
+    expect(service.database).toBe(database);
+    await expect(service.importCatalog(config, file())).rejects.toThrow('停止服务');
+    expect(run).toHaveBeenCalledOnce();
+    await service.stop();
+    expect(service.database).toBeUndefined();
+    expect(database.stop).toHaveBeenCalledTimes(2);
   });
 });
 

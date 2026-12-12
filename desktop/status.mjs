@@ -19,6 +19,8 @@ export function serviceDisplay({ phase, database, whatsapp }, configured) {
       return { ...display, title: configured ? '等待启动' : '请先配置 AI' };
     case 'starting':
       return { ...display, title: '正在启动客服服务' };
+    case 'importing':
+      return { ...display, title: '正在导入资料包', backend: phases.stopped };
     case 'stopping':
       return { ...display, title: '正在停止服务' };
     case 'failed':

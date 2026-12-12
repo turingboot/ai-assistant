@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
+import { importCatalog, verifyCatalog } from '../../src/domain/postgres/catalogImport.ts';
 import { expect, it } from 'vitest';
 import { checkReleaseSeed, releaseSeed } from '../../scripts/desktop/release-seed.mjs';
 
@@ -51,7 +53,7 @@ it('fails closed on an unknown seed format', () => {
   expect(() => releaseSeed('INSERT INTO public.products DEFAULT VALUES;')).toThrow('Missing desktop catalog');
 });
 
-it('retains the current catalog, current prices and knowledge base in the desktop copy', async () => {
+it('retains catalog data only in the optional package and verifies the exact approved contents', async () => {
   const raw = await readFile(new URL('../../db/seed-data.sql', import.meta.url), 'utf8');
   const sql = releaseSeed(raw);
   for (const table of ['products', 'current_price_items', 'knowledge_documents', 'knowledge_chunks', 'faqs']) {
@@ -60,5 +62,23 @@ it('retains the current catalog, current prices and knowledge base in the deskto
     expect(rows).toBeGreaterThan(0);
     expect(sql.split(marker).length - 1).toBe(rows);
   }
-  expect(/public\."(?:messages|escalations|import_logs|product_description_task_items|price_review_batches)"/.test(sql)).toBe(false);
+  expect(/public\."(?:messages|escalations|import_logs|product_description_task_items|price_review_batches|settings|knowledge_vector_config|knowledge_index_queue)"/.test(sql)).toBe(false);
+  const archive = gzipSync(sql);
+  expect(verifyCatalog(archive).equals(Buffer.from(sql))).toBe(true);
+  const occupied = {
+    withTransaction: fn => fn({ query: async query => {
+      if (query.includes('LOCK TABLE')) return { rowCount: null };
+      if (query.startsWith('SET LOCAL')) return { rowCount: null };
+      if (query.startsWith('SELECT 1 WHERE')) return { rowCount: 1 };
+      throw new Error('A nonempty catalog must not be modified');
+    } }),
+  };
+  await expect(importCatalog(occupied, archive)).rejects.toThrow('本机已有');
+});
+
+it('rejects altered, incomplete or untrusted contents before executing database commands', async () => {
+  const db = { withTransaction: () => { throw new Error('Unexpected database access'); } };
+  for (const file of [Buffer.alloc(0), Buffer.from('invalid'), gzipSync('SELECT 1;'), gzipSync(product)]) {
+    await expect(importCatalog(db, file)).rejects.toThrow('资料包无效');
+  }
 });

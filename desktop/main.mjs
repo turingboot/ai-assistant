@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell, Tray } from 'electron';
 import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mergeSettings, publicSettings, readConfig, saveConfig } from './config.mjs';
 import { DesktopService } from './service.mjs';
@@ -66,7 +66,7 @@ function broadcast() {
 }
 function register(name, handler) {
   ipcMain.handle(`desktop:${name}`, async (event, ...args) => {
-    if (event.sender !== window?.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== setupUrl) throw new Error('不允许的调用来源');
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== setupUrl) throw new Error('不允许的调用来源');
     if (quitting && name !== 'state') return { ok: false, error: '正在退出应用，请稍候' };
     try { return { ok: true, value: await handler(...args) }; }
     catch (error) { return { ok: false, error: error.message }; }
@@ -140,6 +140,26 @@ async function main() {
     broadcast(); return status();
   }));
   register('start', () => enqueue(async () => { if (!config || configError) throw new Error(configError || '请先保存配置'); await service.start(config); return status(); }));
+  register('catalog:import', () => enqueue(async () => {
+    if (!config || configError) throw new Error(configError || '请先保存配置');
+    if (!['stopped', 'failed'].includes(service.state.phase) || service.database || service.child) {
+      throw new Error('请先停止服务再导入资料包');
+    }
+    // Only the native file picker may supply a path to the importer.
+    const parent = window;
+    if (quitting || !parent || parent.isDestroyed()) return status();
+    const { canceled, filePaths } = await dialog.showOpenDialog(parent, {
+      title: '导入资料包', buttonLabel: '导入', properties: ['openFile'],
+      filters: [{ name: 'AI Assistant 资料包', extensions: ['aicatalog'] }],
+    });
+    if (canceled || quitting || parent !== window || parent.isDestroyed()) return status();
+    const [filePath] = filePaths;
+    if (filePaths.length !== 1 || !isAbsolute(filePath) || extname(filePath).toLowerCase() !== '.aicatalog') {
+      throw new Error('请选择一个 .aicatalog 资料包');
+    }
+    await service.importCatalog(config, filePath);
+    return status();
+  }));
   // Do not enqueue cancellation behind the download it needs to interrupt.
   register('browser:cancel', () => service.cancelBrowserDownload());
   register('stop', () => enqueue(async () => { await service.stop(); return status(); }));

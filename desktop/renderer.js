@@ -48,9 +48,12 @@ function updateSettings() {
     || textSettings.some(name => fields[name].value !== (saved[name] || '')));
   $('discard').hidden = !editable || !dirty;
   $('start').disabled = !editable || !saved || !!dirty;
+  $('import-catalog').disabled = !editable || !saved || !!dirty || current.database !== 'stopped';
+  $('import-label').textContent = current.phase === 'importing' ? '正在导入…' : '导入资料包';
   $('settings-hint').textContent = !saved && current.phase === 'failed' ? '请先恢复本机配置'
+    : current.phase === 'importing' ? '导入期间请勿关闭应用'
     : !['stopped', 'failed'].includes(current.phase) ? '停止服务后可修改配置'
-    : dirty ? '请先保存或撤销修改，再启动服务' : '密钥由操作系统加密保存在本机';
+    : dirty ? '请先保存或撤销修改，再启动服务或导入资料包' : '密钥由操作系统加密保存在本机';
   const url = URL.parse(fields.baseUrl.value);
   const changed = saved?.hasApiKey && url && url.origin !== URL.parse(saved.baseUrl)?.origin;
   $('clear-key').hidden = !saved?.hasApiKey || !editable;
@@ -93,7 +96,7 @@ function render(state) {
   const locked = busy || state.update.phase === 'installing';
   $('phase').textContent = display.title;
   $('message').textContent = needsSetup
-    ? '填写模型名称和 API 地址，保存配置后启动服务，再用手机扫码登录 WhatsApp。'
+    ? '填写模型名称和 API 地址。保存配置后可先导入资料包，也可直接启动服务。'
     : state.message;
   component('database', display.database, state.database);
   component('backend', display.backend, phase);
@@ -104,10 +107,13 @@ function render(state) {
   $('start').hidden = !idle || configError;
   $('cancel-browser').hidden = $('cancel-browser').disabled = !state.preparingBrowser;
   $('start').textContent = phase === 'failed' ? '重新启动' : '启动服务';
-  for (const id of ['admin', 'restart', 'stop']) {
+  for (const id of ['admin', 'restart']) {
     $(id).hidden = !running;
     $(id).disabled = !running || locked;
   }
+  const canStop = running || (phase === 'failed' && state.database !== 'stopped');
+  $('stop').hidden = !canStop;
+  $('stop').disabled = !canStop || locked;
   $('admin').classList.toggle('primary', !display.recovery);
   $('restart').classList.toggle('primary', !!display.recovery);
   $('install-update').disabled ||= busy || (!idle && !running);
@@ -152,10 +158,11 @@ form.addEventListener('submit', event => {
     const state = await invoke(() => window.assistant.save(input));
     fillSettings(state.settings);
     render(state);
-    notice('配置已保存，可以启动服务了。');
+    notice('配置已保存。可以导入资料包或直接启动服务。');
   }, true);
 });
 bind('start', () => invoke(() => window.assistant.start()), true);
+bind('import-catalog', () => invoke(() => window.assistant.importCatalog()), true);
 bind('cancel-browser', () => invoke(() => window.assistant.cancelBrowserDownload()));
 bind('stop', () => invoke(() => window.assistant.stop()), true);
 bind('restart', () => {

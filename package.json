@@ -27,6 +27,7 @@
     "deploy:local:status": "bash scripts/deploy-local.sh --status",
     "deploy:local:down": "bash scripts/deploy-local.sh --down",
     "desktop:prepare": "node scripts/desktop/prepare.mjs",
+    "desktop:catalog": "node scripts/desktop/build-catalog.mjs",
     "desktop:dev": "node scripts/desktop/start.mjs",
     "desktop:vendor:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop/vendor-windows.ps1",
     "desktop:package:windows": "electron-builder --config desktop/electron-builder.yml --win --x64 --publish never",

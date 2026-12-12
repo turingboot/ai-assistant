@@ -28,3 +28,4 @@ eval-runs/
 
 # Private desktop installer profile (contains the owner's API credentials)
 bootstrap.json
+*.aicatalog

@@ -7,6 +7,6 @@
     "sourceMap": false,
     "declaration": false
   },
-  "include": ["src/**/*", "scripts/load-seed.ts"],
+  "include": ["src/**/*", "scripts/import-catalog.ts"],
   "exclude": ["src/admin-ui/**/*", "test/**/*"]
 }

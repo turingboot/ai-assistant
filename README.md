@@ -35,7 +35,7 @@ Meta 验签后仍返回 HTTP 200。服务把入站消息、退订或转人工等
 
 Windows 本机部署：安装 Node.js、Docker Desktop 和 Chrome 后，双击根目录 `start-windows.cmd`。首次生成配置，再次启动时自动使用 `db/seed-data.sql` 初始化数据库，并运行后台与本地扫码通道；已有商品时跳过 seed。完整步骤见 [Windows 部署说明](docs/WINDOWS-DEPLOY.md)。
 
-Windows 桌面安装器内置 Node.js、数据库和预置资料。WhatsApp 优先使用系统 Chrome，缺失时按需下载。安装后在本机填写模型配置。使用与构建步骤见 [Windows 安装包说明](docs/WINDOWS-INSTALLER.md)。
+Windows 桌面安装器内置 Node.js 和 PostgreSQL。全新安装从空业务库开始，升级保留已有数据。保存本机配置后，可以直接启动，也可以在停止服务时点击「导入资料包」载入单独提供的 `.aicatalog` 文件。WhatsApp 优先使用系统 Chrome，缺失时按需下载。使用与构建步骤见 [Windows 安装包说明](docs/WINDOWS-INSTALLER.md)。
 
 ## AI 导入助手
 
