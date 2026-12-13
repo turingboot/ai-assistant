@@ -167,8 +167,8 @@ it('rejects other file types and reports a catalog import error without opening 
   expect((await invoke('catalog:import')).ok).toBe(false);
   expect(service.importCatalog).not.toHaveBeenCalled();
   pickCatalog.mockResolvedValueOnce({ canceled: false, filePaths: [resolve('data.aicatalog')] });
-  service.importCatalog.mockRejectedValueOnce(new Error('已有资料'));
-  expect(await invoke('catalog:import')).toEqual({ ok: false, error: '已有资料' });
+  service.importCatalog.mockRejectedValueOnce(new Error('资料包无效'));
+  expect(await invoke('catalog:import')).toEqual({ ok: false, error: '资料包无效' });
   expect(windows).toHaveLength(2);
   expect(windows[1].isDestroyed()).toBe(true);
 });

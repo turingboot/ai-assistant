@@ -65,15 +65,27 @@ it('retains catalog data only in the optional package and verifies the exact app
   expect(/public\."(?:messages|escalations|import_logs|product_description_task_items|price_review_batches|settings|knowledge_vector_config|knowledge_index_queue)"/.test(sql)).toBe(false);
   const archive = gzipSync(sql);
   expect(verifyCatalog(archive).equals(Buffer.from(sql))).toBe(true);
+});
+
+it('skips an occupied catalog without executing the archive or reporting a failure', async () => {
+  const raw = await readFile(new URL('../../db/seed-data.sql', import.meta.url), 'utf8');
+  const archive = gzipSync(releaseSeed(raw));
+  let locked = false;
   const occupied = {
     withTransaction: fn => fn({ query: async query => {
-      if (query.includes('LOCK TABLE')) return { rowCount: null };
+      if (query.startsWith('LOCK TABLE')) {
+        locked = true;
+        return { rowCount: null };
+      }
       if (query.startsWith('SET LOCAL')) return { rowCount: null };
-      if (query.startsWith('SELECT 1 WHERE')) return { rowCount: 1 };
+      if (query.startsWith('SELECT 1 WHERE')) {
+        expect(locked).toBe(true);
+        return { rowCount: 1 };
+      }
       throw new Error('A nonempty catalog must not be modified');
     } }),
   };
-  await expect(importCatalog(occupied, archive)).rejects.toThrow('本机已有');
+  await expect(importCatalog(occupied, archive)).resolves.toEqual({ status: 'skipped' });
 });
 
 it('rejects altered, incomplete or untrusted contents before executing database commands', async () => {

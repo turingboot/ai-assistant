@@ -29,28 +29,32 @@ export interface CatalogCounts {
   faqs: number;
 }
 
-export async function importCatalog(db: Database, archive: Buffer): Promise<CatalogCounts> {
+export type CatalogImportResult =
+  | { status: "skipped" }
+  | { status: "imported"; counts: CatalogCounts };
+
+export async function importCatalog(db: Database, archive: Buffer): Promise<CatalogImportResult> {
   const sql = verifyCatalog(archive).toString("utf8");
-  return db.withTransaction(async (client) => {
+  return db.withTransaction<CatalogImportResult>(async (client) => {
     await client.query("SET LOCAL lock_timeout = '5s'");
     await client.query(`LOCK TABLE public.products, public.price_source_pdfs, public.price_rules,
       public.price_versions, public.current_price_items, public.knowledge_documents, public.faqs
       IN SHARE ROW EXCLUSIVE MODE`);
-    const counts = async () => (await client.query<CatalogCounts>(`SELECT
-      (SELECT count(*)::int FROM public.products) AS products,
-      (SELECT count(*)::int FROM public.current_price_items) AS prices,
-      (SELECT count(*)::int FROM public.knowledge_documents) AS documents,
-      (SELECT count(*)::int FROM public.faqs) AS faqs`)).rows[0]!;
+    // Check under the import lock so a second request sees the first one's committed rows.
     const occupied = (await client.query(`SELECT 1 WHERE EXISTS (SELECT FROM public.products)
       OR EXISTS (SELECT FROM public.price_source_pdfs) OR EXISTS (SELECT FROM public.price_rules)
       OR EXISTS (SELECT FROM public.price_versions) OR EXISTS (SELECT FROM public.current_price_items)
       OR EXISTS (SELECT FROM public.knowledge_documents) OR EXISTS (SELECT FROM public.faqs)`)).rowCount;
-    if (occupied) throw new CatalogError("本机已有商品、价格、知识库或 FAQ，已取消导入，原有资料未改动。");
+    if (occupied) return { status: "skipped" };
     await client.query(sql);
-    const result = await counts();
-    if (!result.products || !result.prices || !result.documents || !result.faqs) {
+    const counts = (await client.query<CatalogCounts>(`SELECT
+      (SELECT count(*)::int FROM public.products) AS products,
+      (SELECT count(*)::int FROM public.current_price_items) AS prices,
+      (SELECT count(*)::int FROM public.knowledge_documents) AS documents,
+      (SELECT count(*)::int FROM public.faqs) AS faqs`)).rows[0]!;
+    if (!counts.products || !counts.prices || !counts.documents || !counts.faqs) {
       throw new CatalogError("资料包内容不完整，已回滚。");
     }
-    return result;
+    return { status: "imported", counts };
   });
 }

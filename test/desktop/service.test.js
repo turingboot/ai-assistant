@@ -238,6 +238,19 @@ describe('explicit desktop catalog import', () => {
     expect(service.state).toMatchObject({ phase: 'stopped', message: '已导入 15 个商品', whatsapp: 'stopped' });
   });
 
+  it('returns to stopped after skipping an occupied catalog and allows an immediate start', async () => {
+    const message = '本机已有资料，已自动跳过导入。原有资料已保留，可直接启动服务。';
+    run.mockResolvedValueOnce(message + '\r\n');
+    await service.importCatalog(config, file());
+    expect(service.state).toMatchObject({ phase: 'stopped', database: 'stopped', message });
+    expect(history.some(row => row.phase === 'failed')).toBe(false);
+    expect(database.stop).toHaveBeenCalledOnce();
+    await service.start(config);
+    expect(service.state.phase).toBe('running');
+    expect(run).toHaveBeenCalledOnce();
+    await service.stop();
+  });
+
   it('rejects invalid inputs and never imports into a running service', async () => {
     await expect(service.importCatalog(undefined, file())).rejects.toThrow('保存配置');
     for (const invalid of [undefined, 'not-absolute.aicatalog', join(paths.dataDir, 'unsafe.sql')]) {

@@ -25,8 +25,13 @@ try {
   if (!process.env.DATABASE_URL) throw new CatalogError("本地数据库未启动。");
   const db = await createPostgresDb(process.env.DATABASE_URL);
   try {
-    const { products, prices, documents, faqs } = await importCatalog(db, archive);
-    console.log(`已导入 ${products} 个商品、${prices} 条当前价格、${documents} 份知识文档及 ${faqs} 条 FAQ。`);
+    const result = await importCatalog(db, archive);
+    if (result.status === "skipped") {
+      console.log("本机已有资料，已自动跳过导入。原有资料已保留，可直接启动服务。");
+    } else {
+      const { products, prices, documents, faqs } = result.counts;
+      console.log(`已导入 ${products} 个商品、${prices} 条当前价格、${documents} 份知识文档及 ${faqs} 条 FAQ。`);
+    }
   } finally {
     await db.close();
   }
