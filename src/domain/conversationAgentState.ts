@@ -9,7 +9,8 @@ export interface SelectedProductState {
 export interface ConversationProductFocus {
   product: SelectedProductState;
   quote?: {
-    quantity: number;
+    quantity?: number;
+    variant?: string;
   };
   quality?: {
     batchNo: string;
@@ -36,6 +37,7 @@ export interface SelectionEvidence {
   product: SelectedProductState;
   scope: SelectionEvidenceScope;
   quantity?: number;
+  variant?: string;
   batchNo?: string;
 }
 
@@ -68,11 +70,13 @@ export function normalizeSelectionEvidence(value: unknown): SelectionEvidence | 
     : undefined;
   if (!product || !scope) return undefined;
   const quantity = scope === "quote" ? positiveNumber(raw.quantity) : undefined;
+  const variant = scope === "quote" ? nonEmptyString(raw.variant) : undefined;
   const batchNo = scope === "quality" ? nonEmptyString(raw.batchNo) : undefined;
   return {
     product,
     scope,
     ...(quantity !== undefined ? { quantity } : {}),
+    ...(variant ? { variant } : {}),
     ...(batchNo ? { batchNo } : {}),
   };
 }
@@ -111,11 +115,21 @@ export function reduceConversationAgentState(
     ...(sameProduct && current.focus?.quality ? { quality: current.focus.quality } : {}),
   };
 
-  const quantities = uniqueNumbers(evidence
-    .filter((value) => value.scope === "quote")
+  const quoteEvidence = evidence.filter((value) => value.scope === "quote");
+  const quantities = uniqueNumbers(quoteEvidence
     .map((value) => value.quantity)
     .filter((value): value is number => value !== undefined));
-  if (quantities.length === 1) next.quote = { quantity: quantities[0]! };
+  const variants = uniqueStrings(quoteEvidence
+    .map((value) => value.variant)
+    .filter((value): value is string => value !== undefined));
+  if (quantities.length === 1 || variants.length === 1) {
+    const mergedQuantity = quantities.length === 1 ? quantities[0]! : next.quote?.quantity;
+    const mergedVariant = variants.length === 1 ? variants[0]! : next.quote?.variant;
+    next.quote = {
+      ...(mergedQuantity !== undefined ? { quantity: mergedQuantity } : {}),
+      ...(mergedVariant ? { variant: mergedVariant } : {}),
+    };
+  }
 
   const batches = uniqueStrings(evidence
     .filter((value) => value.scope === "quality")
@@ -151,8 +165,11 @@ export function formatConversationAgentState(stateValue: ConversationAgentState)
     state.focus.product.specification
       ? `Focused specification: ${state.focus.product.specification}`
       : undefined,
-    state.focus.quote
+    state.focus.quote?.quantity !== undefined
       ? `Last quote quantity for this product: ${state.focus.quote.quantity}`
+      : undefined,
+    state.focus.quote?.variant
+      ? `Last quote special packaging/variant for this product: ${state.focus.quote.variant}`
       : undefined,
     state.focus.quality
       ? `Last quality-report batch for this product: ${state.focus.quality.batchNo}`
@@ -174,10 +191,18 @@ function normalizeFocus(value: unknown): ConversationProductFocus | undefined {
     ? raw.quality as Record<string, unknown>
     : undefined;
   const quantity = positiveNumber(quoteRaw?.quantity);
+  const variant = nonEmptyString(quoteRaw?.variant);
   const batchNo = nonEmptyString(qualityRaw?.batchNo);
   return {
     product,
-    ...(quantity !== undefined ? { quote: { quantity } } : {}),
+    ...(quantity !== undefined || variant
+      ? {
+          quote: {
+            ...(quantity !== undefined ? { quantity } : {}),
+            ...(variant ? { variant } : {}),
+          },
+        }
+      : {}),
     ...(batchNo ? { quality: { batchNo } } : {}),
     updatedAt,
   };

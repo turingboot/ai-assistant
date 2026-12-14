@@ -38,6 +38,21 @@ import type { EmbeddingProvider } from "../../domain/embeddings.js";
 import type { AsyncSemanticIndex } from "../../domain/postgres/semanticIndex.js";
 import { recordEscalation } from "../../domain/postgres/escalations.js";
 import { getPublishedPrices } from "../../domain/postgres/priceVersions.js";
+import {
+  formatPricingVariantPolicy,
+  formatVariantTierLine,
+  matchPricingVariantInText,
+  variantAppliesToProduct,
+  type PricingVariant,
+  type VariantQuantityUnit,
+} from "../../domain/pricingVariants.js";
+import {
+  deriveProductVariantTiers,
+  findPricingVariantInText,
+  listPricingVariants,
+  quoteForProductVariant,
+  resolvePricingVariant,
+} from "../../domain/postgres/pricingVariants.js";
 import type { BrainTool } from "../agent.js";
 import { CUSTOMER_SKILL_NAMES, formatLoadSkillResult } from "../skills/loader.js";
 
@@ -72,7 +87,7 @@ const selectionDetails = (selectionEvidence?: SelectionEvidence): ConversationSt
 function productSelectionEvidence(
   product: Product,
   scope: SelectionEvidenceScope,
-  options: { quantity?: number; batchNo?: string } = {},
+  options: { quantity?: number; variant?: string; batchNo?: string } = {},
 ): SelectionEvidence {
   return {
     product: {
@@ -84,6 +99,9 @@ function productSelectionEvidence(
     ...(scope === "quote" && options.quantity !== undefined
       && Number.isFinite(options.quantity) && options.quantity > 0
       ? { quantity: options.quantity }
+      : {}),
+    ...(scope === "quote" && options.variant?.trim()
+      ? { variant: options.variant.trim() }
       : {}),
     ...(scope === "quality" && options.batchNo?.trim()
       ? { batchNo: options.batchNo.trim() }
@@ -124,6 +142,7 @@ function uniqueSelectionEvidence(
 
 const NO_VERIFIED_EVIDENCE = "[NO_VERIFIED_EVIDENCE]";
 const SHIPPING_POLICY_PATTERN = /shipping|ship|delivery|freight|postage|free\s+shipping|运费|包邮|发货|配送|env[ií]o|entrega/iu;
+const VARIANT_POLICY_PATTERN = /特殊规格|特殊包装|卡式瓶|双腔|液体|包装|起订|起定|moq|cartridge|dual[\s-]?chamber|liquid|packaging|pack\s*size|vials?|special\s+(?:spec|pack|format|variant)|倍数|倍率/iu;
 const CATEGORY_SEMANTIC_FAMILY_LIMIT = 50;
 const CATALOG_OVERVIEW_FAMILY_LIMIT = 36;
 const CATALOG_OVERVIEW_DESCRIPTION_LIMIT = 480;
@@ -341,19 +360,26 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       // merges family-diverse semantic candidates, which the model must still
       // qualify from Description evidence.
       const catalog = params.category_search ? await listProducts(db) : undefined;
-      let hits = await searchProductsByKeyword(db, params.query, catalog?.length, {
+      let searchQuery = params.query;
+      let matchedVariantNote: string | undefined;
+      const variantMatch = await findPricingVariantInText(db, searchQuery);
+      if (variantMatch.status === "unique") {
+        matchedVariantNote = `[INTERNAL note: Detected special packaging/variant "${variantMatch.variant.name}" (${variantMatch.variant.packSize} ${variantMatch.variant.pieceUnitLabel}/${variantMatch.variant.packUnitLabel}, MOQ ${variantMatch.variant.moqPieces} ${variantMatch.variant.pieceUnitLabel}). Call get_quote with variant="${variantMatch.variant.name}" to obtain exact prices; never calculate multiplied prices yourself.]`;
+        if (variantMatch.strippedText) searchQuery = variantMatch.strippedText;
+      }
+      let hits = await searchProductsByKeyword(db, searchQuery, catalog?.length, {
         categorySearch: params.category_search,
       });
       if (hits.length === 0) {
         // 关键词要求整串落在同一字段里,「产品名 + 规格」天然跨字段。
         // 与 get_quote 共用同一个解析器,两个工具不会再给出互相矛盾的结论。
-        const resolution = await resolveProduct(db, params.query);
+        const resolution = await resolveProduct(db, searchQuery);
         if (resolution.status === "unique") hits = [resolution.product];
         else if (resolution.status === "ambiguous") hits = resolution.candidates;
       }
       if (semanticSearch && (params.category_search || hits.length === 0)) {
         try {
-          const [embedding] = await semanticSearch.provider.embed([params.query]);
+          const [embedding] = await semanticSearch.provider.embed([searchQuery]);
           if (embedding) {
             const semanticHits = await searchProductsBySemantic(
               db,
@@ -373,6 +399,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         hits = await expandProductFamilies(db, hits, catalog?.length ?? undefined);
       }
       if (hits.length > 0) return text([
+        matchedVariantNote,
         params.category_search
           ? "[INTERNAL category-family candidates aggregated from catalog descriptions. Examine every family below. Keep a family only when its Description directly supports the customer's requested category/need/effect. Catalog variants are verified members of that family, but semantic proximity alone is not proof of category relevance.]"
           : params.include_family_variants
@@ -382,7 +409,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
           `- ${p.code} ${p.name}${p.spec ? ` (${p.spec})` : ""}`,
           p.description ? `  Description: ${p.description}` : null,
         ].filter((line): line is string => line !== null).join("\n"))),
-      ].join("\n"));
+      ].filter((line): line is string => Boolean(line)).join("\n"));
 
       const publishedPrices = await getPublishedPrices(db, params.query);
       if (publishedPrices.length > 0) {
@@ -604,6 +631,26 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         }
         if (documents.status === "ok") documents = { status: "empty", hits: [] };
       }
+      const activeVariants = await listPricingVariants(db, { status: "active" });
+      const combinedQuery = terms.join(" ");
+      let variantPolicyBlock = "";
+      if (activeVariants.length > 0 && combinedQuery) {
+        const directMatch = matchPricingVariantInText(combinedQuery, activeVariants);
+        const matchedVariants: PricingVariant[] = directMatch.status === "unique"
+          ? [directMatch.variant]
+          : directMatch.status === "ambiguous"
+            ? directMatch.candidates
+            : VARIANT_POLICY_PATTERN.test(combinedQuery)
+              ? activeVariants
+              : [];
+        if (matchedVariants.length > 0) {
+          variantPolicyBlock = [
+            "Special Packaging & Pricing Rules:",
+            ...matchedVariants.map((variant) => formatPricingVariantPolicy(variant)),
+            "[WARNING: relative multipliers above are policy rules only. Call get_quote with the product and variant to obtain exact customer-facing unit prices and totals; never calculate currency amounts yourself.]",
+          ].join("\n\n");
+        }
+      }
       if (hits.length > 0) {
         // FAQ is an operator-managed policy source. Only a non-product FAQ
         // about shipping may authorize a monetary policy threshold; catalog
@@ -611,16 +658,23 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         const authorizedPolicyAmounts = hits
           .filter((faq) => !faq.productCode && SHIPPING_POLICY_PATTERN.test(`${faq.question}\n${faq.answer}`))
           .flatMap((faq) => extractQuotedAmounts([faq.answer]));
-        return text(hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n"), {
+        const faqText = hits.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join("\n\n");
+        return text(variantPolicyBlock ? `${faqText}\n\n${variantPolicyBlock}` : faqText, {
           prices: authorizedPolicyAmounts.map((price) => ({ ...price, kind: "shipping" })),
         });
       }
       if (documents.status === "empty" || documents.status === "low_confidence") {
+        if (variantPolicyBlock) {
+          return text(variantPolicyBlock);
+        }
         return text(
           "[INTERNAL retrieval result: no verifiable material. Never mention FAQ, knowledge base, retrieval or hits to the customer, and do not invent business facts. Say politely that no accurate matching information is available yet, then ask for one useful product, order, or document detail. Do not escalate or promise colleague follow-up.]",
         );
       }
       if (documents.status === "conflict") {
+        if (variantPolicyBlock) {
+          return text(variantPolicyBlock);
+        }
         return text("[INTERNAL retrieval result: sources disagree and need confirmation. Do not pick either answer. Say politely that no accurate matching information is available yet, then ask for one useful product, order, or document detail. Do not escalate or promise colleague follow-up.]");
       }
       const priceWarning = documents.hits.some((d) => /\$\s*\d+(?:\.\d+)?/u.test(d.content))
@@ -628,6 +682,7 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
         : "";
       const blocks = [
         ...documents.hits.map((d) => `Source: ${d.title} [document ${d.documentId}]\n${d.content}`),
+        ...(variantPolicyBlock ? [variantPolicyBlock] : []),
       ];
       // General knowledge imports are also the policy source. Only a retrieved
       // shipping-policy passage may authorize its own monetary threshold.
@@ -663,19 +718,66 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
   const getQuote = defineTool({
     name: "get_quote",
     label: "Get published quote",
-    description: "Sole source of customer-facing prices. Query by SKU, product name, or spec; optional quantity for tier totals. When quantity is supplied and a quote succeeds, the customer-facing reply must state both the returned unit price and total, including when the customer asks for only one amount.",
+    description: "Sole source of customer-facing prices. Query by SKU, product name, or spec; optional variant for special packaging rules (e.g. 双腔卡式瓶, 液体卡式瓶), optional quantity and quantity_unit ('piece' or 'pack') for tier totals. When quantity is supplied and a quote succeeds, the customer-facing reply must state both the returned unit price and total, including when the customer asks for only one amount.",
     parameters: Type.Object({
-      query: Type.Optional(Type.String({ description: "SKU, product name or specification given by the customer" })),
+      query: Type.Optional(Type.String({ description: "SKU, product name, specification, or special packaging variant given by the customer" })),
       product_code: Type.Optional(Type.String({ description: "Legacy product code; prefer query for new calls" })),
-      quantity: Type.Optional(Type.Number({ description: "Legacy quantity for tier totals" })),
+      quantity: Type.Optional(Type.Number({ description: "Quantity for tier totals" })),
+      variant: Type.Optional(Type.String({ description: "Optional special packaging/variant name (e.g. 双腔卡式瓶 or 液体卡式瓶)" })),
+      quantity_unit: Type.Optional(Type.String({
+        enum: ["piece", "pack"],
+        description: "For special variants: 'piece' for individual units (e.g. 100 vials/支) or 'pack' for packs/sets (e.g. 1 set/组). Defaults to 'piece' for special variants.",
+      })),
     }),
     execute: async (_id, params) => {
-      const query = params.query ?? params.product_code ?? "";
+      const rawQuery = params.query ?? params.product_code ?? "";
+      let selectedVariant: PricingVariant | undefined;
+      let productQuery = rawQuery;
+
+      if (params.variant?.trim()) {
+        const match = await resolvePricingVariant(db, params.variant);
+        if (match.status === "ambiguous") {
+          return text(
+            `[INTERNAL required next reply: Multiple special packaging variants matched. Show these options and ask the customer which single one they want to quote first; do not quote multiple variants in one reply.]\n${match.candidates
+              .map((candidate) => `- ${candidate.name} (${candidate.packSize} ${candidate.pieceUnitLabel}/${candidate.packUnitLabel}, MOQ ${candidate.moqPieces} ${candidate.pieceUnitLabel})`)
+              .join("\n")}`,
+          );
+        }
+        if (match.status === "none") {
+          const active = await listPricingVariants(db, { status: "active" });
+          const available = active.length > 0
+            ? `\nAvailable active special variants:\n${active.map((item) => `- ${item.name} (${item.packSize} ${item.pieceUnitLabel}/${item.packUnitLabel}, MOQ ${item.moqPieces} ${item.pieceUnitLabel})`).join("\n")}`
+            : "";
+          return text(`[INTERNAL no active special packaging variant matched "${params.variant}". Do not invent prices; clarify the requested packaging or quote the standard catalog option.]${available}`);
+        }
+        selectedVariant = match.variant;
+      } else if (rawQuery.trim()) {
+        const match = await findPricingVariantInText(db, rawQuery);
+        if (match.status === "ambiguous") {
+          return text(
+            `[INTERNAL required next reply: Multiple special packaging variants were mentioned. Quote only one option per reply; list these options and ask which one the customer wants quoted first.]\n${match.candidates
+              .map((candidate) => `- ${candidate.name} (${candidate.packSize} ${candidate.pieceUnitLabel}/${candidate.packUnitLabel}, MOQ ${candidate.moqPieces} ${candidate.pieceUnitLabel})`)
+              .join("\n")}`,
+          );
+        }
+        if (match.status === "unique") {
+          selectedVariant = match.variant;
+          productQuery = match.strippedText;
+        }
+      }
+
+      if (selectedVariant && !params.product_code?.trim() && !productQuery.trim()) {
+        return text([
+          "[INTERNAL note: The customer asked about this special packaging variant without naming a specific product/SKU yet. Explain its packaging, MOQ, and relative pricing rule without inventing any concrete dollar amount, and ask which product or specification they want to quote.]",
+          formatPricingVariantPolicy(selectedVariant),
+        ].join("\n\n"));
+      }
+
       // product_code 优先当货号用;查不到再退回按整句解析,兼容模型把整句塞进 product_code
       const byCode = params.product_code ? await getProductByCode(db, params.product_code) : undefined;
       const resolution: ProductResolution = byCode
         ? { status: "unique", product: byCode }
-        : await resolveProduct(db, query);
+        : await resolveProduct(db, productQuery || rawQuery);
 
       if (resolution.status === "ambiguous") {
         return text(
@@ -692,6 +794,116 @@ export function createCustomerTools(ctx: CustomerToolContext): BrainTool[] {
       }
 
       const product = resolution.product;
+
+      if (selectedVariant) {
+        if (!variantAppliesToProduct(selectedVariant, product.code)) {
+          return text(
+            `Special packaging "${selectedVariant.name}" is not available for ${product.code} (${product.name}); cannot quote this variant. Do not invent a price; tell the customer politely and offer the standard specification if helpful.`,
+            selectionDetails(productSelectionEvidence(product, "product")),
+          );
+        }
+        const unit: VariantQuantityUnit = params.quantity_unit === "pack" ? "pack" : "piece";
+        if (params.quantity !== undefined) {
+          const result = await quoteForProductVariant(db, product.code, selectedVariant, params.quantity, unit);
+          const quoteDetails = selectionDetails(productSelectionEvidence(product, "quote", {
+            quantity: result.status === "ok" ? result.qtyPieces : params.quantity,
+            variant: selectedVariant.name,
+          }));
+          switch (result.status) {
+            case "ok": {
+              const unitPackContext = { productCode: product.code, quantity: result.qtyPacks, currency: result.currency };
+              const unitPieceContext = { productCode: product.code, quantity: result.qtyPieces, currency: result.currency };
+              const prices: AuthorizedPrice[] = [
+                { ...unitPackContext, kind: "unit", minor: result.unitPackMinor },
+                { ...unitPieceContext, kind: "unit", minor: result.unitPackMinor },
+                ...(result.unitPieceMinor !== null
+                  ? [
+                      { ...unitPieceContext, kind: "unit" as const, minor: result.unitPieceMinor },
+                      { ...unitPackContext, kind: "unit" as const, minor: result.unitPieceMinor },
+                    ]
+                  : []),
+                { ...unitPackContext, kind: "total", minor: result.totalMinor },
+                { ...unitPieceContext, kind: "total", minor: result.totalMinor },
+              ];
+              return text([
+                "[INTERNAL exact-quantity quote response contract: state both Unit price and Total in the customer-facing reply. Do not omit either field even when the customer asks for only one amount.]",
+                `Product code: ${product.code}`,
+                `Product: ${product.name}${product.spec ? ` (${product.spec})` : ""}`,
+                `Special packaging/variant: ${selectedVariant.name} (${selectedVariant.packSize} ${selectedVariant.pieceUnitLabel}/${selectedVariant.packUnitLabel}, MOQ ${selectedVariant.moqPieces} ${selectedVariant.pieceUnitLabel})`,
+                `Quantity: ${result.qtyPacks} ${selectedVariant.packUnitLabel} (${result.qtyPieces} ${selectedVariant.pieceUnitLabel})`,
+                `Unit price: ${formatMinor(result.unitPackMinor)} ${result.currency}/${selectedVariant.packUnitLabel}${result.unitPieceMinor !== null ? ` (${formatMinor(result.unitPieceMinor)} ${result.currency}/${selectedVariant.pieceUnitLabel})` : ""}`,
+                `Total: ${formatMinor(result.totalMinor)} ${result.currency}`,
+              ].join("\n"), {
+                ...quoteDetails,
+                prices,
+              });
+            }
+            case "below_moq": {
+              const packHint = unit === "piece" && params.quantity > 0 && params.quantity < result.packSize
+                ? `\n[INTERNAL note: quantity=${params.quantity} was interpreted as ${params.quantity} ${result.pieceUnitLabel} (piece). If the customer actually meant ${params.quantity} ${result.packUnitLabel} (${params.quantity * result.packSize} ${result.pieceUnitLabel}), call get_quote again with quantity_unit="pack".]`
+                : "";
+              return text(
+                `MOQ for ${product.code} (${selectedVariant.name}) is ${result.moqPieces} ${result.pieceUnitLabel} (${result.moqPacks} ${result.packUnitLabel}, sold in ${result.packSize} ${result.pieceUnitLabel}/${result.packUnitLabel}); the requested quantity (${result.qtyPieces} ${result.pieceUnitLabel}) is below MOQ, so no quote can be given.${packHint}`,
+                quoteDetails,
+              );
+            }
+            case "invalid_pack_multiple": {
+              const nextValid = Math.ceil(result.qtyPieces / result.packSize) * result.packSize;
+              const prevValid = Math.max(result.moqPieces, Math.floor(result.qtyPieces / result.packSize) * result.packSize);
+              return text(
+                `${selectedVariant.name} is packed as ${result.packSize} ${result.pieceUnitLabel}/${result.packUnitLabel} (MOQ ${result.moqPieces} ${result.pieceUnitLabel}). Quantity ${result.qtyPieces} ${result.pieceUnitLabel} is not a multiple of ${result.packSize}; ask the customer to choose a valid multiple such as ${prevValid} or ${nextValid} ${result.pieceUnitLabel}.`,
+                quoteDetails,
+              );
+            }
+            case "product_not_found":
+              return text(`No product found with code ${result.code}; cannot quote.`);
+            case "variant_not_applicable":
+              return text(`Special packaging "${selectedVariant.name}" is not available for ${product.code}; cannot quote.`);
+            case "no_rule":
+              return text(`No price rule covers ${result.qtyPieces} ${selectedVariant.pieceUnitLabel} (${result.qtyPacks} ${selectedVariant.packUnitLabel}) for ${product.code} (${selectedVariant.name}); cannot quote.`, quoteDetails);
+            case "invalid_qty":
+              return text("Invalid quantity; cannot quote. Ask the customer for the exact number of pieces or packs.");
+          }
+        }
+
+        const { tiers } = await deriveProductVariantTiers(db, product.id, product.code, selectedVariant);
+        const quoteDetails = selectionDetails(productSelectionEvidence(product, "quote", { variant: selectedVariant.name }));
+        if (tiers.length === 0) {
+          return text(`No price rule is configured for ${product.code} (${selectedVariant.name}); cannot quote. Do not escalate. Say politely that an accurate matching price is not available yet and ask for the exact specification if needed.`, quoteDetails);
+        }
+        const prices: AuthorizedPrice[] = tiers.flatMap((tier) => [
+          {
+            productCode: product.code, kind: "unit" as const, currency: tier.currency, minor: tier.unitPackMinor,
+            tier: { minQty: tier.minPacks, maxQty: tier.maxPacks },
+          },
+          {
+            productCode: product.code, kind: "unit" as const, currency: tier.currency, minor: tier.unitPackMinor,
+            tier: { minQty: tier.minPieces, maxQty: tier.maxPieces },
+          },
+          ...(tier.unitPieceMinor !== null
+            ? [
+                {
+                  productCode: product.code, kind: "unit" as const, currency: tier.currency, minor: tier.unitPieceMinor,
+                  tier: { minQty: tier.minPieces, maxQty: tier.maxPieces },
+                },
+                {
+                  productCode: product.code, kind: "unit" as const, currency: tier.currency, minor: tier.unitPieceMinor,
+                  tier: { minQty: tier.minPacks, maxQty: tier.maxPacks },
+                },
+              ]
+            : []),
+        ]);
+        return text([
+          `Product: ${product.name} (${product.code})`,
+          product.spec ? `Specification: ${product.spec}` : null,
+          `Special packaging/variant: ${selectedVariant.name} (${selectedVariant.packSize} ${selectedVariant.pieceUnitLabel}/${selectedVariant.packUnitLabel}, MOQ ${selectedVariant.moqPieces} ${selectedVariant.pieceUnitLabel})`,
+          ...tiers.map((tier) => formatVariantTierLine(tier, selectedVariant)),
+        ].filter((line): line is string => line !== null).join("\n"), {
+          ...quoteDetails,
+          prices,
+        });
+      }
+
       if (params.quantity !== undefined) {
         const result = await quoteForProduct(db, product.code, params.quantity);
         const quoteDetails = selectionDetails(productSelectionEvidence(product, "quote", { quantity: params.quantity }));

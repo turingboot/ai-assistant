@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Database, SqlClient } from "../../db/database.js";
 import { validateImportProposal, type ImportChange, type ImportDraft, type ImportMessage, type ImportResult, type ProductSnapshot } from "../adminImport.js";
+import { normalizePricingVariantInput, validatePricingVariantInput } from "../pricingVariants.js";
 import { validatePriceRules } from "../quote.js";
 import { getPriceRules, getProductByCode, listProducts, normalizeProductName, upsertProductWithin } from "./products.js";
+import { getPricingVariantByName, upsertPricingVariantWithin } from "./pricingVariants.js";
 import { getFaqByQuestion, normalizeQuestion, upsertFaq } from "./faqs.js";
 import { getKnowledgeDocument, importKnowledgeDocumentWithin, setKnowledgeDocumentStatus } from "./knowledge.js";
 import { analyzeDocument, saveDocumentAnalysisWithin } from "./documentFacts.js";
@@ -44,6 +46,9 @@ async function faqSnapshot(db: SqlClient, question: string) {
 async function documentSnapshot(db: SqlClient, title: string) {
   const row = (await db.query<{ id: string }>("SELECT id FROM knowledge_documents WHERE scope = 'general' AND title = $1", [title])).rows[0];
   return row ? await getKnowledgeDocument(db, Number(row.id)) ?? null : null;
+}
+async function pricingVariantSnapshot(db: SqlClient, name: string) {
+  return await getPricingVariantByName(db, name) ?? null;
 }
 
 /** This tool saves only a draft; production writes are exclusively in applyImportDraft. */
@@ -89,6 +94,42 @@ export async function prepareImportDraft(db: Database, sessionId: string, token:
       unique(`document:${title}`);
       changes.push({ kind: "document", key: title, before: await documentSnapshot(client, title), after: { title, content: item.content.trim() } });
     }
+    for (const item of input.pricingVariants ?? []) {
+      const name = item.name.trim();
+      unique(`pricing_variant:${name.toLocaleLowerCase()}`);
+      const before = await pricingVariantSnapshot(client, name);
+      const multiplier = item.multiplier ?? before?.multiplier;
+      const packSize = item.packSize ?? before?.packSize;
+      const moqPieces = item.moqPieces ?? before?.moqPieces;
+      if (multiplier === undefined) throw new Error(`新特殊规格 ${name} 缺少价格倍率`);
+      if (packSize === undefined) throw new Error(`新特殊规格 ${name} 缺少每组支数`);
+      if (moqPieces === undefined) throw new Error(`新特殊规格 ${name} 缺少最低起订量`);
+      const after = normalizePricingVariantInput({
+        name,
+        aliases: item.aliases ?? before?.aliases ?? [],
+        multiplier,
+        basePackSize: item.basePackSize ?? before?.basePackSize ?? 10,
+        baseUnitLabel: item.baseUnitLabel ?? before?.baseUnitLabel ?? "盒",
+        packSize,
+        packUnitLabel: item.packUnitLabel ?? before?.packUnitLabel ?? "组",
+        pieceUnitLabel: item.pieceUnitLabel ?? before?.pieceUnitLabel ?? "支",
+        moqPieces,
+        tierMode: item.tierMode ?? before?.tierMode ?? "matched_base_tier",
+        appliesTo: item.appliesTo ?? before?.appliesTo ?? "all",
+        includedProductCodes: item.includedProductCodes ?? before?.includedProductCodes ?? [],
+        excludedProductCodes: item.excludedProductCodes ?? before?.excludedProductCodes ?? [],
+        notes: item.notes === undefined ? before?.notes ?? null : item.notes?.trim() || null,
+        status: item.status ?? before?.status ?? "active",
+      });
+      const errors = validatePricingVariantInput(after);
+      if (errors.length) throw new Error(`${name}: ${errors.join("；")}`);
+      for (const code of [...after.includedProductCodes, ...after.excludedProductCodes]) {
+        if (!input.products.some((p) => p.code.trim().toUpperCase() === code.toUpperCase()) && !await getProductByCode(client, code)) {
+          throw new Error(`特殊规格 ${name} 引用的商品 ${code} 不存在`);
+        }
+      }
+      changes.push({ kind: "pricing_variant", key: after.name, before, after });
+    }
     const id = randomUUID();
     await client.query("UPDATE admin_import_drafts SET status = 'superseded' WHERE session_id = $1 AND status = 'pending'", [sessionId]);
     await client.query("INSERT INTO admin_import_drafts (id, session_id, status, changes, created_at) VALUES ($1, $2, 'pending', $3, $4)", [id, sessionId, JSON.stringify(changes), Date.now()]);
@@ -108,13 +149,15 @@ export async function applyImportDraft(db: Database, sessionId: string, draftId:
     if (draft.status !== "pending") throw new ImportConflict("草稿已被更新，请刷新后确认最新版本");
     // Lock missing targets too: a concurrent manual INSERT must not be silently
     // overwritten by an upsert after the operator reviewed an 'add' preview.
-    await client.query("LOCK TABLE products, faqs, knowledge_documents IN SHARE ROW EXCLUSIVE MODE");
+    await client.query("LOCK TABLE products, faqs, knowledge_documents, pricing_variants IN SHARE ROW EXCLUSIVE MODE");
     for (const change of draft.changes) {
       const current = change.kind === "product" ? await productSnapshot(client, change.key)
-        : change.kind === "faq" ? await faqSnapshot(client, change.key) : await documentSnapshot(client, change.key);
+        : change.kind === "faq" ? await faqSnapshot(client, change.key)
+          : change.kind === "pricing_variant" ? await pricingVariantSnapshot(client, change.key)
+            : await documentSnapshot(client, change.key);
       if (!isDeepStrictEqual(current, change.before)) throw new ImportConflict(`${change.key} 已被其他操作修改，请让助手重新生成草稿`);
     }
-    const result: ImportResult = { productCodes: [], faqIds: [], documentIds: [] };
+    const result: ImportResult = { productCodes: [], faqIds: [], documentIds: [], pricingVariantNames: [] };
     for (const change of draft.changes) {
       if (change.kind === "product") {
         // Inheritance was resolved in the preview; do not inherit new values
@@ -124,6 +167,10 @@ export async function applyImportDraft(db: Database, sessionId: string, draftId:
         result.productCodes.push(change.key);
       } else if (change.kind === "faq") {
         result.faqIds.push(await upsertFaq(client, { ...change.after, ...(change.before ? { id: change.before.id } : {}) }));
+      } else if (change.kind === "pricing_variant") {
+        const written = await upsertPricingVariantWithin(client, change.after);
+        if (!written.ok) throw new Error(written.errors.join("；"));
+        result.pricingVariantNames.push(written.variant.name);
       } else {
         const documentId = await importKnowledgeDocumentWithin(client, { scope: "general", ...change.after });
         if (change.before?.status === "disabled") await setKnowledgeDocumentStatus(client, documentId, "disabled");
@@ -132,7 +179,8 @@ export async function applyImportDraft(db: Database, sessionId: string, draftId:
       }
     }
     await client.query("UPDATE admin_import_drafts SET status = 'applied', result = $2, applied_at = $3 WHERE id = $1", [draftId, JSON.stringify(result), Date.now()]);
-    const message: ImportMessage = { role: "assistant", text: `导入完成：${result.productCodes.length} 个商品、${result.faqIds.length} 条 FAQ、${result.documentIds.length} 份知识资料。`, createdAt: Date.now() };
+    const variantSummary = result.pricingVariantNames.length ? `、${result.pricingVariantNames.length} 条特殊规格规则` : "";
+    const message: ImportMessage = { role: "assistant", text: `导入完成：${result.productCodes.length} 个商品、${result.faqIds.length} 条 FAQ、${result.documentIds.length} 份知识资料${variantSummary}。`, createdAt: Date.now() };
     await client.query("UPDATE admin_import_sessions SET messages = messages || $2::jsonb, updated_at = $3 WHERE id = $1", [sessionId, JSON.stringify([message]), Date.now()]);
     return result;
   });

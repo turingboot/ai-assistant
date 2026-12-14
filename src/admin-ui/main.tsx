@@ -48,6 +48,25 @@ interface ChatState { transcript: ChatTurn[]; modelLabel: string; processing: bo
 interface PriceRule { minQty: number; maxQty: number | null; unitPriceMinor: number; currency: string; moq: number | null; }
 interface Product { id: number; code: string; name: string; description: string | null; spec: string | null; imageUrl: string | null; testReportUrl: string | null; attrs: Record<string, string>; updatedAt: number; priceRules: PriceRule[]; }
 interface Faq { id: number; question: string; answer: string; status: "active" | "disabled"; productCode: string | null; updatedAt?: number; }
+interface PricingVariant {
+  id: number;
+  name: string;
+  aliases: string[];
+  multiplier: number;
+  basePackSize: number;
+  baseUnitLabel: string;
+  packSize: number;
+  packUnitLabel: string;
+  pieceUnitLabel: string;
+  moqPieces: number;
+  tierMode: "matched_base_tier" | "base_first_tier";
+  appliesTo: "all" | "include";
+  includedProductCodes: string[];
+  excludedProductCodes: string[];
+  notes: string | null;
+  status: "active" | "disabled";
+  updatedAt: number;
+}
 interface Escalation { id: number; waId: string; reason: string; snapshot: string | null; status: "pending" | "handled"; createdAt: number; }
 interface SettingsState { shopName: string; delayMinMs: string; delayMaxMs: string; debounceMs: string; replyStrategy: string; multiTurnStrategy: string; }
 interface ChannelStatus { channel: "meta" | "evolution"; accountId: string; label: string; configured: boolean; state: string; lastEventAt?: number; error?: string; circuitState?: "closed" | "open" | "half_open"; queueDepth?: number; blockedUntil?: number; }
@@ -440,6 +459,9 @@ function ProductsPage(): React.JSX.Element {
   const [sort, setSort] = useState(initial.get("sort") ?? "code");
   const [order, setOrder] = useState<"asc" | "desc">(initial.get("order") === "desc" ? "desc" : "asc");
   const [editing, setEditing] = useState<Product | null>(null);
+  const [variants, setVariants] = useState<PricingVariant[]>([]);
+  const [editingVariant, setEditingVariant] = useState<PricingVariant | null>(null);
+  const [creatingVariant, setCreatingVariant] = useState(false);
   const [descriptionTask, setDescriptionTask] = useState<DescriptionTaskState | null>(null);
   const [descriptionPreview, setDescriptionPreview] = useState<DescriptionPreview | null>(null);
   const [descriptionConfirmOpen, setDescriptionConfirmOpen] = useState(false);
@@ -449,7 +471,9 @@ function ProductsPage(): React.JSX.Element {
   const [error, setError] = useState("");
   const showLegacyEditor = false as boolean;
   const load = () => request<{ products: Product[] } & PaginatedPayload>(adminListUrl("/admin/api/products", { query: debouncedQuery, page, pageSize, status, sort, order })).then((data) => { setProducts(data.products); setTotal(data.total); }).catch((e: Error) => setError(e.message));
+  const loadVariants = () => request<{ variants: PricingVariant[] }>("/admin/api/pricing-variants").then((data) => setVariants(data.variants)).catch((e: Error) => setError(e.message));
   useEffect(() => { void load(); window.history.replaceState(null, "", adminListUrl("/admin/products", { query: debouncedQuery, page, pageSize, status, sort, order })); }, [debouncedQuery, page, pageSize, status, sort, order]);
+  useEffect(() => { void loadVariants(); }, []);
   useEffect(() => {
     void request<DescriptionTaskState>("/admin/api/product-descriptions/tasks/latest").then((task) => {
       const dismissedTaskId = window.sessionStorage.getItem(DISMISSED_DESCRIPTION_TASK_KEY);
@@ -536,6 +560,27 @@ function ProductsPage(): React.JSX.Element {
     }
   }
 
+  async function saveVariant(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setError("");
+    try {
+      const body = Object.fromEntries(new FormData(event.currentTarget));
+      const path = editingVariant?.id ? `/admin/api/pricing-variants/${editingVariant.id}` : "/admin/api/pricing-variants";
+      await request(path, { method: editingVariant?.id ? "PATCH" : "POST", ...json(body) });
+      setEditingVariant(null);
+      setCreatingVariant(false);
+      await loadVariants();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存特殊规格失败");
+    }
+  }
+
+  const currentVariant = editingVariant ?? (creatingVariant ? {
+    id: 0, name: "", aliases: [], multiplier: 2, basePackSize: 10, baseUnitLabel: "盒",
+    packSize: 100, packUnitLabel: "组", pieceUnitLabel: "支", moqPieces: 100,
+    tierMode: "matched_base_tier" as const, appliesTo: "all" as const,
+    includedProductCodes: [], excludedProductCodes: [], notes: "", status: "active" as const, updatedAt: 0,
+  } : null);
   const current = editing ?? (creating ? { id: 0, code: "", name: "", description: "", spec: "", imageUrl: "", testReportUrl: "", attrs: {}, updatedAt: 0, priceRules: [] } : null);
   const productViews = [
     { value: "", label: "全部产品" },
@@ -556,11 +601,42 @@ function ProductsPage(): React.JSX.Element {
         <ErrorLine value={error} />
         <div className="product-view-tabs" role="tablist" aria-label="产品视图">{productViews.map((view) => <button type="button" role="tab" aria-selected={status === view.value} className={status === view.value ? "active" : ""} key={view.value || "all"} onClick={() => { setPage(1); setStatus(view.value); }}>{view.label}</button>)}</div>
         <div className="scope-banner"><span className="scope-banner-icon"><Package /></span><div className="scope-banner-title"><small>作用范围</small><strong>WhatsApp AI 客服</strong></div><p>产品资料与价格规则会用于自动回复；保存后即时生效。</p><a href="/admin/settings">查看渠道设置<ChevronRight /></a></div>
+        <Card className="panel pricing-variants-panel">
+          <CardHeader className="pricing-variants-header">
+            <div><CardTitle>特殊规格与倍率报价</CardTitle><p>基于常规价格表实时按倍率与包装换算；常规表调价后自动同步生效，也可通过 <a href="/admin/import-assistant">AI 导入助手</a> 对话维护。</p></div>
+            <Button variant="outline" onClick={() => setCreatingVariant(true)}><Plus />新增特殊规格</Button>
+          </CardHeader>
+          <CardContent>
+            {variants.length === 0 ? <p className="muted-value">暂未配置特殊规格倍率规则。</p> : <div className="pricing-variants-list">
+              {variants.map((variant) => <div className="pricing-variant-item" key={variant.id}>
+                <div className="pricing-variant-main">
+                  <div className="pricing-variant-title">
+                    <strong>{variant.name}</strong>
+                    <StatusBadge tone={variant.status === "active" ? "good" : "muted"}>{variant.status === "active" ? "启用" : "停用"}</StatusBadge>
+                    <UiBadge variant="secondary">{variant.multiplier}× 倍率</UiBadge>
+                  </div>
+                  <div className="pricing-variant-meta">
+                    <span>包装：{variant.packSize}{variant.pieceUnitLabel}/{variant.packUnitLabel}（常规 {variant.basePackSize}{variant.pieceUnitLabel}/{variant.baseUnitLabel}）</span>
+                    <span>起订：{variant.moqPieces}{variant.pieceUnitLabel}（{Math.ceil(variant.moqPieces / variant.packSize)}{variant.packUnitLabel}）</span>
+                    <span>阶梯：{variant.tierMode === "matched_base_tier" ? "按同等支数匹配常规档位" : "固定按常规首档"}</span>
+                    <span>范围：{variant.appliesTo === "all" ? (variant.excludedProductCodes.length ? `全线适用（排除 ${variant.excludedProductCodes.length} 项）` : "全线产品适用") : `仅指定 ${variant.includedProductCodes.length} 项`}</span>
+                  </div>
+                  {variant.aliases.length > 0 && <div className="pricing-variant-aliases">别名：{variant.aliases.join(" / ")}</div>}
+                </div>
+                <div className="row-actions">
+                  <Button variant="outline" onClick={() => setEditingVariant(variant)}><Pencil />编辑</Button>
+                  <Button variant="ghost" onClick={() => { if (confirm(`删除特殊规格“${variant.name}”？`)) void request(`/admin/api/pricing-variants/${variant.id}`, { method: "DELETE" }).then(loadVariants); }}><Trash2 />删除</Button>
+                </div>
+              </div>)}
+            </div>}
+          </CardContent>
+        </Card>
         <Card className="panel products-panel table-panel">
           <CardHeader className="products-toolbar"><div><CardTitle>产品目录</CardTitle><p>当前页 {products.length} 条 · 共 {total} 条记录</p></div><TableToolbar value={query} onChange={(value) => { setPage(1); setQuery(value); }} placeholder="搜索产品名称、编码或规格" /></CardHeader>
           <CardContent className="table-wrap products-table-wrap table-scroll"><DataTable columns={columns} data={products} emptyMessage="没有找到匹配的产品" sort={sort} order={order} onSortChange={(nextSort, nextOrder) => { setPage(1); setSort(nextSort); setOrder(nextOrder); }} getRowId={(product) => String(product.id)} /></CardContent><Pagination page={page} total={total} pageSize={pageSize} onPageChange={setPage} onPageSizeChange={(size) => { setPage(1); setPageSize(size); }} /></Card>
         {current !== null ? (showLegacyEditor ? <EditorCard title={current.id ? "编辑产品" : "新增产品"} onClose={() => { setEditing(null); setCreating(false); }}><form className="admin-form" onSubmit={save}><label>产品编码<Input name="code" required defaultValue={current.code} /></label><label>产品名称<Input name="name" required defaultValue={current.name} /></label><label className="wide">描述<Textarea name="description" defaultValue={current.description ?? ""} /></label><label>规格<Input name="spec" defaultValue={current.spec ?? ""} /></label><label>图片链接<Input name="imageUrl" defaultValue={current.imageUrl ?? ""} /></label><label>检测报告链接<Input name="testReportUrl" defaultValue={current.testReportUrl ?? ""} /></label><label className="wide">价格档位<Textarea name="rules" required defaultValue={current.priceRules.map((rule) => `${rule.minQty}|${rule.maxQty ?? ""}|${(rule.unitPriceMinor / 100).toFixed(2)}|${rule.currency}|${rule.moq ?? ""}`).join("\n") || "1||0.00|USD|1"} /></label><div className="form-actions"><Button type="submit">保存</Button></div></form></EditorCard> : null) : null}
         <ProductDialog product={current} onClose={() => { setEditing(null); setCreating(false); }} onSave={save} />
+        <PricingVariantDialog variant={currentVariant} onClose={() => { setEditingVariant(null); setCreatingVariant(false); }} onSave={saveVariant} />
         <AlertDialog open={descriptionConfirmOpen} onOpenChange={setDescriptionConfirmOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>补全缺失描述</AlertDialogTitle><AlertDialogDescription>系统将按产品名称统一生成描述，并同步到同名规格。</AlertDialogDescription></AlertDialogHeader>{descriptionPreview && <div className="description-preview-grid"><div><strong>{descriptionPreview.existing}</strong><span>已有描述，跳过</span></div><div><strong>{descriptionPreview.inherit}</strong><span>可继承描述的 SKU</span></div><div><strong>{descriptionPreview.search}</strong><span>需要联网搜索的产品名称</span></div><div><strong>{descriptionPreview.conflicts}</strong><span>描述冲突，需人工处理</span></div></div>}<p className="dialog-note">已有描述不会被覆盖；同名新规格将优先继承已有描述。</p><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">取消</Button></AlertDialogCancel><Button type="button" onClick={() => void startDescriptionTask()}><Sparkles />开始补全</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
         <AlertDialog open={descriptionExceptionsOpen} onOpenChange={setDescriptionExceptionsOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>描述补全异常</AlertDialogTitle><AlertDialogDescription>以下产品需要人工处理或重试。</AlertDialogDescription></AlertDialogHeader><div className="description-exception-list">{exceptionItems.length === 0 ? <p className="muted-value">没有异常</p> : exceptionItems.map((item) => <div key={`${item.product_name}-${item.status}`}><div className="description-exception-content"><strong>{item.product_name}</strong><span>{item.status === "conflict" ? "同名产品描述冲突" : item.exception_reason ?? "生成失败"}</span></div><div className="description-exception-actions"><Button type="button" variant="outline" onClick={() => void startDescriptionTask()}>重试</Button><Button type="button" variant="ghost" onClick={() => void openManualDescriptionEdit(item.product_name)}>手工编辑</Button></div></div>)}</div><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">关闭</Button></AlertDialogCancel></AlertDialogFooter></AlertDialogContent></AlertDialog>
         <AlertDialog open={undoOpen} onOpenChange={setUndoOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>撤销本次自动写入？</AlertDialogTitle><AlertDialogDescription>不会覆盖之后已经被管理员手工修改的描述。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel asChild><Button type="button" variant="outline">取消</Button></AlertDialogCancel><Button type="button" onClick={() => { if (!descriptionTask?.task?.id) return; void request(`/admin/api/product-descriptions/tasks/${descriptionTask.task.id}/undo`, { method: "POST" }).then(() => { setUndoOpen(false); setDescriptionTask(null); return load(); }).catch((e: Error) => setError(e.message)); }}>确认撤销</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
@@ -570,6 +646,32 @@ function ProductsPage(): React.JSX.Element {
 }
 function EditorCard({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
   return <Card className="panel editor-card"><CardHeader><CardTitle>{title}</CardTitle><Button variant="ghost" onClick={onClose}>关闭</Button></CardHeader><CardContent>{children}</CardContent></Card>;
+}
+
+function PricingVariantDialog({ variant, onClose, onSave }: { variant: PricingVariant | null; onClose: () => void; onSave: (event: FormEvent<HTMLFormElement>) => Promise<void> }): React.JSX.Element {
+  return <Dialog open={variant !== null} onOpenChange={(open) => !open && onClose()}>
+    <DialogContent className="product-dialog max-w-3xl">
+      <DialogHeader><DialogTitle>{variant?.id ? "编辑特殊规格规则" : "新增特殊规格规则"}</DialogTitle><DialogDescription>保存后客服报价引擎即时按常规价格表换算单价与总价。</DialogDescription></DialogHeader>
+      {variant && <form key={variant.id || "new"} className="admin-form" onSubmit={(event) => { void onSave(event); }}>
+        <label>规格名称<Input name="name" required defaultValue={variant.name} placeholder="例如：双腔卡式瓶" /></label>
+        <label>价格倍率<Input name="multiplier" type="number" step="0.0001" min="0.0001" required defaultValue={variant.multiplier} /></label>
+        <label>状态<select className="native-select" name="status" defaultValue={variant.status}><option value="active">启用</option><option value="disabled">停用</option></select></label>
+        <label>常规每单位支数<Input name="basePackSize" type="number" min="1" required defaultValue={variant.basePackSize} /></label>
+        <label>常规包装单位<Input name="baseUnitLabel" required defaultValue={variant.baseUnitLabel} /></label>
+        <label>单支单位名称<Input name="pieceUnitLabel" required defaultValue={variant.pieceUnitLabel} /></label>
+        <label>特殊规格每组支数<Input name="packSize" type="number" min="1" required defaultValue={variant.packSize} /></label>
+        <label>特殊规格包装单位<Input name="packUnitLabel" required defaultValue={variant.packUnitLabel} /></label>
+        <label>最低起订量（支）<Input name="moqPieces" type="number" min="1" required defaultValue={variant.moqPieces} /></label>
+        <label>阶梯匹配方式<select className="native-select" name="tierMode" defaultValue={variant.tierMode}><option value="matched_base_tier">按同等支数匹配常规阶梯</option><option value="base_first_tier">固定按常规首档折算</option></select></label>
+        <label>适用范围<select className="native-select" name="appliesTo" defaultValue={variant.appliesTo}><option value="all">全线常规产品</option><option value="include">仅指定商品</option></select></label>
+        <label>多语言/常见别名<Input name="aliases" defaultValue={variant.aliases.join(", ")} placeholder="逗号分隔，如 dual-chamber cartridge" /></label>
+        <label className="wide">排除商品 SKU（可选）<Input name="excludedProductCodes" defaultValue={variant.excludedProductCodes.join(", ")} placeholder="全线适用时可填排除 SKU，逗号分隔" /></label>
+        <label className="wide">仅适用商品 SKU（范围选“仅指定商品”时填写）<Input name="includedProductCodes" defaultValue={variant.includedProductCodes.join(", ")} placeholder="逗号分隔，如 RT10, TR10" /></label>
+        <label className="wide">备注<Textarea name="notes" rows={2} defaultValue={variant.notes ?? ""} placeholder="可选业务说明" /></label>
+        <DialogFooter className="wide"><Button type="button" variant="outline" onClick={onClose}>取消</Button><Button type="submit">保存规则</Button></DialogFooter>
+      </form>}
+    </DialogContent>
+  </Dialog>;
 }
 
 function ProductDialog({ product, onClose, onSave }: { product: Product | null; onClose: () => void; onSave: (event: FormEvent<HTMLFormElement>) => Promise<void> }): React.JSX.Element {

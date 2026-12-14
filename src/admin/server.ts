@@ -26,6 +26,14 @@ import {
   type ProductAdminSort,
   type ProductAdminStatus,
 } from "../domain/postgres/products.js";
+import {
+  deletePricingVariant,
+  getPricingVariantById,
+  listPricingVariants,
+  updatePricingVariantById,
+  upsertPricingVariant,
+} from "../domain/postgres/pricingVariants.js";
+import type { PricingVariantInput } from "../domain/pricingVariants.js";
 import { countFaqs, deleteFaq, getFaqById, indexFaq, listFaqs, listFaqsWithStatus, setFaqStatus, upsertFaq, type FaqAdminSort, type FaqAdminStatus } from "../domain/postgres/faqs.js";
 import {
   importKnowledgeDocument,
@@ -266,9 +274,9 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       db, modelLabel, modelFor: options.importAssistantModelFor,
       afterApply: async (result) => {
         const warnings: string[] = [];
-        if (result.productCodes.length) {
-          try { await onCatalogChanged?.(result.productCodes); }
-          catch { warnings.push("商品已导入，检索索引更新失败，请稍后重建。"); }
+        if (result.productCodes.length || result.pricingVariantNames.length) {
+          try { await onCatalogChanged?.(result.productCodes.length ? result.productCodes : undefined); }
+          catch { warnings.push("商品或特殊规格规则已导入，检索索引更新失败，请稍后重建。"); }
         }
         for (const id of result.documentIds) {
           if (!options.knowledgeIndex) continue;
@@ -395,6 +403,63 @@ export async function createAdminApp(options: AdminOptions): Promise<Hono> {
       await db.query("DELETE FROM products WHERE id = $1", [product.id]);
       await onCatalogChanged?.();
     }
+    return c.body(null, 204);
+  });
+
+  const parseCodeList = (value: unknown): string[] => {
+    if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+    if (typeof value === "string") return value.split(/[\n,，、]+/u).map((item) => item.trim()).filter(Boolean);
+    return [];
+  };
+
+  const parsePricingVariantBody = (body: Record<string, unknown>): PricingVariantInput => ({
+    name: String(body.name ?? "").trim(),
+    aliases: parseCodeList(body.aliases),
+    multiplier: Number(body.multiplier),
+    basePackSize: body.basePackSize === undefined || body.basePackSize === "" ? 10 : Number(body.basePackSize),
+    baseUnitLabel: typeof body.baseUnitLabel === "string" && body.baseUnitLabel.trim() ? body.baseUnitLabel.trim() : "盒",
+    packSize: Number(body.packSize),
+    packUnitLabel: typeof body.packUnitLabel === "string" && body.packUnitLabel.trim() ? body.packUnitLabel.trim() : "组",
+    pieceUnitLabel: typeof body.pieceUnitLabel === "string" && body.pieceUnitLabel.trim() ? body.pieceUnitLabel.trim() : "支",
+    moqPieces: Number(body.moqPieces),
+    tierMode: body.tierMode === "base_first_tier" ? "base_first_tier" : "matched_base_tier",
+    appliesTo: body.appliesTo === "include" ? "include" : "all",
+    includedProductCodes: parseCodeList(body.includedProductCodes),
+    excludedProductCodes: parseCodeList(body.excludedProductCodes),
+    notes: typeof body.notes === "string" ? body.notes.trim() || null : null,
+    status: body.status === "disabled" ? "disabled" : "active",
+  });
+
+  app.get("/admin/api/pricing-variants", async (c) => {
+    const variants = await listPricingVariants(db);
+    return c.json({ variants, items: variants });
+  });
+
+  app.post("/admin/api/pricing-variants", async (c) => {
+    const body = await c.req.json<Record<string, unknown>>();
+    const result = await upsertPricingVariant(db, parsePricingVariantBody(body));
+    if (!result.ok) return c.json({ errors: result.errors, error: result.errors.join("；") }, 400);
+    await onCatalogChanged?.();
+    return c.json({ variant: result.variant }, 201);
+  });
+
+  app.patch("/admin/api/pricing-variants/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: "无效的规格规则 ID" }, 400);
+    const existing = await getPricingVariantById(db, id);
+    if (!existing) return c.json({ error: "未找到该特殊规格规则" }, 404);
+    const body = await c.req.json<Record<string, unknown>>();
+    const result = await updatePricingVariantById(db, id, parsePricingVariantBody({ ...existing, ...body }));
+    if (!result.ok) return c.json({ errors: result.errors, error: result.errors.join("；") }, 400);
+    await onCatalogChanged?.();
+    return c.json({ variant: result.variant });
+  });
+
+  app.delete("/admin/api/pricing-variants/:id", async (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: "无效的规格规则 ID" }, 400);
+    const deleted = await deletePricingVariant(db, id);
+    if (deleted) await onCatalogChanged?.();
     return c.body(null, 204);
   });
 

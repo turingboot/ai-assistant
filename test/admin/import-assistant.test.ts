@@ -9,6 +9,7 @@ import { createImportAssistantTools, sendImportMessage } from "../../src/admin/i
 import { applyImportDraft, claimImportSession, createImportSession, getImportSession, prepareImportDraft, releaseImportSession } from "../../src/domain/postgres/adminImport.js";
 import { getPriceRules, getProductByCode, upsertProduct } from "../../src/domain/postgres/products.js";
 import { getKnowledgeDocument, importKnowledgeDocument, setKnowledgeDocumentStatus } from "../../src/domain/postgres/knowledge.js";
+import { listPricingVariants } from "../../src/domain/postgres/pricingVariants.js";
 import { listFaqsWithStatus } from "../../src/domain/postgres/faqs.js";
 import type { ImportProposal } from "../../src/domain/adminImport.js";
 
@@ -173,4 +174,52 @@ describe("admin import assistant", () => {
     expect(await getPriceRules(db, product.productId)).toEqual(priceRules);
     expect((await getProductByCode(db, "TEST-VIAL"))?.spec).toBe("5mg × 10 vials");
   }, 20000);
+
+  it("drafts, previews, applies, and updates special pricing variants through the import assistant and admin API", async () => {
+    const prepared = await draft({
+      ...empty,
+      pricingVariants: [
+        { name: "双腔卡式瓶", aliases: ["dual-chamber cartridge"], multiplier: 2, basePackSize: 10, packSize: 100, moqPieces: 100 },
+        { name: "液体卡式瓶", aliases: ["liquid cartridge"], multiplier: 1.6, basePackSize: 10, packSize: 100, moqPieces: 100 },
+      ],
+    });
+    expect(prepared.draft.changes).toHaveLength(2);
+    expect(await listPricingVariants(db)).toHaveLength(0);
+
+    const applied = await applyImportDraft(db, prepared.sessionId, prepared.draft.id);
+    expect(applied.pricingVariantNames).toEqual(["双腔卡式瓶", "液体卡式瓶"]);
+    const saved = await listPricingVariants(db);
+    expect(saved).toHaveLength(2);
+    expect(saved[0]).toMatchObject({ name: "双腔卡式瓶", multiplier: 2, basePackSize: 10, packSize: 100, moqPieces: 100, tierMode: "matched_base_tier", appliesTo: "all" });
+
+    // Partial update preserves omitted fields (aliases, packSize, moqPieces).
+    const revised = await draft({
+      ...empty,
+      pricingVariants: [{ name: "双腔卡式瓶", multiplier: 2.2 }],
+    });
+    await applyImportDraft(db, revised.sessionId, revised.draft.id);
+    const updated = (await listPricingVariants(db)).find((item) => item.name === "双腔卡式瓶")!;
+    expect(updated).toMatchObject({ multiplier: 2.2, packSize: 100, moqPieces: 100, aliases: ["dual-chamber cartridge"] });
+
+    // Admin REST API lists, updates, and deletes variants.
+    const app = await createAdminApp({ db, password: "test-password" });
+    const listRes = await app.request("/admin/api/pricing-variants", { headers: { authorization } });
+    expect(listRes.status).toBe(200);
+    expect((await listRes.json() as { variants: unknown[] }).variants).toHaveLength(2);
+
+    const patchRes = await app.request(`/admin/api/pricing-variants/${updated.id}`, {
+      method: "PATCH",
+      headers: { authorization, "content-type": "application/json" },
+      body: JSON.stringify({ multiplier: 2, status: "active" }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect((await patchRes.json() as { variant: { multiplier: number } }).variant.multiplier).toBe(2);
+
+    const delRes = await app.request(`/admin/api/pricing-variants/${updated.id}`, {
+      method: "DELETE",
+      headers: { authorization },
+    });
+    expect(delRes.status).toBe(204);
+    expect(await listPricingVariants(db)).toHaveLength(1);
+  });
 });

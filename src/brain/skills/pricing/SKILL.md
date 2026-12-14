@@ -14,7 +14,8 @@ description: >
 3. Call `get_quote` without `quantity` as soon as one product is settled — it returns that product's tier prices, which is what you show while asking how many they need.
 4. Once they give a number, call `get_quote` again with the confirmed `product_code` and `quantity` to get the exact unit price and total.
 5. For every later price-related turn while that SKU and quantity remain active — including total, discount, or price confirmation — call `get_quote` again with both fields before replying. Confirmation of an amount remains a pricing request; it is not an order handoff.
-6. If quote is impossible after tools, say politely that an accurate matching price is not available yet and ask for one useful product name, code, or specification. Do not escalate.
+6. When the customer asks for a special packaging/variant (such as a dual-chamber or liquid cartridge), pass `variant` to `get_quote` (plus `quantity_unit="piece"` for individual pieces/vials or `quantity_unit="pack"` for sets/groups) instead of multiplying base prices yourself. If no product is named yet, share the verified packaging/MOQ/multiplier rule and ask which product or specification they want to quote.
+7. If quote is impossible after tools, say politely that an accurate matching price is not available yet and ask for one useful product name, code, or specification. Do not escalate.
 
 ## Reply strategy
 
