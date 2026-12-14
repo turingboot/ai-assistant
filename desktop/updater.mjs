@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, createPublicKey, timingSafeEqual, verify as verifySignature } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { downloadDifferential, MAX_BLOCK_MAP_BYTES } from './differential.mjs';
 
@@ -519,7 +519,7 @@ export class DesktopUpdater {
     return this.state;
   }
 
-  async installDownloadedUpdate({ stopService, quitApp, installerArgs = [] }) {
+  async installDownloadedUpdate({ stopService, quitApp, installerArgs = ['--updated'] }) {
     if (this.operation || this.state.phase !== 'ready' || !this.activeManifest || !this.downloadedPath) {
       throw new Error('尚未准备好可安装的新版本');
     }
@@ -553,8 +553,10 @@ export class DesktopUpdater {
     // interval must not be passed to the OS as an executable.
     await reverify();
     try {
+      // Run from the updates folder, never from $INSTDIR, so the installer
+      // itself does not hold an open working-directory handle on the old app.
       const child = this.spawnImpl(installerPath, installerArgs, {
-        detached: true, stdio: 'ignore', windowsHide: false, shell: false,
+        cwd: dirname(installerPath), detached: true, stdio: 'ignore', windowsHide: false, shell: false,
       });
       if (child.once) {
         await new Promise((resolve, reject) => {

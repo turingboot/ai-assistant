@@ -9,7 +9,7 @@ const config = {
 };
 
 let windows, service, notifications, writeText, beforeSend, invoke;
-let beforeQuit, quit, chooseExit, pickCatalog, readConfig;
+let beforeQuit, quit, chooseExit, pickCatalog, readConfig, installUpdate;
 beforeEach(async () => {
   vi.resetModules();
   vi.stubEnv('DESKTOP_UPDATE_URL', '');
@@ -24,6 +24,11 @@ beforeEach(async () => {
   chooseExit = vi.fn(() => 0);
   pickCatalog = vi.fn();
   readConfig = vi.fn(async () => config);
+  installUpdate = vi.fn(async ({ stopService, quitApp }) => {
+    await stopService();
+    quitApp();
+    return { phase: 'installing' };
+  });
 
   vi.doMock('electron', () => ({
     app: {
@@ -66,7 +71,7 @@ beforeEach(async () => {
   vi.doMock('../../desktop/config.mjs', () => ({ publicSettings, readConfig }));
   vi.doMock('../../desktop/updater.mjs', () => ({
     DEFAULT_UPDATE_FEED_URL: 'https://example.invalid',
-    DesktopUpdater: class { async cleanupStaleDownloads() {} cancelDownload = noop; },
+    DesktopUpdater: class { async cleanupStaleDownloads() {} cancelDownload = noop; installDownloadedUpdate = installUpdate; },
   }));
   vi.doMock('../../desktop/service.mjs', () => ({
     DesktopService: class {
@@ -296,5 +301,13 @@ it('permits an explicit exit when cleanup repeatedly fails', async () => {
   chooseExit.mockReturnValueOnce(1);
   beforeQuit({ preventDefault: noop });
   await new Promise(resolve => setImmediate(resolve));
+  expect(quit).toHaveBeenCalledOnce();
+});
+
+it('stops residual database, destroys windows, and quits cleanly during update install', async () => {
+  expect((await invoke('update:install')).ok).toBe(true);
+  expect(service.stop).toHaveBeenCalledWith({ requireGraceful: true, stopResidualDatabase: true });
+  expect(windows[0].isDestroyed()).toBe(true);
+  expect(windows[1].isDestroyed()).toBe(true);
   expect(quit).toHaveBeenCalledOnce();
 });

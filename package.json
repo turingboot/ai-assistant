@@ -1,6 +1,6 @@
 {
   "name": "ai-assistant",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "description": "WhatsApp AI 客服运营系统 V1.0",

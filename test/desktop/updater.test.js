@@ -4,7 +4,7 @@ import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -368,7 +368,7 @@ describe.each(["loopback HTTP", "in-process fetch"])("DesktopUpdater (%s)", tran
     if (outcome === "success") {
       await installation;
       expect(calls).toEqual(["stopping", "stopped", "spawn", "unref", "quit"]);
-      expect(spawnImpl).toHaveBeenCalledWith(finalPath, [], expect.objectContaining({ shell: false, detached: true }));
+      expect(spawnImpl).toHaveBeenCalledWith(finalPath, ["--updated"], expect.objectContaining({ cwd: dirname(finalPath), shell: false, detached: true }));
     } else {
       await expect(installation).rejects.toThrow();
       if (outcome === "tampered") {

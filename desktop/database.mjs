@@ -102,6 +102,18 @@ export class PrivateDatabase {
     if (!numericId(info.system) || (info.oid !== null && !numericId(info.oid))) throw new Error('无法确认本地数据库标识，请检查数据库日志');
     return info;
   }
+  async stopIfRunning() {
+    const pidPath = join(this.cluster, 'postmaster.pid');
+    if (!await exists(pidPath)) return;
+    try {
+      await this.execute(this.bin('pg_ctl'), ['status', '-D', this.cluster], this.options());
+    } catch (error) {
+      if (error?.exitCode === 3) return;
+      throw error;
+    }
+    this.owned = true;
+    await this.stop();
+  }
   async stop() {
     if (!this.owned) return;
     try {

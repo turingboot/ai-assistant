@@ -184,8 +184,19 @@ async function main() {
   register('update:download', () => updater.downloadUpdate());
   register('update:cancel', () => updater.cancelDownload());
   register('update:install', () => enqueue(() => updater.installDownloadedUpdate({
-    stopService: () => service.stop({ requireGraceful: true }),
-    quitApp: () => { quitting = allowQuit = true; tray?.destroy(); app.exit(0); },
+    stopService: () => service.stop({ requireGraceful: true, stopResidualDatabase: true }),
+    quitApp: () => {
+      quitting = allowQuit = true;
+      closeAdmin();
+      if (window && !window.isDestroyed()) window.destroy();
+      tray?.destroy();
+      tray = undefined;
+      // Let Electron shut down renderer/GPU/utility child processes cleanly
+      // before the NSIS installer replaces files in $INSTDIR.
+      app.quit();
+      const forceExit = setTimeout(() => app.exit(0), 2500);
+      forceExit.unref();
+    },
   })));
   register('admin', () => openAdmin());
   register('diagnostics', () => clipboard.writeText(diagnostics(status())));

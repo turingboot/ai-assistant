@@ -51,6 +51,7 @@ win:
       arch: [x64]
   artifactName: '${productName}-Setup-${version}-${arch}.${ext}'
 nsis:
+  include: desktop/installer.nsh
   installerIcon: desktop/assets/app-icon.ico
   uninstallerIcon: desktop/assets/app-icon.ico
   oneClick: false

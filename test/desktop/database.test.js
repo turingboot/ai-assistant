@@ -170,4 +170,13 @@ describe('private database lifecycle', () => {
     await expect(readFile(join(dataDir, 'initdb-password.tmp'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(join(dataDir, 'postgres/PG_VERSION'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
+  it('stops a running residual cluster during update cleanup and ignores stale pid files', async () => {
+    const running = await fixture({ existing: true, running: true });
+    await running.db.stopIfRunning();
+    expect(running.calls.map(call => call.args[0])).toEqual(['status', 'stop']);
+
+    const stale = await fixture({ existing: true, statusError: Object.assign(new Error('not running'), { exitCode: 3 }) });
+    await stale.db.stopIfRunning();
+    expect(stale.calls.map(call => call.args[0])).toEqual(['status']);
+  });
 });

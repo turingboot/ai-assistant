@@ -233,6 +233,14 @@ export class DesktopService {
         this.update({ database: 'stopping', whatsapp: 'stopped', message: '正在停止本地数据库…' });
         await this.database.stop();
         this.database = undefined;
+      } else if (options?.stopResidualDatabase) {
+        const residual = this.databaseFactory({
+          dataDir: this.paths.dataDir, pgDir: this.paths.pgDir, password: this.config?.dbPassword ?? '',
+        });
+        if (typeof residual.stopIfRunning === 'function') {
+          this.update({ database: 'stopping', whatsapp: 'stopped', message: '正在检查并停止残留的本地数据库…' });
+          await residual.stopIfRunning();
+        }
       }
     } catch (error) {
       if (child && (child.exitCode !== null || child.signalCode !== null)) {
